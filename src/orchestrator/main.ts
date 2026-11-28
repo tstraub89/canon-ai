@@ -2460,13 +2460,22 @@ function shipRealDirectory(dir: string): string | null {
 
 function shipWorktreeRegistry(): Set<string> {
     const main = shipRealDirectory(REPO_ROOT);
+    const nul = spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    // Git uses exit 129 for usage errors, including an unsupported -z.
+    const legacy = nul.status === 129;
+    if (!legacy && nul.status !== 0) {
+        throw new Error(`git worktree list failed: ${nul.error?.message || nul.stderr?.trim() || 'unknown error'}`);
+    }
+    const stdout = legacy ? shipGit(REPO_ROOT, 'worktree', 'list', '--porcelain') : nul.stdout;
+    const separator = legacy ? '\n' : '\0';
     const registry = new Set<string>();
-    for (const stanza of shipGit(REPO_ROOT, 'worktree', 'list', '--porcelain', '-z').split('\0\0')) {
+    for (const stanza of stdout.split(separator + separator)) {
         if (!stanza) continue;
-        const [location, ...attributes] = stanza.split('\0');
+        const [location, ...attributes] = stanza.split(separator);
         if (!location.startsWith('worktree ')) throw new Error('Unparseable git worktree list output.');
         if (attributes.some(attribute => attribute.startsWith('prunable'))) continue;
-        const real = shipRealDirectory(location.slice('worktree '.length));
+        const encoded = location.slice('worktree '.length);
+        const real = shipRealDirectory(legacy ? splitGit.decodePorcelainPath(encoded) : encoded);
         if (real !== null && real !== main) registry.add(real);
     }
     return registry;
@@ -2483,8 +2492,8 @@ function readLiveShipStatus(cwd: string, taskId: string): StatusJson {
         return status;
     } catch (error) {
         return splitCli.die(
-            `--ship aborted: ${file} is unusable (${shipErrorText(error)}). Restore a valid copy from git ` +
-            `(git -C ${splitState.shellQuoteArg(cwd)} checkout HEAD -- ${splitState.shellQuoteArg(rel)}) and re-run --ship.`,
+            `--ship aborted: ${file} is unusable (${shipErrorText(error)}). Restore a valid copy from git using a known-good revision, ` +
+            'or repair the file in place, then re-run --ship.',
         );
     }
 }
@@ -2522,7 +2531,7 @@ function shipStatus(cwd: string, folder?: string): PorcelainEntry[] {
         if (/[RC]/.test(status)) paths.push(records[++index] ?? '');
         if (
             raw[2] !== ' ' || !/^(?:\?\?|[ MADRCUT]{2})$/.test(status) || status === '  ' ||
-            paths.some(rel => !isShipRelativePath(rel))
+            paths.some(rel => !isShipRelativePath(status === '??' && rel.endsWith('/') ? rel.slice(0, -1) : rel))
         ) {
             throw new Error(`Unparseable git status output in ${cwd}.`);
         }
@@ -2564,14 +2573,23 @@ function shipIndexModes(cwd: string, folder: string): ReadonlyMap<string, NonNul
     throw new Error(`Unparseable git config core.fileMode output in ${cwd}.`);
 }
 
+// lstat alone can mistake another spelling for the same path on a
+// case-insensitive filesystem. Check the directory entry before comparing it.
+function shipExactEntry(parent: string, name: string): fs.Stats | undefined {
+    const stat = fs.lstatSync(path.join(parent, name), { throwIfNoEntry: false });
+    return stat && fs.readdirSync(parent).includes(name) ? stat : undefined;
+}
+
 function shipFileParent(cwd: string, rel: string, create = false): boolean {
     let parent = cwd;
     for (const part of rel.split('/').slice(0, -1)) {
+        const stat = shipExactEntry(parent, part);
         parent = path.join(parent, part);
-        const stat = fs.lstatSync(parent, { throwIfNoEntry: false });
         if (stat?.isDirectory()) continue;
-        if (stat) throw new Error(`Cannot access task file ${rel}: ${parent} is not a directory.`);
+        // A file or symlink at a parent is a separate leaf, so this path is
+        // absent until that leaf is removed. Never traverse a symlink.
         if (!create) return false;
+        if (stat) throw new Error(`Cannot access task file ${rel}: ${parent} is not a directory.`);
         fs.mkdirSync(parent);
     }
     return true;
@@ -2579,14 +2597,9 @@ function shipFileParent(cwd: string, rel: string, create = false): boolean {
 
 function shipWorkingCopy(cwd: string, rel: string, index: ReturnType<typeof shipIndexModes>): ShipCopy {
     const file = path.join(cwd, rel);
-    let stat: fs.Stats;
-    try {
-        if (!shipFileParent(cwd, rel)) return null;
-        stat = fs.lstatSync(file);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
-    }
+    if (!shipFileParent(cwd, rel)) return null;
+    const stat = shipExactEntry(path.dirname(file), path.basename(file));
+    if (!stat || stat.isDirectory()) return null;
 
     let mode: ShipFileMode;
     let oid: string;
@@ -2616,10 +2629,29 @@ function sameShipCopy(a: ShipCopy, b: ShipCopy): boolean {
     return a?.mode === b?.mode && a?.oid === b?.oid;
 }
 
-function shipTaskFiles(cwd: string, folder: string): Set<string> {
-    const paths = shipNulRecords(shipGit(cwd, 'ls-files', '-co', '--exclude-standard', '-z', '--', folder), 'git ls-files');
-    if (paths.some(rel => !rel.startsWith(folder) || !isShipRelativePath(rel))) {
+function checkShipTaskEntries(cwd: string, folder: string, entries: string[]): void {
+    const embedded = entries.filter(rel => rel.endsWith('/'));
+    if (embedded.length) {
+        throw new Error(`Cannot carry embedded Git repositories in ${cwd}: ${embedded.join(', ')}. ` +
+            'Move them outside the task folder before shipping.');
+    }
+    if (entries.some(rel => !rel.startsWith(folder) || !isShipRelativePath(rel))) {
         throw new Error(`Unparseable git ls-files output in ${cwd}.`);
+    }
+}
+
+function shipTaskFiles(cwd: string, folder: string, includeUntracked = false): Set<string> {
+    const args = includeUntracked ? ['-co', '--exclude-standard'] : ['-c'];
+    const records = shipNulRecords(shipGit(cwd, 'ls-files', '-t', ...args, '-z', '--', folder), 'git ls-files');
+    if (records.some(record => !/^[HSMRCK?] /.test(record))) {
+        throw new Error(`Unparseable git ls-files output in ${cwd}.`);
+    }
+    const paths = records.map(record => record.slice(2));
+    checkShipTaskEntries(cwd, folder, paths);
+    const sparse = records.filter(record => record.startsWith('S ')).map(record => record.slice(2));
+    if (sparse.length) {
+        throw new Error(`Cannot carry task files marked skip-worktree in ${cwd}: ${sparse.join(', ')}. ` +
+            'Restore these paths in the checkout and clear their skip-worktree flag before shipping.');
     }
     return new Set(paths);
 }
@@ -2639,6 +2671,7 @@ function isShipWorktreeEnvLink(entry: PorcelainEntry, cwd: string): boolean {
 function shipMainTaskConflicts({ taskId, cwd }: ShipCarryCandidate): string[] {
     const folder = `tasks/${taskId}/`;
     const dirty = new Set(shipStatus(REPO_ROOT, folder).flatMap(entry => entry.paths).filter(rel => rel.startsWith(folder)));
+    checkShipTaskEntries(REPO_ROOT, folder, [...dirty]);
     if (dirty.size === 0) return [];
     const mainIndex = shipIndexModes(REPO_ROOT, folder);
     const worktreeIndex = shipIndexModes(cwd, folder);
@@ -2651,8 +2684,8 @@ function shipMainTaskConflicts({ taskId, cwd }: ShipCarryCandidate): string[] {
 function planShipCarry({ taskId, cwd }: ShipCarryCandidate) {
     const folder = `tasks/${taskId}/`;
     const committed = shipTrackedCopies(cwd, folder, 'HEAD');
-    const mainFiles = shipTaskFiles(REPO_ROOT, folder);
-    const worktreeFiles = shipTaskFiles(cwd, folder);
+    const mainFiles = shipTaskFiles(REPO_ROOT, folder, true);
+    const worktreeFiles = shipTaskFiles(cwd, folder, true);
     const mainIndex = shipIndexModes(REPO_ROOT, folder);
     const worktreeIndex = shipIndexModes(cwd, folder);
     const conflicts: string[] = [];
@@ -2675,18 +2708,42 @@ function planShipCarry({ taskId, cwd }: ShipCarryCandidate) {
             }
         }
     }
-    return { taskId, cwd, conflicts, writes };
+    const deleted = new Set(writes.filter(({ copy }) => copy === null).map(({ rel }) => rel));
+    const obstructingFiles: string[] = [];
+    for (const { rel, copy } of writes) {
+        if (!copy || !shipFileParent(REPO_ROOT, rel)) continue;
+        const target = path.join(REPO_ROOT, rel);
+        if (!shipExactEntry(path.dirname(target), path.basename(target))?.isDirectory()) continue;
+        for (const entry of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
+            if (entry.isDirectory()) continue;
+            const child = path.relative(REPO_ROOT, path.join(entry.parentPath, entry.name));
+            if (!deleted.has(child)) obstructingFiles.push(child);
+        }
+    }
+    return { taskId, cwd, conflicts, obstructingFiles, writes };
+}
+
+function removeEmptyShipDirectory(dir: string): void {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) removeEmptyShipDirectory(path.join(dir, entry.name));
+    }
+    // A file left here (including ignored data) prevents removal.
+    fs.rmdirSync(dir);
 }
 
 function applyShipCarry({ cwd, writes }: ReturnType<typeof planShipCarry>): void {
     for (const { rel, copy } of writes) {
-        const target = path.join(REPO_ROOT, rel);
-        if (!copy) {
-            if (shipFileParent(REPO_ROOT, rel)) fs.rmSync(target, { force: true });
-            continue;
+        if (copy === null && shipFileParent(REPO_ROOT, rel)) {
+            fs.rmSync(path.join(REPO_ROOT, rel), { force: true });
         }
-
+    }
+    for (const { rel, copy } of writes) {
+        if (!copy) continue;
+        const target = path.join(REPO_ROOT, rel);
         shipFileParent(REPO_ROOT, rel, true);
+        if (shipExactEntry(path.dirname(target), path.basename(target))?.isDirectory()) {
+            removeEmptyShipDirectory(target);
+        }
         const source = path.join(cwd, rel);
         const temp = path.join(path.dirname(target), `.canon-ship-${randomUUID()}`);
         try {
@@ -2732,15 +2789,19 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         }
     };
     // A conventional worktree can be found even after its status file is deleted.
-    if (registry.size > 0) {
-        const conventional = new Map(taskIds.map(taskId => [taskId, shipRealDirectory(splitWorktree.worktreePath(taskId))]));
-        for (const [taskId, cwd] of conventional) {
-            if (cwd !== null) checkLiveStatus(taskId, cwd);
+    try {
+        if (registry.size > 0) {
+            const conventional = new Map(taskIds.map(taskId => [taskId, shipRealDirectory(splitWorktree.worktreePath(taskId))]));
+            for (const [taskId, cwd] of conventional) {
+                if (cwd !== null) checkLiveStatus(taskId, cwd);
+            }
+            for (const [taskId, direct] of conventional) {
+                const resolved = shipRealDirectory(resolveShipCwd(taskId));
+                if (resolved !== null && resolved !== direct) checkLiveStatus(taskId, resolved);
+            }
         }
-        for (const [taskId, direct] of conventional) {
-            const resolved = shipRealDirectory(resolveShipCwd(taskId));
-            if (resolved !== null && resolved !== direct) checkLiveStatus(taskId, resolved);
-        }
+    } catch (error) {
+        splitCli.die(`--ship aborted: could not resolve a task worktree: ${shipErrorText(error)}.`);
     }
 
     const taskStatuses = new Map<string, StatusJson>();
@@ -2858,15 +2919,24 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         const cwd = liveWorktreeByTask.get(taskId);
         if (!cwd && !(registryFailure && taskSnapshot(taskId).worktree)) continue;
         const pinned = readSidecarPRNumber(taskId, path.join(cwd ?? resolveShipCwd(taskId), 'tasks', taskId));
-        if (pinned !== null) {
-            const result = splitForge.readPR(pinned);
-            if (result.ok && result.pr.state === 'MERGED' && result.pr.baseRef === baseBranch &&
-                /^[a-f0-9]{40}$/i.test(result.pr.headSha ?? '')) {
-                prStateByBranch.set(branch, 'merged');
+        let number = pinned;
+        if (number === null) {
+            const lookup = splitForge.lookupPRByBranch(branch, baseBranch, 'merged');
+            if (lookup.kind === 'unreadable') {
+                splitCli.die(`--ship aborted: could not read the merged-PR listing for ${branch}: ${lookup.reason}. Re-run --ship.`);
             }
-        } else {
-            const mergedPr = findMergedPRNumber(branch, baseBranch);
-            if (mergedPr !== null && getMergedPRHeadSha(mergedPr) !== null) prStateByBranch.set(branch, 'merged');
+            if (lookup.kind === 'none') continue;
+            number = lookup.number;
+        }
+
+        const result = splitForge.readPR(number);
+        if (!result.ok || result.pr.state === null ||
+            (pinned === null && (result.pr.state !== 'MERGED' || result.pr.baseRef !== baseBranch)) ||
+            (result.pr.state === 'MERGED' && (!result.pr.baseRef || !/^[a-f0-9]{40}$/i.test(result.pr.headSha ?? '')))) {
+            splitCli.die(`--ship aborted: could not read reliable merged state for PR #${number} (${branch}). Re-run --ship.`);
+        }
+        if (result.pr.state === 'MERGED' && result.pr.baseRef === baseBranch) {
+            prStateByBranch.set(branch, 'merged');
         }
     }
     if (registryFailure && taskIds.some(taskId => {
@@ -2906,8 +2976,17 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
                     const count = shipGit(cwd, 'rev-list', '--count', `HEAD..${remoteRef}`).trim();
                     if (!/^\d+$/.test(count)) throw new Error(`Unparseable git rev-list behind count in ${cwd}.`);
                     if (Number(count) > 0) {
-                        const pull = `git -C ${splitState.shellQuoteArg(cwd)} pull --ff-only origin ${splitState.shellQuoteArg(branch)}`;
-                        openProblems.push(`${cwd} is ${count} commit(s) behind origin/${branch}. Pull with \`${pull}\`.`);
+                        const ahead = shipGit(cwd, 'rev-list', '--count', `${remoteRef}..HEAD`).trim();
+                        if (!/^\d+$/.test(ahead)) throw new Error(`Unparseable git rev-list ahead count in ${cwd}.`);
+                        if (Number(ahead) > 0) {
+                            openProblems.push(
+                                `${cwd} has diverged from origin/${branch} (${count} behind, ${ahead} ahead). ` +
+                                'Reconcile the branches while preserving local commits, push the reconciled branch, then re-run --ship.',
+                            );
+                        } else {
+                            const pull = `git -C ${splitState.shellQuoteArg(cwd)} pull --ff-only origin ${splitState.shellQuoteArg(branch)}`;
+                            openProblems.push(`${cwd} is ${count} commit(s) behind origin/${branch}. Pull with \`${pull}\`.`);
+                        }
                     }
                 }
             }
@@ -2917,7 +2996,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             const paths = new Set(entries
                 .filter(entry => !exemptNodeModulesPath(entry, cwd, workspaceDirs) && !isShipWorktreeEnvLink(entry, cwd))
                 .flatMap(entry => entry.paths));
-            const codePaths = [...paths].filter(rel => !taskIds.some(taskId => rel.startsWith(`tasks/${taskId}/`)));
+            const codePaths = [...paths].filter(rel => !group.some(({ taskId }) => rel.startsWith(`tasks/${taskId}/`)));
             if (codePaths.length > 0) {
                 const lines = codePaths.map(rel => `    ${rel}`).join('\n');
                 if (openBranches.length > 0) {
@@ -2932,9 +3011,13 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
                 }
             }
             for (const { taskId } of group) {
-                if ([...paths].some(rel => rel.startsWith(`tasks/${taskId}/`))) {
-                    carryCandidates.push({ taskId, cwd });
-                }
+                const folder = `tasks/${taskId}/`;
+                const taskPaths = [...paths].filter(rel => rel.startsWith(folder));
+                if (taskPaths.length === 0) continue;
+                checkShipTaskEntries(cwd, folder, taskPaths);
+                shipTaskFiles(cwd, folder);
+                shipTaskFiles(REPO_ROOT, folder);
+                carryCandidates.push({ taskId, cwd });
             }
         }
     } catch (error) {
@@ -2991,7 +3074,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         if (!gateResult.ok) {
             const cwd = liveWorktreeByTask.get(taskId);
             const hint = cwd && prStateByBranch.has(taskSnapshot(taskId).branch) && /unresolved human_pending check/.test(gateResult.reason)
-                ? `\n  Resolve the row or add an "Acknowledged:" waiver to done.md in ${path.join(cwd, 'tasks', taskId)}, then re-run --ship. ` +
+                ? `\n  In ${path.join(cwd, 'tasks', taskId)}, resolve the row in handoff.md or add an "Acknowledged:" waiver to done.md, then re-run --ship. ` +
                     'No commit or push is needed, unless --ship stops on a conflict with the merged task folder. If it does, follow that message.'
                 : '';
             splitCli.die(`--ship aborted for '${taskId}': ${gateResult.reason}${hint}`);
@@ -3091,8 +3174,20 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
 
         prefetchedPRHeads.set(prNum, materializePRHead(activeCwd, prNum, prHead) ? prHead : null);
     }
-    // Merge open PRs and pull; if none found, assert the base is already in sync.
-    const mergeResult = mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch, mergeMethod);
+    // Merge open PRs and pull; if none found, bring the local base up to date.
+    let mergeResult: ReturnType<typeof mergeOpenPRsAndPull>;
+    try {
+        mergeResult = mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch, mergeMethod);
+        if ('merged' in mergeResult && !mergeResult.merged) assertLocalBaseInSyncWithOrigin(baseBranch);
+    } catch (error) {
+        const message = shipErrorText(error);
+        if (carryCandidates.length === 0 || !message.startsWith('git pull ')) throw error;
+        return restoreThenDie(
+            `--ship could not update the base checkout: ${message}\n` +
+            'If Git lists task files with uncommitted changes, verify the edits are saved in the task worktree. ' +
+            'Then restore those copies in the main checkout from git and re-run --ship to resume cleanup.',
+        );
+    }
     if ('failed' in mergeResult) {
         return restoreThenDie(formatMergeFailureMessage({ ...mergeResult.failed, taskIds }));
     }
@@ -3107,7 +3202,6 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         // its work is unmerged — destroying any local artifact path back to those
         // commits and leaving the base branch missing the task's content.
         // Independent verification here prevents that class of silent failure.
-        assertLocalBaseInSyncWithOrigin(baseBranch);
         for (const taskId of taskIds) assertNoOpenPRForTask(taskSnapshot(taskId).branch, baseBranch, taskIds, mergeMethod);
         // After mergeOpenPRsAndPull(), a successful merge would have invoked
         // --delete-branch and removed origin/task/<id>. If that branch still exists
@@ -3123,6 +3217,14 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     const carriedTaskDirs = new Map<string, string>();
     try {
         const plans = carryCandidates.map(planShipCarry);
+        const obstructingFiles = plans.flatMap(plan => plan.obstructingFiles);
+        if (obstructingFiles.length > 0) {
+            restoreThenDie(
+                `--ship aborted: cannot replace a main-checkout directory while preserving these files:\n` +
+                `${obstructingFiles.map(rel => `    ${rel}`).join('\n')}\n  ${cleanupRetry}\n` +
+                'Move the listed files out of the directory being replaced, then re-run --ship.',
+            );
+        }
         const conflicts = plans.flatMap(plan => plan.conflicts.map(rel => `    ${rel} (worktree ${plan.cwd})`));
         if (conflicts.length > 0) {
             restoreThenDie(
@@ -4574,6 +4676,10 @@ export async function main(): Promise<void> {
     // validation per phase and re-running it on every auto-commit is waste.
     process.env.RUN_TASK_ORCHESTRATOR = '1';
     cliArgs = splitCli.parseArgs(process.argv.slice(2));
+    const shipping = cliArgs.ship && !cliArgs.dryRun;
+    if (shipping) {
+        for (const id of cliArgs.taskIds) splitCli.validateTaskId(id);
+    }
     splitState.assertManagedInvocationRoot();
     if (!cliArgs.ship && !cliArgs.dryRun) {
         splitState.assertNoMissingCanonWorktrees();
@@ -4585,7 +4691,6 @@ export async function main(): Promise<void> {
             splitState.assertTaskWorktreeWithinRoot(taskId);
         }
     }
-    const shipping = cliArgs.ship && !cliArgs.dryRun;
     if (!shipping) {
         try {
             const statuses = cliArgs.taskIds.map(id => {
@@ -4609,8 +4714,7 @@ export async function main(): Promise<void> {
 
     // Early-start the heartbeat for detached children. By the time we reach
     // this point:
-    //   - validateTaskId (inside parseArgs, src/orchestrator/cli.ts:133)
-    //     has rejected malformed IDs
+    //   - validateTaskId has rejected malformed IDs
     //   - checkDeps has rejected missing claude/codex/gh
     // So writing a heartbeat here represents a real, going-to-run
     // orchestrator. Earlier (right after parseArgs, before checkDeps) would
