@@ -2508,10 +2508,34 @@ function shipGit(cwd: string, ...args: string[]): string {
     return result.stdout;
 }
 
-function shipNulRecords(stdout: string, probe: string): string[] {
-    if (!stdout) return [];
-    if (!stdout.endsWith('\0')) throw new Error(`Unparseable ${probe} output.`);
-    return stdout.slice(0, -1).split('\0');
+const shipPathDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function decodeShipPath(bytes: Buffer, cwd: string, probe: string): string {
+    try {
+        return shipPathDecoder.decode(bytes);
+    } catch {
+        const escaped = Array.from(bytes, byte => byte >= 32 && byte <= 126
+            ? String.fromCharCode(byte) : `\\x${byte.toString(16).padStart(2, '0')}`).join('');
+        throw new Error(`Cannot represent invalid UTF-8 in ${probe} for ${cwd}: ${escaped}. Rename the path to a valid UTF-8 name and re-run --ship.`);
+    }
+}
+
+function shipPathRecords(cwd: string, ...args: string[]): string[] {
+    const result = spawnSync('git', args, { cwd, encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'] });
+    const probe = `git ${args.join(' ')}`;
+    if (result.status !== 0 || result.error) {
+        throw new Error(`${probe} in ${cwd} failed: ${result.error?.message || result.stderr?.toString().trim() || 'unknown error'}`);
+    }
+    const { stdout } = result;
+    if (stdout.length === 0) return [];
+    if (stdout.at(-1) !== 0) throw new Error(`Unparseable ${probe} output.`);
+    const records: string[] = [];
+    for (let start = 0; start < stdout.length;) {
+        const end = stdout.indexOf(0, start);
+        records.push(decodeShipPath(stdout.subarray(start, end), cwd, probe));
+        start = end + 1;
+    }
+    return records;
 }
 
 function isShipRelativePath(rel: string): boolean {
@@ -2519,10 +2543,7 @@ function isShipRelativePath(rel: string): boolean {
 }
 
 function shipStatus(cwd: string, folder?: string): PorcelainEntry[] {
-    const records = shipNulRecords(
-        shipGit(cwd, 'status', '--porcelain=v1', '-uall', '-z', ...(folder ? ['--', folder] : [])),
-        'git status',
-    );
+    const records = shipPathRecords(cwd, 'status', '--porcelain=v1', '-uall', '-z', ...(folder ? ['--', folder] : []));
     const entries: PorcelainEntry[] = [];
     for (let index = 0; index < records.length; index += 1) {
         const raw = records[index];
@@ -2541,17 +2562,18 @@ function shipStatus(cwd: string, folder?: string): PorcelainEntry[] {
 }
 
 type ShipFileMode = '100644' | '100755' | '120000';
-type ShipCopy = { mode: ShipFileMode; oid: string } | null;
+type ShipBlob = { mode: ShipFileMode; oid: string };
+type ShipCopy = (ShipBlob & { file: string }) | null;
 type ShipCarryCandidate = { taskId: string; cwd: string };
 
 function shipBlobMode(mode: string): mode is ShipFileMode {
     return mode === '100644' || mode === '100755' || mode === '120000';
 }
 
-function shipTrackedCopies(cwd: string, folder: string, source: 'HEAD' | 'index'): Map<string, NonNullable<ShipCopy>> {
+function shipTrackedCopies(cwd: string, folder: string, source: 'HEAD' | 'index'): Map<string, ShipBlob> {
     const args = source === 'HEAD' ? ['ls-tree', '-r', '-z', 'HEAD'] : ['ls-files', '-s', '-z'];
-    const records = shipNulRecords(shipGit(cwd, ...args, '--', folder), `git ${args[0]}`);
-    const copies = new Map<string, NonNullable<ShipCopy>>();
+    const records = shipPathRecords(cwd, ...args, '--', folder);
+    const copies = new Map<string, ShipBlob>();
     for (const record of records) {
         const tab = record.indexOf('\t');
         const rel = record.slice(tab + 1);
@@ -2566,39 +2588,71 @@ function shipTrackedCopies(cwd: string, folder: string, source: 'HEAD' | 'index'
     return copies;
 }
 
-function shipIndexModes(cwd: string, folder: string): ReadonlyMap<string, NonNullable<ShipCopy>> | null {
+function shipIndexModes(cwd: string, folder: string): ReadonlyMap<string, ShipBlob> | null {
     const setting = shipGit(cwd, 'config', '--type=bool', '--get', '--default', 'true', 'core.fileMode').trim();
     if (setting === 'true') return null;
     if (setting === 'false') return shipTrackedCopies(cwd, folder, 'index');
     throw new Error(`Unparseable git config core.fileMode output in ${cwd}.`);
 }
 
-// lstat alone can mistake another spelling for the same path on a
-// case-insensitive filesystem. Check the directory entry before comparing it.
-function shipExactEntry(parent: string, name: string): fs.Stats | undefined {
-    const stat = fs.lstatSync(path.join(parent, name), { throwIfNoEntry: false });
-    return stat && fs.readdirSync(parent).includes(name) ? stat : undefined;
+type ShipTaskPath = { file: string; stat?: fs.Stats; blockedBy?: string };
+
+// Resolve against native lookup and the actual entry name. A canonical Unicode
+// alias can refer to the same entry, but a case alias is a separate Git name.
+function shipDiskName(parent: string, name: string, stat: fs.Stats): string {
+    const entries = fs.readdirSync(parent, { encoding: 'buffer' });
+    const requested = Buffer.from(name);
+    if (entries.some(entry => entry.equals(requested))) return name;
+
+    const folded = name.normalize('NFC').toLowerCase();
+    for (const entry of entries) {
+        const actual = entry.toString('utf8');
+        if (actual.normalize('NFC').toLowerCase() !== folded || !Buffer.from(actual).equals(entry)) continue;
+        const physical = fs.lstatSync(path.join(parent, actual), { throwIfNoEntry: false });
+        if (physical?.dev === stat.dev && physical.ino === stat.ino) return actual;
+    }
+    throw new Error(`Cannot identify the on-disk spelling of ${path.join(parent, name)}. Rename the path to an unambiguous spelling and re-run --ship.`);
 }
 
-function shipFileParent(cwd: string, rel: string, create = false): boolean {
+function resolveShipTaskPath(cwd: string, rel: string, createParents = false): ShipTaskPath {
+    const parts = rel.split('/');
     let parent = cwd;
-    for (const part of rel.split('/').slice(0, -1)) {
-        const stat = shipExactEntry(parent, part);
-        parent = path.join(parent, part);
-        if (stat?.isDirectory()) continue;
-        // A file or symlink at a parent is a separate leaf, so this path is
-        // absent until that leaf is removed. Never traverse a symlink.
-        if (!create) return false;
-        if (stat) throw new Error(`Cannot access task file ${rel}: ${parent} is not a directory.`);
-        fs.mkdirSync(parent);
+    for (const [index, name] of parts.entries()) {
+        const file = path.join(parent, name);
+        const leaf = index === parts.length - 1;
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!stat) {
+            if (!createParents || leaf) return { file: path.join(parent, ...parts.slice(index)) };
+            fs.mkdirSync(file);
+            parent = file;
+            continue;
+        }
+        const diskName = shipDiskName(parent, name, stat);
+        const actual = path.join(parent, diskName);
+        if (diskName.normalize('NFC') !== name.normalize('NFC')) {
+            if (leaf) return { file, blockedBy: actual };
+            throw new Error(
+                `Task directory ${file} changes only the case of ${actual}. Use the existing spelling or choose a distinct directory name, then re-run --ship.`,
+            );
+        }
+        if (leaf) {
+            if (!stat.isFile() && !stat.isSymbolicLink() && !stat.isDirectory()) {
+                throw new Error(`Cannot carry task path ${actual}. Move the special file out of the task folder and re-run --ship.`);
+            }
+            return { file: actual, stat };
+        }
+        if (!stat.isDirectory()) {
+            // Files and symlinks are leaves, including when a new path will
+            // replace them with a directory. Never walk through a symlink.
+            return { file: path.join(actual, ...parts.slice(index + 1)), blockedBy: actual };
+        }
+        parent = actual;
     }
-    return true;
+    throw new Error(`Invalid empty task path in ${cwd}.`);
 }
 
 function shipWorkingCopy(cwd: string, rel: string, index: ReturnType<typeof shipIndexModes>): ShipCopy {
-    const file = path.join(cwd, rel);
-    if (!shipFileParent(cwd, rel)) return null;
-    const stat = shipExactEntry(path.dirname(file), path.basename(file));
+    const { file, stat } = resolveShipTaskPath(cwd, rel);
     if (!stat || stat.isDirectory()) return null;
 
     let mode: ShipFileMode;
@@ -2612,20 +2666,18 @@ function shipWorkingCopy(cwd: string, rel: string, index: ReturnType<typeof ship
             throw new Error(`git hash-object in ${cwd} failed for ${rel}: ${hash.error?.message ?? hash.stderr}`);
         }
         oid = hash.stdout.trim();
-    } else if (stat.isFile()) {
+    } else {
         const indexMode = index?.get(rel)?.mode;
         mode = index ? (indexMode === '100755' ? indexMode : '100644') : (stat.mode & 0o100) ? '100755' : '100644';
-        oid = shipGit(cwd, 'hash-object', `--path=${rel}`, '--', rel).trim();
-    } else {
-        throw new Error(`Cannot compare task file ${file}: expected a regular file or symlink.`);
+        oid = shipGit(cwd, 'hash-object', `--path=${rel}`, '--', path.relative(cwd, file)).trim();
     }
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid)) {
         throw new Error(`Unparseable git hash-object output for ${file}.`);
     }
-    return { mode, oid };
+    return { mode, oid, file };
 }
 
-function sameShipCopy(a: ShipCopy, b: ShipCopy): boolean {
+function sameShipCopy(a: ShipBlob | null, b: ShipBlob | null): boolean {
     return a?.mode === b?.mode && a?.oid === b?.oid;
 }
 
@@ -2642,16 +2694,23 @@ function checkShipTaskEntries(cwd: string, folder: string, entries: string[]): v
 
 function shipTaskFiles(cwd: string, folder: string, includeUntracked = false): Set<string> {
     const args = includeUntracked ? ['-co', '--exclude-standard'] : ['-c'];
-    const records = shipNulRecords(shipGit(cwd, 'ls-files', '-t', ...args, '-z', '--', folder), 'git ls-files');
-    if (records.some(record => !/^[HSMRCK?] /.test(record))) {
+    const records = shipPathRecords(cwd, 'ls-files', '-v', ...args, '-z', '--', folder);
+    if (records.some(record => !/^[HSMRCKhsmrck?] /.test(record))) {
         throw new Error(`Unparseable git ls-files output in ${cwd}.`);
     }
     const paths = records.map(record => record.slice(2));
     checkShipTaskEntries(cwd, folder, paths);
-    const sparse = records.filter(record => record.startsWith('S ')).map(record => record.slice(2));
-    if (sparse.length) {
-        throw new Error(`Cannot carry task files marked skip-worktree in ${cwd}: ${sparse.join(', ')}. ` +
-            'Restore these paths in the checkout and clear their skip-worktree flag before shipping.');
+    const hidden = records.flatMap(record => {
+        const flag = record[0];
+        const flags = [];
+        if (flag.toUpperCase() === 'S') flags.push('skip-worktree');
+        if (flag !== flag.toUpperCase()) flags.push('assume-unchanged');
+        return flags.length ? [`${flags.join(' and ')}: ${record.slice(2)}`] : [];
+    });
+    if (hidden.length) {
+        throw new Error(`Cannot check flagged task files in ${cwd}: ${hidden.join(', ')}. ` +
+            'Clear each listed flag separately in that checkout with git update-index --no-skip-worktree -- <path> ' +
+            'or git update-index --no-assume-unchanged -- <path>. Restore any omitted files, then re-run --ship.');
     }
     return new Set(paths);
 }
@@ -2681,6 +2740,50 @@ function shipMainTaskConflicts({ taskId, cwd }: ShipCarryCandidate): string[] {
     ));
 }
 
+function shipParentObstructions(paths: Iterable<string>, deletions: ReadonlySet<string>): string[] {
+    const obstructions = new Set<string>();
+    for (const rel of paths) {
+        const { blockedBy } = resolveShipTaskPath(REPO_ROOT, rel);
+        if (blockedBy && !deletions.has(blockedBy)) obstructions.add(path.relative(REPO_ROOT, blockedBy));
+    }
+    return [...obstructions];
+}
+
+function checkShipCarryParents({ taskId, cwd }: ShipCarryCandidate): void {
+    const folder = `tasks/${taskId}/`;
+    const main = shipTaskFiles(REPO_ROOT, folder, true);
+    const worktree = shipTaskFiles(cwd, folder, true);
+    const deletes = new Set<string>();
+    for (const rel of main) {
+        const old = resolveShipTaskPath(REPO_ROOT, rel);
+        if (!old.stat || old.stat.isDirectory()) continue;
+        const next = worktree.has(rel) ? resolveShipTaskPath(cwd, rel).stat : undefined;
+        if (!next || next.isDirectory()) deletes.add(old.file);
+    }
+    const targets = [...worktree].filter(rel => {
+        const { stat } = resolveShipTaskPath(cwd, rel);
+        return stat && !stat.isDirectory();
+    });
+    const obstructions = shipParentObstructions(targets, deletes);
+    if (obstructions.length) {
+        throw new Error(
+            `Main-checkout paths obstruct the task carry: ${obstructions.join(', ')}. ` +
+            'Move the obstructing entries to a safe location or reconcile the task paths before re-running --ship.',
+        );
+    }
+}
+
+function shipDirectoryObstructions(dir: string, deletions: ReadonlySet<string>): string[] {
+    const obstructions: string[] = [];
+    for (const bytes of fs.readdirSync(dir, { encoding: 'buffer' })) {
+        const name = decodeShipPath(bytes, dir, 'directory listing');
+        const file = path.join(dir, name);
+        if (fs.lstatSync(file).isDirectory()) obstructions.push(...shipDirectoryObstructions(file, deletions));
+        else if (!deletions.has(file)) obstructions.push(path.relative(REPO_ROOT, file));
+    }
+    return obstructions;
+}
+
 function planShipCarry({ taskId, cwd }: ShipCarryCandidate) {
     const folder = `tasks/${taskId}/`;
     const committed = shipTrackedCopies(cwd, folder, 'HEAD');
@@ -2703,21 +2806,19 @@ function planShipCarry({ taskId, cwd }: ShipCarryCandidate) {
             // when Git considers different working copies equivalent.
             if (!sameShipCopy(main, worktree) ||
                 (main && worktree && main.mode !== '120000' &&
-                    !fs.readFileSync(path.join(REPO_ROOT, rel)).equals(fs.readFileSync(path.join(cwd, rel))))) {
+                    !fs.readFileSync(main.file).equals(fs.readFileSync(worktree.file)))) {
                 writes.push({ rel, copy: worktree });
             }
         }
     }
-    const deleted = new Set(writes.filter(({ copy }) => copy === null).map(({ rel }) => rel));
-    const obstructingFiles: string[] = [];
-    for (const { rel, copy } of writes) {
-        if (!copy || !shipFileParent(REPO_ROOT, rel)) continue;
-        const target = path.join(REPO_ROOT, rel);
-        if (!shipExactEntry(path.dirname(target), path.basename(target))?.isDirectory()) continue;
-        for (const entry of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
-            if (entry.isDirectory()) continue;
-            const child = path.relative(REPO_ROOT, path.join(entry.parentPath, entry.name));
-            if (!deleted.has(child)) obstructingFiles.push(child);
+    const deleted = new Set(writes.filter(({ copy }) => copy === null)
+        .map(({ rel }) => resolveShipTaskPath(REPO_ROOT, rel).file));
+    const destinations = writes.filter(({ copy }) => copy !== null).map(({ rel }) => rel);
+    const obstructingFiles = shipParentObstructions(destinations, deleted);
+    for (const rel of destinations) {
+        const target = resolveShipTaskPath(REPO_ROOT, rel);
+        if (target.stat?.isDirectory()) {
+            obstructingFiles.push(...shipDirectoryObstructions(target.file, deleted));
         }
     }
     return { taskId, cwd, conflicts, obstructingFiles, writes };
@@ -2733,23 +2834,25 @@ function removeEmptyShipDirectory(dir: string): void {
 
 function applyShipCarry({ cwd, writes }: ReturnType<typeof planShipCarry>): void {
     for (const { rel, copy } of writes) {
-        if (copy === null && shipFileParent(REPO_ROOT, rel)) {
-            fs.rmSync(path.join(REPO_ROOT, rel), { force: true });
-        }
+        if (copy !== null) continue;
+        const target = resolveShipTaskPath(REPO_ROOT, rel);
+        if (target.stat && !target.stat.isDirectory()) fs.rmSync(target.file, { force: true });
     }
     for (const { rel, copy } of writes) {
         if (!copy) continue;
-        const target = path.join(REPO_ROOT, rel);
-        shipFileParent(REPO_ROOT, rel, true);
-        if (shipExactEntry(path.dirname(target), path.basename(target))?.isDirectory()) {
-            removeEmptyShipDirectory(target);
+        const destination = resolveShipTaskPath(REPO_ROOT, rel, true);
+        if (destination.blockedBy) throw new Error(`Task path ${rel} is obstructed by ${destination.blockedBy}. Move the obstruction and re-run --ship.`);
+        const target = destination.file;
+        if (destination.stat?.isDirectory()) removeEmptyShipDirectory(target);
+        const source = resolveShipTaskPath(cwd, rel);
+        if (!source.stat || source.stat.isDirectory() || source.stat.isSymbolicLink() !== (copy.mode === '120000')) {
+            throw new Error(`Task file ${rel} changed shape in ${cwd}. Check the worktree and re-run --ship.`);
         }
-        const source = path.join(cwd, rel);
         const temp = path.join(path.dirname(target), `.canon-ship-${randomUUID()}`);
         try {
-            if (copy.mode === '120000') fs.symlinkSync(fs.readlinkSync(source, { encoding: 'buffer' }), temp);
+            if (copy.mode === '120000') fs.symlinkSync(fs.readlinkSync(source.file, { encoding: 'buffer' }), temp);
             else {
-                fs.copyFileSync(source, temp, fs.constants.COPYFILE_EXCL);
+                fs.copyFileSync(source.file, temp, fs.constants.COPYFILE_EXCL);
                 fs.chmodSync(temp, copy.mode === '100755' ? 0o755 : 0o644);
             }
             fs.renameSync(temp, target);
@@ -3013,10 +3116,12 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             for (const { taskId } of group) {
                 const folder = `tasks/${taskId}/`;
                 const taskPaths = [...paths].filter(rel => rel.startsWith(folder));
-                if (taskPaths.length === 0) continue;
                 checkShipTaskEntries(cwd, folder, taskPaths);
-                shipTaskFiles(cwd, folder);
-                shipTaskFiles(REPO_ROOT, folder);
+                // Index flags can hide edits from porcelain, so inspect even
+                // a task folder that appears clean.
+                const indexed = shipTaskFiles(cwd, folder);
+                for (const rel of new Set([...indexed, ...taskPaths])) resolveShipTaskPath(cwd, rel);
+                if (taskPaths.length === 0) continue;
                 carryCandidates.push({ taskId, cwd });
             }
         }
@@ -3039,6 +3144,11 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
                 `  Move each edit into ${path.join(candidate.cwd, 'tasks', candidate.taskId)} or revert it in the main checkout ` +
                 `(an earlier interrupted --ship may have left it), then re-run --ship.`,
             );
+        }
+        try {
+            checkShipCarryParents(candidate);
+        } catch (error) {
+            splitCli.die(`--ship aborted: could not prepare task paths: ${shipErrorText(error)}`);
         }
     }
     for (const message of mergedWarnings) warn(message);
@@ -3220,9 +3330,9 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         const obstructingFiles = plans.flatMap(plan => plan.obstructingFiles);
         if (obstructingFiles.length > 0) {
             restoreThenDie(
-                `--ship aborted: cannot replace a main-checkout directory while preserving these files:\n` +
+                `--ship aborted: cannot replace a main-checkout directory or file while preserving these entries:\n` +
                 `${obstructingFiles.map(rel => `    ${rel}`).join('\n')}\n  ${cleanupRetry}\n` +
-                'Move the listed files out of the directory being replaced, then re-run --ship.',
+                'Move the listed entries to a safe location, then re-run --ship.',
             );
         }
         const conflicts = plans.flatMap(plan => plan.conflicts.map(rel => `    ${rel} (worktree ${plan.cwd})`));

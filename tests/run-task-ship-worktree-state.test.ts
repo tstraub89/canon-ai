@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import test, { after, before, describe } from 'node:test';
-import { build } from 'tsup';
+import test, { describe } from 'node:test';
 
 import { applyTelemetryFold, planTelemetryFold } from '../src/orchestrator/telemetry-fold.js';
 import { METRICS_SKELETON } from '../src/orchestrator/metrics.js';
 import {
-    MD_LOADER, TSX_LOADER, WORKTREE_ROOT, type RunResult, advanceBranchOnOrigin, assertNoPrMergeInvoked, branchExists, gitIn, gitRawIn,
-    prepareShipFixture, prepareWorktreeShipFixture, readRel, runCanonAsync, telemetryFragments, withTempDir, writeExecutable, writeRel,
+    MD_LOADER, TSX_LOADER, WORKTREE_ROOT, advanceBranchOnOrigin, assertNoPrMergeInvoked, assertWorktreeShipRefused, checkoutState, gitIn, gitRawIn,
+    prepareShipFixture, prepareWorktreeShipFixture, readRel, telemetryFragments, useWorktreeShipTestRunner, withShipTempDir, withTempDir, writeExecutable, writeRel, writeWorktreeShipGitShim,
 } from './run-task-ship-helpers.js';
 
 const id = 'ship-edits';
@@ -22,11 +20,6 @@ const archive = `tasks/_archive/${id}`;
 const otherTask = 'tasks/other/notes.md';
 const extra = `${folder}/extra.md`;
 type Fixture = ReturnType<typeof prepareWorktreeShipFixture>;
-let runTaskEntry: string;
-
-function ship(f: Fixture, env: Record<string, string> = {}, ids = [id]) {
-    return runCanonAsync(runTaskEntry, f.localDir, [...ids, '--ship'], f.fakeTools, { ...f.env, ...env });
-}
 
 function resolveCheck(f: Fixture): void {
     writeRel(f.worktreeDir, handoff, readRel(f.worktreeDir, handoff).replace('human_pending', 'Pass'));
@@ -36,48 +29,10 @@ function editHandoff(f: Fixture): void {
     fs.appendFileSync(path.join(f.worktreeDir, handoff), '\nWorktree-only edit.\n');
 }
 
-function checkoutState(cwd: string): string[] {
-    return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall')];
-}
-
-function assertRefusal(f: Fixture, before: string[], result: RunResult, reason: RegExp): void {
-    assert.match(result.stderr, reason, `exit ${result.status}\n${result.stdout}\n${result.stderr}`);
-    assert.notEqual(result.status, 0);
-    assertNoPrMergeInvoked(f.log);
-    assert.deepEqual(checkoutState(f.localDir), before);
-    assert.ok(fs.existsSync(f.worktreeDir));
-    assert.ok(branchExists(f.localDir, f.branch));
-    assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
-}
-
-async function withShipTempDir(prefix: string, run: (dir: string) => Promise<void>): Promise<void> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-    try {
-        await run(dir);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-}
-
-void describe('ship worktree state', { concurrency: 4 }, () => {
-    let bundleDir: string;
-    before(async () => {
-        // Build once from the current source for this suite. Each fixture still
-        // invokes the shipped entry point in a fresh process and real checkout.
-        bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-bundle-'));
-        fs.writeFileSync(path.join(bundleDir, 'package.json'), '{"type":"module"}');
-        await build({
-            outDir: bundleDir,
-            entry: { 'orchestrator/run-task': 'src/orchestrator/run-task.ts' },
-            clean: false,
-            silent: true,
-        });
-        runTaskEntry = path.join(bundleDir, 'orchestrator/run-task.js');
-    });
-
-    after(() => {
-        if (bundleDir) fs.rmSync(bundleDir, { recursive: true, force: true });
-    });
+void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
+    const run = useWorktreeShipTestRunner();
+    const ship = (f: Fixture, env: Record<string, string> = {}, ids = [id]) =>
+        run(f.localDir, [...ids, '--ship'], f.fakeTools, { ...f.env, ...env });
 
     for (const merged of [false, true]) {
         void test(`red-first AC-${merged ? 2 : 1}: archives a resolved worktree check`, async () => {
@@ -105,7 +60,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                 const before = checkoutState(f.localDir);
                 writeRel(f.worktreeDir, rel, 'uncommitted code\n');
                 const result = await ship(f);
-                assertRefusal(f, before, result, /not part of the PR[\s\S]*Commit and push[\s\S]*or revert/);
+                assertWorktreeShipRefused(f, before, result, /not part of the PR[\s\S]*Commit and push[\s\S]*or revert/);
                 assert.ok(result.stderr.includes(rel));
                 assert.equal(readRel(f.worktreeDir, rel), 'uncommitted code\n');
                 assert.equal(gitIn(f.originDir, 'rev-parse', f.branch), f.tip);
@@ -138,7 +93,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                 const reason = mismatch === 'behind' ? /behind origin[\s\S]*pull --ff-only origin/ :
                     mismatch === 'detached' ? /detached HEAD[\s\S]*checkout task\/ship-edits/ :
                         /other-branch[\s\S]*checkout task\/ship-edits/;
-                assertRefusal(f, before, result, reason);
+                assertWorktreeShipRefused(f, before, result, reason);
                 if (mismatch === 'other and dirty') {
                     assert.match(result.stderr, /not part of the PR[\s\S]*README.md/);
                     assert.equal(Array.from(result.stderr.matchAll(/^❌ --ship aborted/gm)).length, 1);
@@ -157,7 +112,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                     if (damage === 'committed invalid') gitIn(f.worktreeDir, 'commit', '-am', 'invalid status');
                     const before = checkoutState(f.localDir);
                     const result = await ship(f, state === 'other' ? { FAKE_GH_OPEN_PR_NUMBER: '', FAKE_GH_STATE_FILE: '' } : {});
-                    assertRefusal(f, before, result, /status\.json[\s\S]*Restore a valid copy from git/);
+                    assertWorktreeShipRefused(f, before, result, /status\.json[\s\S]*Restore a valid copy from git/);
                     assert.doesNotMatch(result.stderr, /\n\s+at |SyntaxError:/);
                     if (damage === 'committed invalid') {
                         assert.match(result.stderr, /known-good revision[\s\S]*repair/);
@@ -190,7 +145,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                     const mode = fs.statSync(path.join(f.localDir, rel)).mode;
                     const before = checkoutState(f.localDir);
                     const result = await ship(f);
-                    assertRefusal(f, before, result, /gate reads the worktree's copy[\s\S]*Move each edit[\s\S]*or revert/);
+                    assertWorktreeShipRefused(f, before, result, /gate reads the worktree's copy[\s\S]*Move each edit[\s\S]*or revert/);
                     assert.ok(result.stderr.includes(rel));
                     assert.equal(readRel(f.worktreeDir, handoff), worktreeCopy);
                     assert.deepEqual(checkoutState(f.worktreeDir), worktreeBefore);
@@ -469,7 +424,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
             writeRel(f.worktreeDir, 'README.md', 'worktree code\n');
             const before = checkoutState(f.localDir);
             const result = await ship(f);
-            assertRefusal(f, before, result, /not part of the PR[\s\S]*README.md/);
+            assertWorktreeShipRefused(f, before, result, /not part of the PR[\s\S]*README.md/);
             assert.doesNotMatch(result.stderr, /handoff.md/);
         });
     });
@@ -538,7 +493,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
             assert.ok(typeof data === 'object' && data && 'phases' in data && typeof data.phases === 'object' && data.phases);
             fs.writeFileSync(rel, JSON.stringify({ ...data, status: 'human_review', phases: { ...data.phases, human_review: { status: 'pending', agent: 'human' } } }));
             writeRel(f.localDir, handoff, readRel(f.localDir, handoff).replace('| lint | Pass |', '| lint | human_pending |'));
-            const result = await runCanonAsync(runTaskEntry, f.localDir, [id, '--ship'], f.fakeTools, { FAKE_GH_OPEN_PR_NUMBER: '42' });
+            const result = await run(f.localDir, [id, '--ship'], f.fakeTools, { FAKE_GH_OPEN_PR_NUMBER: '42' });
             assert.match(result.stderr, /unresolved human_pending check/);
             assert.doesNotMatch(result.stderr, /No commit or push is needed/);
         });
@@ -550,8 +505,8 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                 initialFiles: { '.canon/config.json': '{"codex":{}}\n' },
             });
             const before = readRel(f.worktreeDir, status);
-            const run = await runCanonAsync(runTaskEntry, f.localDir, [id], f.fakeTools, f.env);
-            assert.equal(run.status, 0, run.stderr);
+            const plainRun = await run(f.localDir, [id], f.fakeTools, f.env);
+            assert.equal(plainRun.status, 0, plainRun.stderr);
             assert.notEqual(readRel(f.worktreeDir, status), before);
             assert.match(readRel(f.worktreeDir, status), /"canon":/);
             assert.equal(gitIn(f.worktreeDir, 'rev-parse', 'HEAD'), f.tip);
@@ -573,7 +528,7 @@ void describe('ship worktree state', { concurrency: 4 }, () => {
                 const before = checkoutState(f.localDir);
                 const result = await ship(f, {}, ids);
                 if (dirty) {
-                    assertRefusal(f, before, result, /not part of the PR/);
+                    assertWorktreeShipRefused(f, before, result, /not part of the PR/);
                     assert.equal(Array.from(result.stderr.matchAll(/^    README\.md$/gm)).length, 1);
                 } else {
                     assert.equal(result.status, 0, result.stderr);
@@ -650,16 +605,11 @@ for (const name of ['lstatSync', 'readFileSync']) {
 }
 `);
         const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-        fakeGit(f,
+        writeWorktreeShipGitShim(f,
             `[ "$(pwd -P)" = "${main}" ] && [ "\${1:-}" = hash-object ] && [ "\${4:-}" = "${newName}" ] && [ -f "${extra}" ]`,
             `exec "${realGit}" hash-object "--path=${newName}" -- "${extra}"`,
         );
         return { NODE_OPTIONS: `--require=${stub}` };
-    }
-
-    function fakeGit(f: Fixture, condition: string, action: string): void {
-        const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-        writeExecutable(f.fakeTools, 'git', [`if ${condition}; then ${action}; fi`, `exec "${realGit}" "$@"`]);
     }
 
     for (const failure of ['fold', 'merge proof', 'post-fold rename', 'merge request'] as const) {
@@ -688,7 +638,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
                     assert.equal(readRel(f.localDir, handoff), readRel(f.worktreeDir, handoff));
                 } else if (failure === 'merge proof') {
                     fs.appendFileSync(path.join(f.localDir, metricsDoc), siblingMetrics);
-                    fakeGit(f, '[ "${1:-}" = merge-base ] && [ "${2:-}" = --is-ancestor ]',
+                    writeWorktreeShipGitShim(f, '[ "${1:-}" = merge-base ] && [ "${2:-}" = --is-ancestor ]',
                         'printf "%s\\n" "simulated ancestry failure" >&2; exit 1');
                     const stopped = await ship(f);
                     assert.match(stopped.stderr, /merge proof could not be established[\s\S]*not an ancestor/);
@@ -698,7 +648,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
                     fs.unlinkSync(path.join(f.fakeTools, 'git'));
                 } else if (failure === 'post-fold rename') {
                     const probe = path.join(dir, 'fragments-gone');
-                    fakeGit(f, '[ "${1:-}" = worktree ] && [ "${2:-}" = remove ]', [
+                    writeWorktreeShipGitShim(f, '[ "${1:-}" = worktree ] && [ "${2:-}" = remove ]', [
                         `test ! -e "${path.join(f.worktreeDir, qualityFragment)}"`,
                         `test ! -e "${path.join(f.localDir, qualityFragment)}"`,
                         `touch "${probe}"`,
@@ -732,35 +682,6 @@ for (const name of ['lstatSync', 'readFileSync']) {
                 if (failure === 'merge proof') assert.ok(metrics.endsWith(siblingMetrics));
             });
         });
-    }
-
-    const gitProbeRows = [
-        { name: 'worktree list', check: '[ "${1:-} ${2:-}" = "worktree list" ]', probe: /git worktree list/ },
-        { name: 'worktree status', check: '[ "${1:-}" = status ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git status/ },
-        { name: 'main checkout status', check: '[ "${1:-} ${2:-}" = "status --porcelain=v1" ] && [ "$PWD" = "$MAIN_PROBE_DIR" ]', probe: /git status/ },
-        { name: 'status parse', check: '[ "${1:-}" = status ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /[Uu]nparseable git status/, malformed: true },
-        { name: 'fetch', check: '[ "${1:-} ${2:-}" = "fetch origin" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git fetch origin/ },
-        { name: 'branch read', check: '[ "${1:-} ${2:-}" = "rev-parse --symbolic-full-name" ]', probe: /git rev-parse --symbolic-full-name/ },
-        { name: 'behind count', check: '[ "${1:-} ${2:-}" = "rev-list --count" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git rev-list --count/ },
-        { name: 'per-path conflict check', check: '[ "${1:-}" = ls-tree ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git ls-tree/ },
-    ] as const;
-
-    for (const merged of [false, true]) {
-        for (const row of (merged ? [...gitProbeRows.slice(0, 4), gitProbeRows[7]] : gitProbeRows.slice(0, 7))) {
-            void test(`AC-14: ${merged ? 'merged' : 'open'} PR fails closed on ${row.name}`, async () => {
-                await withShipTempDir('ship-probe-', async dir => {
-                    const f = prepareWorktreeShipFixture(dir, [id], { merged, initialFiles: { '.canon/hooks/post-merge.sh': 'touch ../hook-ran\n' } });
-                    editHandoff(f);
-                    const wtCopy = readRel(f.worktreeDir, handoff);
-                    const before = checkoutState(f.localDir);
-                    fakeGit(f, row.check, 'malformed' in row ? 'printf "XY garbage\\000"; exit 0' : 'printf "%s\\n" "simulated probe failure" >&2; exit 1');
-                    const result = await ship(f, { WORKTREE_PROBE_DIR: f.worktreeDir, MAIN_PROBE_DIR: f.localDir });
-                    assertRefusal(f, before, result, row.probe);
-                    assert.equal(fs.existsSync(path.join(dir, 'hook-ran')), false);
-                    assert.equal(readRel(f.worktreeDir, handoff), wtCopy);
-                });
-            });
-        }
     }
 
     void test('AC-15: no-merge assertion catches REST merge calls', () => {
@@ -836,7 +757,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
                 resolveCheck(f);
                 const before = checkoutState(f.localDir);
                 const result = await ship(f, { FAKE_GH_FAIL_MERGED_READ: failure === 'listing' ? 'listing' : 'detail' });
-                assertRefusal(f, before, result, failure === 'listing' ? /could not read the merged-PR listing/ : /could not read.*PR #42/);
+                assertWorktreeShipRefused(f, before, result, failure === 'listing' ? /could not read the merged-PR listing/ : /could not read.*PR #42/);
                 assert.match(readRel(f.worktreeDir, handoff), /manual check \| Pass/);
                 const retry = await ship(f);
                 assert.equal(retry.status, 0, retry.stderr);
@@ -849,7 +770,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
         await withShipTempDir('ship-old-git-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id]);
             editHandoff(f);
-            fakeGit(f, '[ "$*" = "worktree list --porcelain -z" ]', 'printf "error: unknown switch \\140z\\047\\n" >&2; exit 129');
+            writeWorktreeShipGitShim(f, '[ "$*" = "worktree list --porcelain -z" ]', 'printf "error: unknown switch \\140z\\047\\n" >&2; exit 129');
             const result = await ship(f);
             assert.equal(result.status, 0, result.stderr);
             assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
@@ -872,7 +793,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
             writeRel(f.worktreeDir, foreignHandoff, 'edit from the wrong worktree\n');
             const before = checkoutState(f.localDir);
             const result = await ship(f, { FAKE_GH_PR_HEAD: '', FAKE_GH_OPEN_PR_NUMBER: '42', FAKE_GH_STATE_FILE: '' }, ids);
-            assertRefusal(f, before, result, /not part of the PR[\s\S]*tasks\/other\/handoff.md/);
+            assertWorktreeShipRefused(f, before, result, /not part of the PR[\s\S]*tasks\/other\/handoff.md/);
             assert.equal(readRel(f.worktreeDir, foreignHandoff), 'edit from the wrong worktree\n');
             assert.ok(fs.existsSync(separate));
         });
@@ -884,7 +805,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
             gitIn(f.worktreeDir, 'init', `${folder}/embedded`);
             writeRel(f.worktreeDir, `${folder}/embedded/evidence.md`, 'nested file\n');
             const result = await ship(f);
-            assertRefusal(f, checkoutState(f.localDir), result, /embedded Git repositor[\s\S]*tasks\/ship-edits\/embedded\//);
+            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /embedded Git repositor[\s\S]*tasks\/ship-edits\/embedded\//);
         });
     });
 
@@ -896,7 +817,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
             gitIn(f.worktreeDir, 'commit', '--allow-empty', '-m', 'local-only commit');
             const local = gitIn(f.worktreeDir, 'rev-parse', 'HEAD');
             const result = await ship(f);
-            assertRefusal(f, checkoutState(f.localDir), result, /diverged from origin[\s\S]*preserving local commits/);
+            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /diverged from origin[\s\S]*preserving local commits/);
             assert.doesNotMatch(result.stderr, /pull --ff-only/);
             assert.equal(gitIn(f.worktreeDir, 'rev-parse', 'HEAD'), local);
         });
@@ -909,7 +830,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
             fs.unlinkSync(path.join(f.worktreeDir, extra));
             editHandoff(f);
             const result = await ship(f);
-            assertRefusal(f, checkoutState(f.localDir), result, /skip-worktree[\s\S]*tasks\/ship-edits\/extra.md/);
+            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /skip-worktree[\s\S]*tasks\/ship-edits\/extra.md/);
             assert.match(gitIn(f.worktreeDir, 'ls-files', '-t', extra), /^S /);
         });
     });
@@ -918,7 +839,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
         await withShipTempDir('ship-conventional-probe-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id]);
             const result = await ship(f, { CANON_WORKTREES_ROOT: path.join(f.localDir, 'README.md') });
-            assertRefusal(f, checkoutState(f.localDir), result, /could not resolve.*worktree[\s\S]*README.md/);
+            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /could not resolve.*worktree[\s\S]*README.md/);
             assert.doesNotMatch(result.stderr, /\n\s+at /);
         });
     });
@@ -979,4 +900,141 @@ for (const name of ['lstatSync', 'readFileSync']) {
             assert.equal(readRel(dir, 'saved-runtime'), 'main runtime data\n');
         });
     });
+
+    for (const flags of [['assume-unchanged'], ['skip-worktree'], ['assume-unchanged', 'skip-worktree']]) {
+        void test(`round 2: ${flags.join(' and ')} cannot hide a resolved human check`, async () => {
+            await withShipTempDir('ship-hidden-path-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id], { pending: true });
+                for (const flag of flags) gitIn(f.worktreeDir, 'update-index', `--${flag}`, '--', handoff);
+                resolveCheck(f);
+                assert.equal(checkoutState(f.worktreeDir)[1], '');
+                const before = checkoutState(f.localDir);
+                const result = await ship(f);
+                assertWorktreeShipRefused(f, before, result, /Cannot check flagged task files[\s\S]*tasks\/ship-edits\/handoff.md/);
+                for (const flag of flags) {
+                    assert.match(result.stderr, new RegExp(`${flag}[\\s\\S]*${handoff}`));
+                    assert.ok(result.stderr.includes(`git update-index --no-${flag} -- <path>`));
+                    gitIn(f.worktreeDir, 'update-index', `--no-${flag}`, '--', handoff);
+                }
+                assert.match(readRel(f.worktreeDir, handoff), /manual check \| Pass/);
+                const retry = await ship(f);
+                assert.equal(retry.status, 0, retry.stderr);
+                assert.match(archived(f, 'handoff.md'), /manual check \| Pass/);
+            });
+        });
+    }
+
+    void test('round 2: an invalid UTF-8 task filename refuses before the merge', async () => {
+        await withShipTempDir('ship-path-bytes-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id]);
+            const file = Buffer.concat([Buffer.from(path.join(f.worktreeDir, folder, 'raw-')), Buffer.from([0xff])]);
+            // Some filesystems reject these bytes at creation. On them,
+            // inject the equivalent porcelain record at the Git boundary.
+            let onDisk = true;
+            try {
+                fs.writeFileSync(file, 'bytes to keep\n');
+            } catch (error) {
+                if (!['EILSEQ', 'EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+                onDisk = false;
+                writeWorktreeShipGitShim(f, '[ "${1:-}" = status ]',
+                    `printf '?? %s\\377\\000' '${folder}/raw-'; exit 0`);
+            }
+            const before = checkoutState(f.localDir);
+            const result = await ship(f);
+            assertWorktreeShipRefused(f, before, result, /invalid UTF-8[\s\S]*raw-\\xff/);
+            if (onDisk) assert.equal(fs.readFileSync(file, 'utf8'), 'bytes to keep\n');
+        });
+    });
+
+    for (const timing of ['preflight', 'after pull']) {
+        void test(`round 2: a parent obstruction found ${timing} leaves every task file intact`, async () => {
+            await withShipTempDir('ship-parent-obstruction-', async dir => {
+                const parent = `${folder}/artifact`;
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    initialFiles: { '.gitignore': `/${parent}\n` },
+                    taskFiles: { [extra]: 'tracked evidence\n' },
+                    syncBase: true,
+                });
+                fs.unlinkSync(path.join(f.worktreeDir, extra));
+                writeRel(f.worktreeDir, `${parent}/proof.md`, 'new proof\n');
+                gitIn(f.worktreeDir, 'add', '-f', `${parent}/proof.md`);
+                if (timing === 'preflight') {
+                    writeRel(f.localDir, parent, 'ignored data\n');
+                } else {
+                    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+                    writeWorktreeShipGitShim(f, '[ "${1:-}" = pull ]',
+                        `"${realGit}" "$@"; printf 'ignored data\\n' > "${parent}"; exit 0`);
+                }
+                const before = checkoutState(f.localDir);
+                const result = await ship(f);
+                if (timing === 'preflight') {
+                    assertWorktreeShipRefused(f, before, result, /obstruct[\s\S]*tasks\/ship-edits\/artifact/);
+                } else {
+                    assert.notEqual(result.status, 0);
+                    assert.match(result.stderr, /cannot replace[\s\S]*tasks\/ship-edits\/artifact/);
+                    assert.match(readRel(dir, 'gh.log'), /pulls\/42\/merge/);
+                    assert.equal(checkoutState(f.localDir)[1], '');
+                    assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
+                }
+                assert.equal(readRel(f.localDir, parent), 'ignored data\n');
+                assert.equal(readRel(f.localDir, extra), 'tracked evidence\n');
+                assert.equal(readRel(f.worktreeDir, `${parent}/proof.md`), 'new proof\n');
+            });
+        });
+    }
+
+    for (const scenario of ['case-only directory', 'normalized spelling']) {
+        void test(`round 2: handles ${scenario} before carry mutation`, async () => {
+            await withShipTempDir('ship-path-alias-', async dir => {
+                const isCase = scenario === 'case-only directory';
+                const oldName = isCase ? 'Evidence' : 'café.md';
+                const newName = isCase ? 'evidence' : oldName.normalize('NFD');
+                const rel = `${folder}/${oldName}${isCase ? '/proof.md' : ''}`;
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    taskFiles: { [rel]: 'original\n' }, syncBase: true,
+                    ...(isCase ? {} : { initialFiles: { '.gitignore': `/${folder}/${newName}\n` } }),
+                });
+                if (isCase) {
+                    gitIn(f.worktreeDir, 'mv', `${folder}/${oldName}`, `${folder}/renaming`);
+                    gitIn(f.worktreeDir, 'mv', `${folder}/renaming`, `${folder}/${newName}`);
+                } else {
+                    fs.renameSync(path.join(f.worktreeDir, rel), path.join(f.worktreeDir, folder, newName));
+                    writeRel(f.worktreeDir, `${folder}/${newName}`, 'normalized content\n');
+                    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+                    writeExecutable(f.fakeTools, 'git', [
+                        `if [ "$(pwd -P)" = "${fs.realpathSync(f.worktreeDir)}" ] && [ "${'\u0024'}{1:-}" = status ]; then printf ' M %s\\000' '${rel}'; exit 0; fi`,
+                        `exec "${realGit}" "$@"`,
+                    ]);
+                }
+                const main = fs.realpathSync(f.localDir);
+                const worktree = fs.realpathSync(f.worktreeDir);
+                const aliases = {
+                    [path.join(worktree, folder, oldName)]: path.join(worktree, folder, newName),
+                    ...(isCase ? { [path.join(main, folder, newName)]: path.join(main, folder, oldName) } : {}),
+                };
+                const preload = path.join(dir, 'path-alias.cjs');
+                fs.writeFileSync(preload, `const fs = require('node:fs');
+const names = ${JSON.stringify(aliases)};
+const lstat = fs.lstatSync, mkdir = fs.mkdirSync;
+fs.lstatSync = (file, ...args) => lstat(names[file] && fs.existsSync(names[file]) ? names[file] : file, ...args);
+fs.mkdirSync = (file, ...args) => {
+    if (${JSON.stringify(isCase)} && names[file] && fs.existsSync(names[file])) {
+        throw Object.assign(Error('simulated case-insensitive directory collision'), { code: 'EEXIST' });
+    }
+    return mkdir(file, ...args);
+};
+`);
+                const before = checkoutState(f.localDir);
+                const result = await ship(f, { NODE_OPTIONS: `--require=${preload}` });
+                if (isCase) {
+                    assertWorktreeShipRefused(f, before, result, /changes only the case[\s\S]*Evidence/);
+                    assert.equal(readRel(f.localDir, rel), 'original\n');
+                    assert.equal(readRel(f.worktreeDir, `${folder}/${newName}/proof.md`), 'original\n');
+                } else {
+                    assert.equal(result.status, 0, result.stderr);
+                    assert.equal(gitRawIn(f.localDir, 'show', `main:${archive}/${oldName}`), 'normalized content\n');
+                }
+            });
+        });
+    }
 });

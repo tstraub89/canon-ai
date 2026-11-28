@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { after, before } from 'node:test';
 import { METRICS_SKELETON } from '../src/orchestrator/metrics.js';
 import { CANON_LOG_HEADERS } from '../src/orchestrator/quality-log.js';
 
@@ -161,7 +162,7 @@ export function runCanon(cwd: string, args: readonly string[], fakeTools: string
     }
 }
 
-export async function runCanonAsync(
+async function runCanonAsync(
     entry: string, cwd: string, args: readonly string[], fakeTools: string, env: Record<string, string> = {},
 ): Promise<RunResult> {
     const { options, telemetryDir } = canonTestEnvironment(cwd, fakeTools, env);
@@ -598,5 +599,56 @@ export function prepareWorktreeShipFixture(
         FAKE_GH_HEAD_REF_OID: prHead,
         FAKE_GH_LOG: log,
     };
-    return { localDir, originDir, worktreeDir, branch, tip, fakeTools, env, log };
+    return { taskId: ids[0], localDir, originDir, worktreeDir, branch, tip, fakeTools, env, log };
+}
+
+type Fixture = ReturnType<typeof prepareWorktreeShipFixture>;
+
+export function checkoutState(cwd: string): string[] {
+    return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall')];
+}
+
+export function assertWorktreeShipRefused(f: Fixture, before: string[], result: RunResult, reason: RegExp): void {
+    assert.match(result.stderr, reason, `exit ${result.status}\n${result.stdout}\n${result.stderr}`);
+    assert.notEqual(result.status, 0);
+    assertNoPrMergeInvoked(f.log);
+    assert.deepEqual(checkoutState(f.localDir), before);
+    assert.ok(fs.existsSync(f.worktreeDir));
+    assert.ok(branchExists(f.localDir, f.branch));
+    assert.ok(!fs.existsSync(path.join(f.localDir, 'tasks', '_archive', f.taskId)));
+}
+
+export async function withShipTempDir(prefix: string, run: (dir: string) => Promise<void>): Promise<void> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    try {
+        await run(dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+export function writeWorktreeShipGitShim(f: Fixture, condition: string, action: string): void {
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeExecutable(f.fakeTools, 'git', [`if ${condition}; then ${action}; fi`, `exec "${realGit}" "$@"`]);
+}
+
+export function useWorktreeShipTestRunner() {
+    let bundleDir: string;
+    before(async () => {
+        const { build } = await import('tsup');
+        bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-bundle-'));
+        fs.writeFileSync(path.join(bundleDir, 'package.json'), '{"type":"module"}');
+        await build({
+            config: path.join(WORKTREE_ROOT, 'tsup.config.ts'),
+            outDir: bundleDir,
+            entry: { 'orchestrator/run-task': path.join(WORKTREE_ROOT, 'src/orchestrator/run-task.ts') },
+            clean: false,
+            silent: true,
+        });
+    });
+    after(() => {
+        if (bundleDir) fs.rmSync(bundleDir, { recursive: true, force: true });
+    });
+    return (cwd: string, args: readonly string[], fakeTools: string, env?: Record<string, string>) =>
+        runCanonAsync(path.join(bundleDir, 'orchestrator/run-task.js'), cwd, args, fakeTools, env);
 }

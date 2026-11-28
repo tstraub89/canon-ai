@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -2707,4 +2707,44 @@ void test('AC-11: full-send tail leaves a worktree status that ships without ano
         assert.equal(result.status, 0, result.stderr);
         assert.match(shipFixtures.gitRawIn(f.localDir, 'show', `main:tasks/_archive/${taskId}/status.json`), /"human_review": \{\s+"status": "done"/);
     });
+});
+
+
+void describe('ship worktree probe refusals', { concurrency: 4 }, () => {
+    const id = 'ship-edits';
+    const handoff = `tasks/${id}/handoff.md`;
+    const run = shipFixtures.useWorktreeShipTestRunner();
+    const ship = (f: ReturnType<typeof shipFixtures.prepareWorktreeShipFixture>, env: Record<string, string> = {}) =>
+        run(f.localDir, [id, '--ship'], f.fakeTools, { ...f.env, ...env });
+    const { assertWorktreeShipRefused, checkoutState, prepareWorktreeShipFixture, readRel, withShipTempDir,
+        writeWorktreeShipGitShim } = shipFixtures;
+
+    const gitProbeRows = [
+        { name: 'worktree list', check: '[ "${1:-} ${2:-}" = "worktree list" ]', probe: /git worktree list/ },
+        { name: 'worktree status', check: '[ "${1:-}" = status ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git status/ },
+        { name: 'main checkout status', check: '[ "${1:-} ${2:-}" = "status --porcelain=v1" ] && [ "$PWD" = "$MAIN_PROBE_DIR" ]', probe: /git status/ },
+        { name: 'status parse', check: '[ "${1:-}" = status ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /[Uu]nparseable git status/, malformed: true },
+        { name: 'fetch', check: '[ "${1:-} ${2:-}" = "fetch origin" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git fetch origin/ },
+        { name: 'branch read', check: '[ "${1:-} ${2:-}" = "rev-parse --symbolic-full-name" ]', probe: /git rev-parse --symbolic-full-name/ },
+        { name: 'behind count', check: '[ "${1:-} ${2:-}" = "rev-list --count" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git rev-list --count/ },
+        { name: 'per-path conflict check', check: '[ "${1:-}" = ls-tree ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git ls-tree/ },
+    ] as const;
+
+    for (const merged of [false, true]) {
+        for (const row of (merged ? [...gitProbeRows.slice(0, 4), gitProbeRows[7]] : gitProbeRows.slice(0, 7))) {
+            void test(`AC-14: ${merged ? 'merged' : 'open'} PR fails closed on ${row.name}`, async () => {
+                await withShipTempDir('ship-probe-', async dir => {
+                    const f = prepareWorktreeShipFixture(dir, [id], { merged, prepareMerge: merged, initialFiles: { '.canon/hooks/post-merge.sh': 'touch ../hook-ran\n' } });
+                    fs.appendFileSync(path.join(f.worktreeDir, handoff), '\nWorktree-only edit.\n');
+                    const wtCopy = readRel(f.worktreeDir, handoff);
+                    const before = checkoutState(f.localDir);
+                    writeWorktreeShipGitShim(f, row.check, 'malformed' in row ? 'printf "XY garbage\\000"; exit 0' : 'printf "%s\\n" "simulated probe failure" >&2; exit 1');
+                    const result = await ship(f, { WORKTREE_PROBE_DIR: f.worktreeDir, MAIN_PROBE_DIR: f.localDir });
+                    assertWorktreeShipRefused(f, before, result, row.probe);
+                    assert.equal(fs.existsSync(path.join(dir, 'hook-ran')), false);
+                    assert.equal(readRel(f.worktreeDir, handoff), wtCopy);
+                });
+            });
+        }
+    }
 });
