@@ -116,6 +116,8 @@ canon task phase <task-id> qa done
 canon run <task-id> --ship
 ```
 
+For a live worktree, these phase edits are archived without a commit or push when `--ship` carries the task folder.
+
 ## Local branch diverged from origin after a squash or rebase merge
 
 Symptom: `git pull --ff-only origin main` fails. Local has pipeline-telemetry commits that the squash or rebase merge absorbed.

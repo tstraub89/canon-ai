@@ -2,7 +2,7 @@ import { AgentSessionError, isAgentSessionError } from './agents/errors.js';
 import { loadDocsFreshnessConfig, requireDocsFreshnessConfig, resolveDocsFreshness, formatUnknownKeysWarning, SHIP_MERGE_METHODS } from './docs-freshness.js';
 import type { ShipMergeMethod } from './docs-freshness.js';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -2448,6 +2448,260 @@ export function classifyAndPreserveSharedDocDirt(): PreservedTelemetryEntry[] {
     return preserved;
 }
 
+function shipRealDirectory(dir: string): string | null {
+    try {
+        const real = fs.realpathSync(dir);
+        return fs.statSync(real).isDirectory() ? real : null;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function shipWorktreeRegistry(): Set<string> {
+    const main = shipRealDirectory(REPO_ROOT);
+    const registry = new Set<string>();
+    for (const stanza of shipGit(REPO_ROOT, 'worktree', 'list', '--porcelain', '-z').split('\0\0')) {
+        if (!stanza) continue;
+        const [location, ...attributes] = stanza.split('\0');
+        if (!location.startsWith('worktree ')) throw new Error('Unparseable git worktree list output.');
+        if (attributes.some(attribute => attribute.startsWith('prunable'))) continue;
+        const real = shipRealDirectory(location.slice('worktree '.length));
+        if (real !== null && real !== main) registry.add(real);
+    }
+    return registry;
+}
+
+function readLiveShipStatus(cwd: string, taskId: string): StatusJson {
+    const rel = `tasks/${taskId}/status.json`;
+    const file = path.join(cwd, rel);
+    try {
+        const status = splitState.readStatusFromPath(file, taskId);
+        if (!status.phases || typeof status.phases !== 'object' || Array.isArray(status.phases)) {
+            throw new Error('expected a phases object');
+        }
+        return status;
+    } catch (error) {
+        return splitCli.die(
+            `--ship aborted: ${file} is unusable (${shipErrorText(error)}). Restore a valid copy from git ` +
+            `(git -C ${splitState.shellQuoteArg(cwd)} checkout HEAD -- ${splitState.shellQuoteArg(rel)}) and re-run --ship.`,
+        );
+    }
+}
+
+function shipErrorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+function shipGit(cwd: string, ...args: string[]): string {
+    const result = splitGit.gitSafeAtRaw(cwd, ...args);
+    if (!result.ok) throw new Error(`git ${args.join(' ')} in ${cwd} failed: ${result.stderr || 'unknown error'}`);
+    return result.stdout;
+}
+
+function shipNulRecords(stdout: string, probe: string): string[] {
+    if (!stdout) return [];
+    if (!stdout.endsWith('\0')) throw new Error(`Unparseable ${probe} output.`);
+    return stdout.slice(0, -1).split('\0');
+}
+
+function isShipRelativePath(rel: string): boolean {
+    return rel.split('/').every(part => part !== '' && part !== '.' && part !== '..');
+}
+
+function shipStatus(cwd: string, folder?: string): PorcelainEntry[] {
+    const records = shipNulRecords(
+        shipGit(cwd, 'status', '--porcelain=v1', '-uall', '-z', ...(folder ? ['--', folder] : [])),
+        'git status',
+    );
+    const entries: PorcelainEntry[] = [];
+    for (let index = 0; index < records.length; index += 1) {
+        const raw = records[index];
+        const status = raw.slice(0, 2);
+        const paths = [raw.slice(3)];
+        if (/[RC]/.test(status)) paths.push(records[++index] ?? '');
+        if (
+            raw[2] !== ' ' || !/^(?:\?\?|[ MADRCUT]{2})$/.test(status) || status === '  ' ||
+            paths.some(rel => !isShipRelativePath(rel))
+        ) {
+            throw new Error(`Unparseable git status output in ${cwd}.`);
+        }
+        entries.push({ raw, indexStatus: status[0], worktreeStatus: status[1], paths });
+    }
+    return entries;
+}
+
+type ShipFileMode = '100644' | '100755' | '120000';
+type ShipCopy = { mode: ShipFileMode; oid: string } | null;
+type ShipCarryCandidate = { taskId: string; cwd: string };
+
+function shipBlobMode(mode: string): mode is ShipFileMode {
+    return mode === '100644' || mode === '100755' || mode === '120000';
+}
+
+function shipTrackedCopies(cwd: string, folder: string, source: 'HEAD' | 'index'): Map<string, NonNullable<ShipCopy>> {
+    const args = source === 'HEAD' ? ['ls-tree', '-r', '-z', 'HEAD'] : ['ls-files', '-s', '-z'];
+    const records = shipNulRecords(shipGit(cwd, ...args, '--', folder), `git ${args[0]}`);
+    const copies = new Map<string, NonNullable<ShipCopy>>();
+    for (const record of records) {
+        const tab = record.indexOf('\t');
+        const rel = record.slice(tab + 1);
+        const [mode, second, third] = record.slice(0, tab).split(' ');
+        const oid = source === 'HEAD' ? third : second;
+        if (tab < 0 || !rel.startsWith(folder) || !isShipRelativePath(rel) || !shipBlobMode(mode) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid ?? '') ||
+            (source === 'HEAD' ? second !== 'blob' : third !== '0')) {
+            throw new Error(`Cannot read task file identity from git ${args[0]} in ${cwd}: ${rel}`);
+        }
+        copies.set(rel, { mode, oid });
+    }
+    return copies;
+}
+
+function shipIndexModes(cwd: string, folder: string): ReadonlyMap<string, NonNullable<ShipCopy>> | null {
+    const setting = shipGit(cwd, 'config', '--type=bool', '--get', '--default', 'true', 'core.fileMode').trim();
+    if (setting === 'true') return null;
+    if (setting === 'false') return shipTrackedCopies(cwd, folder, 'index');
+    throw new Error(`Unparseable git config core.fileMode output in ${cwd}.`);
+}
+
+function shipFileParent(cwd: string, rel: string, create = false): boolean {
+    let parent = cwd;
+    for (const part of rel.split('/').slice(0, -1)) {
+        parent = path.join(parent, part);
+        const stat = fs.lstatSync(parent, { throwIfNoEntry: false });
+        if (stat?.isDirectory()) continue;
+        if (stat) throw new Error(`Cannot access task file ${rel}: ${parent} is not a directory.`);
+        if (!create) return false;
+        fs.mkdirSync(parent);
+    }
+    return true;
+}
+
+function shipWorkingCopy(cwd: string, rel: string, index: ReturnType<typeof shipIndexModes>): ShipCopy {
+    const file = path.join(cwd, rel);
+    let stat: fs.Stats;
+    try {
+        if (!shipFileParent(cwd, rel)) return null;
+        stat = fs.lstatSync(file);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
+
+    let mode: ShipFileMode;
+    let oid: string;
+    if (stat.isSymbolicLink()) {
+        mode = '120000';
+        const hash = spawnSync('git', ['hash-object', '--no-filters', '--stdin'], {
+            cwd, encoding: 'utf8', input: fs.readlinkSync(file, { encoding: 'buffer' }),
+        });
+        if (hash.status !== 0 || hash.error) {
+            throw new Error(`git hash-object in ${cwd} failed for ${rel}: ${hash.error?.message ?? hash.stderr}`);
+        }
+        oid = hash.stdout.trim();
+    } else if (stat.isFile()) {
+        const indexMode = index?.get(rel)?.mode;
+        mode = index ? (indexMode === '100755' ? indexMode : '100644') : (stat.mode & 0o100) ? '100755' : '100644';
+        oid = shipGit(cwd, 'hash-object', `--path=${rel}`, '--', rel).trim();
+    } else {
+        throw new Error(`Cannot compare task file ${file}: expected a regular file or symlink.`);
+    }
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid)) {
+        throw new Error(`Unparseable git hash-object output for ${file}.`);
+    }
+    return { mode, oid };
+}
+
+function sameShipCopy(a: ShipCopy, b: ShipCopy): boolean {
+    return a?.mode === b?.mode && a?.oid === b?.oid;
+}
+
+function shipTaskFiles(cwd: string, folder: string): Set<string> {
+    const paths = shipNulRecords(shipGit(cwd, 'ls-files', '-co', '--exclude-standard', '-z', '--', folder), 'git ls-files');
+    if (paths.some(rel => !rel.startsWith(folder) || !isShipRelativePath(rel))) {
+        throw new Error(`Unparseable git ls-files output in ${cwd}.`);
+    }
+    return new Set(paths);
+}
+
+function isShipWorktreeEnvLink(entry: PorcelainEntry, cwd: string): boolean {
+    const rel = untrackedPorcelainPath(entry);
+    if (!rel || !rel.startsWith('.env') || rel.includes('/')) return false;
+    try {
+        const link = path.join(cwd, rel);
+        const target = fs.realpathSync(path.join(REPO_ROOT, rel));
+        return fs.lstatSync(link).isSymbolicLink() && fs.statSync(target).isFile() && fs.realpathSync(link) === target;
+    } catch {
+        return false;
+    }
+}
+
+function shipMainTaskConflicts({ taskId, cwd }: ShipCarryCandidate): string[] {
+    const folder = `tasks/${taskId}/`;
+    const dirty = new Set(shipStatus(REPO_ROOT, folder).flatMap(entry => entry.paths).filter(rel => rel.startsWith(folder)));
+    if (dirty.size === 0) return [];
+    const mainIndex = shipIndexModes(REPO_ROOT, folder);
+    const worktreeIndex = shipIndexModes(cwd, folder);
+    return [...dirty].filter(rel => !sameShipCopy(
+        shipWorkingCopy(REPO_ROOT, rel, mainIndex),
+        shipWorkingCopy(cwd, rel, worktreeIndex),
+    ));
+}
+
+function planShipCarry({ taskId, cwd }: ShipCarryCandidate) {
+    const folder = `tasks/${taskId}/`;
+    const committed = shipTrackedCopies(cwd, folder, 'HEAD');
+    const mainFiles = shipTaskFiles(REPO_ROOT, folder);
+    const worktreeFiles = shipTaskFiles(cwd, folder);
+    const mainIndex = shipIndexModes(REPO_ROOT, folder);
+    const worktreeIndex = shipIndexModes(cwd, folder);
+    const conflicts: string[] = [];
+    const writes: Array<{ rel: string; copy: ShipCopy }> = [];
+    for (const rel of new Set([...committed.keys(), ...mainFiles, ...worktreeFiles])) {
+        const main = shipWorkingCopy(REPO_ROOT, rel, mainIndex);
+        const worktree = worktreeFiles.has(rel) ? shipWorkingCopy(cwd, rel, worktreeIndex) : null;
+        const before = committed.get(rel) ?? null;
+        // An ignored, untracked destination belongs to the main checkout. If
+        // the carry would replace it, require the same resolution as other conflicts.
+        if (!sameShipCopy(main, worktree) && (!sameShipCopy(main, before) || (main && !mainFiles.has(rel)))) {
+            conflicts.push(rel);
+        } else if (mainFiles.has(rel) || worktreeFiles.has(rel)) {
+            // Hashes compare Git's clean-filtered content. Copy the actual bytes
+            // when Git considers different working copies equivalent.
+            if (!sameShipCopy(main, worktree) ||
+                (main && worktree && main.mode !== '120000' &&
+                    !fs.readFileSync(path.join(REPO_ROOT, rel)).equals(fs.readFileSync(path.join(cwd, rel))))) {
+                writes.push({ rel, copy: worktree });
+            }
+        }
+    }
+    return { taskId, cwd, conflicts, writes };
+}
+
+function applyShipCarry({ cwd, writes }: ReturnType<typeof planShipCarry>): void {
+    for (const { rel, copy } of writes) {
+        const target = path.join(REPO_ROOT, rel);
+        if (!copy) {
+            if (shipFileParent(REPO_ROOT, rel)) fs.rmSync(target, { force: true });
+            continue;
+        }
+
+        shipFileParent(REPO_ROOT, rel, true);
+        const source = path.join(cwd, rel);
+        const temp = path.join(path.dirname(target), `.canon-ship-${randomUUID()}`);
+        try {
+            if (copy.mode === '120000') fs.symlinkSync(fs.readlinkSync(source, { encoding: 'buffer' }), temp);
+            else {
+                fs.copyFileSync(source, temp, fs.constants.COPYFILE_EXCL);
+                fs.chmodSync(temp, copy.mode === '100755' ? 0o755 : 0o644);
+            }
+            fs.renameSync(temp, target);
+        } finally {
+            fs.rmSync(temp, { force: true });
+        }
+    }
+}
+
 function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     const resolveShipCwd = (taskId: string): string => {
         const tasksDirOverride = process.env.CANON_TASKS_DIR_OVERRIDE;
@@ -2460,6 +2714,34 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         if (splitState.isOrphanedWorktreeState(taskId)) return REPO_ROOT;
         return path.dirname(path.dirname(taskDirFor(taskId)));
     };
+
+    let registry = new Set<string>();
+    let registryFailure: string | undefined;
+    if (!process.env.CANON_TASKS_DIR_OVERRIDE) {
+        try {
+            registry = shipWorktreeRegistry();
+        } catch (error) {
+            registryFailure = shipErrorText(error);
+        }
+    }
+
+    const liveWorktreeByTask = new Map<string, string>();
+    const checkLiveStatus = (taskId: string, cwd: string): void => {
+        if (registry.has(cwd) && readLiveShipStatus(cwd, taskId).worktree === true) {
+            liveWorktreeByTask.set(taskId, cwd);
+        }
+    };
+    // A conventional worktree can be found even after its status file is deleted.
+    if (registry.size > 0) {
+        const conventional = new Map(taskIds.map(taskId => [taskId, shipRealDirectory(splitWorktree.worktreePath(taskId))]));
+        for (const [taskId, cwd] of conventional) {
+            if (cwd !== null) checkLiveStatus(taskId, cwd);
+        }
+        for (const [taskId, direct] of conventional) {
+            const resolved = shipRealDirectory(resolveShipCwd(taskId));
+            if (resolved !== null && resolved !== direct) checkLiveStatus(taskId, resolved);
+        }
+    }
 
     const taskStatuses = new Map<string, StatusJson>();
     const readShipStatus = (taskId: string): StatusJson => {
@@ -2481,10 +2763,19 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         return branch && branch.trim() ? branch.trim() : `task/${taskId}`;
     };
     const baseBranches = new Set<string>();
-    for (const taskId of taskIds) {
-        const status = readShipStatus(taskId);
-        const declared = status.base_branch?.trim() ?? '';
-        baseBranches.add(declared || splitGit.getDefaultBaseBranch());
+    try {
+        for (const taskId of taskIds) {
+            const checkout = resolveShipCwd(taskId);
+            if (!fs.existsSync(path.join(checkout, 'tasks', taskId, 'status.json')) &&
+                !fs.existsSync(path.join(taskDirForRepoRoot(taskId), 'status.json'))) {
+                splitCli.die(`No status.json at tasks/${taskId}/status.json — run canon task new ${taskId} first`);
+            }
+            const status = readShipStatus(taskId);
+            const declared = status.base_branch?.trim() ?? '';
+            baseBranches.add(declared || splitGit.getDefaultBaseBranch());
+        }
+    } catch (error) {
+        splitCli.die(shipErrorText(error));
     }
     if (baseBranches.size > 1) {
         splitCli.die(
@@ -2501,43 +2792,6 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             splitCli.die(`--ship requires tasks at human_review or complete. '${taskId}' is at: ${currentPhase}`);
         }
     }
-    // 1b human_review invariant: --ship advances human_review.status directly
-    // (line ~1057) and bypasses the task CLI, so the checkPhaseGate enforcement
-    // on `canon task` wouldn't catch unresolved human_pending checks. Run the gate
-    // here explicitly. Only fires for tasks still at human_review (not those
-    // already at `complete` — those have already passed the gate). Caught
-    // via Codex review on the 1b inline change.
-    for (const taskId of taskIds) {
-        const currentPhase = getCurrentPhase(readShipStatus(taskId));
-        if (currentPhase !== 'human_review') continue;
-        // Resolve the tasks-root for the gate read. Three signals, in
-        // priority order:
-        //   1. CANON_TASKS_DIR_OVERRIDE (env override; test/temp setups).
-        //   2. The active worktree for the task (worktree mode — `handoff.md`
-        //      and `done.md` live under `<worktree>/tasks/<id>/`, NOT the
-        //      supervising checkout).
-        //   3. REPO_ROOT/tasks (non-worktree default).
-        // `tolerateMissingWorktree: true` lets --ship recover from partial-
-        // cleanup state (e.g., a user manually `git worktree remove`'d before
-        // re-running --ship); when the worktree is already gone we fall back
-        // to REPO_ROOT, which is what the supervising checkout has.
-        // (Codex P2 on PR #77 iter 1: previous form used `path.dirname(
-        // taskDirFor(taskId))` unconditionally, which honored the env override
-        // but ignored the worktree — gate would read stale artifacts.)
-        const taskCwd = resolveShipCwd(taskId);
-        const tasksRootForGate = process.env.CANON_TASKS_DIR_OVERRIDE
-            ?? path.join(taskCwd, 'tasks');
-        const gateResult = splitValidation.checkPhaseGate(
-            taskId,
-            'human_review',
-            undefined,
-            tasksRootForGate,
-        );
-        if (!gateResult.ok) {
-            splitCli.die(`--ship aborted for '${taskId}': ${gateResult.reason}`);
-        }
-    }
-
     // Snapshot only the values that are stable across the upcoming branch
     // switch + merge: `branch` is set at task creation, `worktree` likewise.
     // We deliberately do NOT capture the full `status` object — using a
@@ -2594,6 +2848,156 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         }
     }
 
+    const prStateByBranch = new Map<string, 'open' | 'merged'>();
+    for (const [taskId, branch] of branchByTaskId) {
+        if (prStateByBranch.has(branch) || !ghAvailable) continue;
+        if (openPRByBranch.has(branch)) {
+            prStateByBranch.set(branch, 'open');
+            continue;
+        }
+        const cwd = liveWorktreeByTask.get(taskId);
+        if (!cwd && !(registryFailure && taskSnapshot(taskId).worktree)) continue;
+        const pinned = readSidecarPRNumber(taskId, path.join(cwd ?? resolveShipCwd(taskId), 'tasks', taskId));
+        if (pinned !== null) {
+            const result = splitForge.readPR(pinned);
+            if (result.ok && result.pr.state === 'MERGED' && result.pr.baseRef === baseBranch &&
+                /^[a-f0-9]{40}$/i.test(result.pr.headSha ?? '')) {
+                prStateByBranch.set(branch, 'merged');
+            }
+        } else {
+            const mergedPr = findMergedPRNumber(branch, baseBranch);
+            if (mergedPr !== null && getMergedPRHeadSha(mergedPr) !== null) prStateByBranch.set(branch, 'merged');
+        }
+    }
+    if (registryFailure && taskIds.some(taskId => {
+        const snapshot = taskSnapshot(taskId);
+        return snapshot.worktree && prStateByBranch.has(snapshot.branch);
+    })) {
+        splitCli.die(`--ship aborted: could not list git worktrees: ${registryFailure}. Re-running --ship is safe.`);
+    }
+
+    const carryCandidates: ShipCarryCandidate[] = [];
+    const openProblems: string[] = [];
+    const mergedWarnings: string[] = [];
+    const worktreeEntries = new Map<string, Array<{ taskId: string; branch: string }>>();
+    for (const [taskId, cwd] of liveWorktreeByTask) {
+        const { branch } = taskSnapshot(taskId);
+        if (!prStateByBranch.has(branch)) continue;
+        const group = worktreeEntries.get(cwd) ?? [];
+        group.push({ taskId, branch });
+        worktreeEntries.set(cwd, group);
+    }
+    try {
+        for (const [cwd, group] of worktreeEntries) {
+            const openBranches = [...new Set(group.map(({ branch }) => branch))]
+                .filter(branch => prStateByBranch.get(branch) === 'open');
+            for (const branch of openBranches) {
+                const remoteRef = `refs/remotes/origin/${branch}`;
+                shipGit(cwd, 'fetch', 'origin', `+refs/heads/${branch}:${remoteRef}`);
+                const ref = shipGit(cwd, 'rev-parse', '--symbolic-full-name', 'HEAD').trim();
+                const checkout = `git -C ${splitState.shellQuoteArg(cwd)} checkout ${splitState.shellQuoteArg(branch)}`;
+                if (ref === 'HEAD') {
+                    openProblems.push(`${cwd} has a detached HEAD. Check out ${branch} with \`${checkout}\`.`);
+                } else if (!ref.startsWith('refs/heads/') || ref.length === 'refs/heads/'.length) {
+                    throw new Error(`Unparseable git rev-parse branch output in ${cwd}.`);
+                } else if (ref !== `refs/heads/${branch}`) {
+                    openProblems.push(`${cwd} has ${ref.slice('refs/heads/'.length)} checked out. Check out ${branch} with \`${checkout}\`.`);
+                } else {
+                    const count = shipGit(cwd, 'rev-list', '--count', `HEAD..${remoteRef}`).trim();
+                    if (!/^\d+$/.test(count)) throw new Error(`Unparseable git rev-list behind count in ${cwd}.`);
+                    if (Number(count) > 0) {
+                        const pull = `git -C ${splitState.shellQuoteArg(cwd)} pull --ff-only origin ${splitState.shellQuoteArg(branch)}`;
+                        openProblems.push(`${cwd} is ${count} commit(s) behind origin/${branch}. Pull with \`${pull}\`.`);
+                    }
+                }
+            }
+
+            const entries = shipStatus(cwd);
+            const workspaceDirs = workspaceDirsForNodeModulesEntries(entries);
+            const paths = new Set(entries
+                .filter(entry => !exemptNodeModulesPath(entry, cwd, workspaceDirs) && !isShipWorktreeEnvLink(entry, cwd))
+                .flatMap(entry => entry.paths));
+            const codePaths = [...paths].filter(rel => !taskIds.some(taskId => rel.startsWith(`tasks/${taskId}/`)));
+            if (codePaths.length > 0) {
+                const lines = codePaths.map(rel => `    ${rel}`).join('\n');
+                if (openBranches.length > 0) {
+                    openProblems.push(
+                        `These uncommitted changes in ${cwd} are not part of the PR:\n${lines}\n` +
+                        `  Commit and push them to ${openBranches.join(', ')}, or revert them, then re-run --ship.`,
+                    );
+                } else {
+                    mergedWarnings.push(
+                        `These uncommitted changes in ${cwd} are not part of the merged PR and will be deleted when the worktree is removed:\n${lines}`,
+                    );
+                }
+            }
+            for (const { taskId } of group) {
+                if ([...paths].some(rel => rel.startsWith(`tasks/${taskId}/`))) {
+                    carryCandidates.push({ taskId, cwd });
+                }
+            }
+        }
+    } catch (error) {
+        splitCli.die(`--ship aborted: could not check the task worktree: ${shipErrorText(error)}. Re-running --ship is safe.`);
+    }
+    if (openProblems.length > 0) splitCli.die(`--ship aborted:\n  ${openProblems.join('\n  ')}`);
+
+    for (const candidate of carryCandidates) {
+        let conflicts: string[];
+        try {
+            conflicts = shipMainTaskConflicts(candidate);
+        } catch (error) {
+            return splitCli.die(`--ship aborted: could not check main-checkout task files: ${shipErrorText(error)}. Re-running --ship is safe.`);
+        }
+        if (conflicts.length > 0) {
+            splitCli.die(
+                `--ship aborted: the gate reads the worktree's copy of these task files, but the main checkout has different uncommitted versions:\n` +
+                `${conflicts.map(rel => `    ${rel}`).join('\n')}\n` +
+                `  Move each edit into ${path.join(candidate.cwd, 'tasks', candidate.taskId)} or revert it in the main checkout ` +
+                `(an earlier interrupted --ship may have left it), then re-run --ship.`,
+            );
+        }
+    }
+    for (const message of mergedWarnings) warn(message);
+
+    // Ship closes human_review directly, so it must run the same gate as the
+    // task CLI. Complete tasks have already passed it.
+    for (const taskId of taskIds) {
+        const currentPhase = getCurrentPhase(readShipStatus(taskId));
+        if (currentPhase !== 'human_review') continue;
+        // Resolve the tasks-root for the gate read. Three signals, in
+        // priority order:
+        //   1. CANON_TASKS_DIR_OVERRIDE (env override; test/temp setups).
+        //   2. The active worktree for the task (worktree mode — `handoff.md`
+        //      and `done.md` live under `<worktree>/tasks/<id>/`, NOT the
+        //      supervising checkout).
+        //   3. REPO_ROOT/tasks (non-worktree default).
+        // `tolerateMissingWorktree: true` lets --ship recover from partial-
+        // cleanup state (e.g., a user manually `git worktree remove`'d before
+        // re-running --ship); when the worktree is already gone we fall back
+        // to REPO_ROOT, which is what the supervising checkout has.
+        // (Codex P2 on PR #77 iter 1: previous form used `path.dirname(
+        // taskDirFor(taskId))` unconditionally, which honored the env override
+        // but ignored the worktree — gate would read stale artifacts.)
+        const taskCwd = resolveShipCwd(taskId);
+        const tasksRootForGate = process.env.CANON_TASKS_DIR_OVERRIDE
+            ?? path.join(taskCwd, 'tasks');
+        const gateResult = splitValidation.checkPhaseGate(
+            taskId,
+            'human_review',
+            undefined,
+            tasksRootForGate,
+        );
+        if (!gateResult.ok) {
+            const cwd = liveWorktreeByTask.get(taskId);
+            const hint = cwd && prStateByBranch.has(taskSnapshot(taskId).branch) && /unresolved human_pending check/.test(gateResult.reason)
+                ? `\n  Resolve the row or add an "Acknowledged:" waiver to done.md in ${path.join(cwd, 'tasks', taskId)}, then re-run --ship. ` +
+                    'No commit or push is needed, unless --ship stops on a conflict with the merged task folder. If it does, follow that message.'
+                : '';
+            splitCli.die(`--ship aborted for '${taskId}': ${gateResult.reason}${hint}`);
+        }
+    }
+
     // Refreshing origin/task refs below is a local git-state change. Keep it
     // after the method pre-flight so rejected or unreadable settings stop first.
     // This remains ahead of telemetry preservation, branch switching, and any
@@ -2623,6 +3027,16 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             info(`Re-applied preserved ${relPath} dirt as uncommitted changes; backup removed.`);
         }
         preservedSharedDocDirt = [];
+    };
+    const restoreThenDie = (message: string): never => {
+        try {
+            restorePreservedSharedDocDirt();
+        } catch (error) {
+            const backups = preservedSharedDocDirt.map(({ backupPath }) => backupPath)
+                .filter(backupPath => fs.existsSync(backupPath)).join(', ') || 'none';
+            warn(`Could not restore the telemetry notes set aside for this --ship (${shipErrorText(error)}). Backups that may remain: ${backups}`);
+        }
+        return splitCli.die(message);
     };
     if (taskIds.some(id => taskSnapshot(id).worktree)) {
         preservedSharedDocDirt = classifyAndPreserveSharedDocDirt();
@@ -2680,14 +3094,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     // Merge open PRs and pull; if none found, assert the base is already in sync.
     const mergeResult = mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch, mergeMethod);
     if ('failed' in mergeResult) {
-        const failureMessage = formatMergeFailureMessage({ ...mergeResult.failed, taskIds });
-        try {
-            restorePreservedSharedDocDirt();
-        } catch (error) {
-            const backups = preservedSharedDocDirt.map(({ backupPath }) => backupPath).filter(backupPath => fs.existsSync(backupPath)).join(', ') || 'none';
-            warn(`Could not restore the telemetry notes set aside for this --ship (${error instanceof Error ? error.message : String(error)}). Backups that may remain: ${backups}`);
-        }
-        splitCli.die(failureMessage);
+        return restoreThenDie(formatMergeFailureMessage({ ...mergeResult.failed, taskIds }));
     }
     const merged = mergeResult.merged;
     if (!merged) {
@@ -2712,6 +3119,27 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         for (const taskId of taskIds) assertOriginTaskBranchAbsent(taskSnapshot(taskId).branch, baseBranch, taskIds);
     }
 
+    const cleanupRetry = 'The PR is merged. Re-running --ship picks up at cleanup.';
+    const carriedTaskDirs = new Map<string, string>();
+    try {
+        const plans = carryCandidates.map(planShipCarry);
+        const conflicts = plans.flatMap(plan => plan.conflicts.map(rel => `    ${rel} (worktree ${plan.cwd})`));
+        if (conflicts.length > 0) {
+            restoreThenDie(
+                `--ship aborted: the merged task folder changed these files, but the worktree's copy does not include that change:\n` +
+                `${conflicts.join('\n')}\n  ${cleanupRetry}\n` +
+                `  For each listed path, make the worktree's copy and the main checkout's copy the same, holding the content to archive. ` +
+                `The main checkout holds the merged version. For a file you also edited in the worktree, combine both copies. Then re-run --ship.`,
+            );
+        }
+        for (const plan of plans) {
+            applyShipCarry(plan);
+            carriedTaskDirs.set(plan.taskId, path.join(plan.cwd, 'tasks', plan.taskId));
+        }
+    } catch (error) {
+        restoreThenDie(`--ship aborted: could not carry or compare task files: ${shipErrorText(error)}. ${cleanupRetry}`);
+    }
+
     // Post-merge: project-specific hook (default no-op; edit runPostMergeHook).
     runPostMergeHook();
 
@@ -2732,15 +3160,16 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     }
     if (proofFailures.length > 0) {
         const lines = proofFailures.map(({ taskId, reason }) => `  ${taskId}: ${reason}`).join('\n');
-        splitCli.die(
+        const message =
             `--ship aborted: merge proof could not be established for the following task(s):\n` +
             `${lines}\n\n` +
             `Recovery:\n` +
             `  - Verify the PR was merged: gh pr list --head <branch> --state merged.\n` +
             `  - If merged but proof fails after branch reuse or local advancement, delete the local branch\n` +
             `    (git branch -D <branch>) and re-run --ship; the no-branch path archives without proof.\n` +
-            `  - --force does not bypass this gate.`,
-        );
+            `  - --force does not bypass this gate.`;
+        if (carriedTaskDirs.size > 0) restoreThenDie(message);
+        splitCli.die(message);
     }
 
     const followupsByTask: Array<{ taskId: string; rows: FollowupRow[] }> = [];
@@ -2767,13 +3196,12 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     // --ship re-runnable. Failures after the fold need the documented manual recovery.
     let foldedDocs: string[] = [];
     try {
-        foldedDocs = foldTelemetryFragments(REPO_ROOT, taskIds, taskDirForRepoRoot);
+        foldedDocs = foldTelemetryFragments(REPO_ROOT, taskIds, taskDirForRepoRoot, carriedTaskDirs);
         for (const file of foldedDocs) {
             info(`Folded task telemetry into ${file}.`);
         }
     } catch (error) {
-        restorePreservedSharedDocDirt();
-        die(`--ship aborted: could not fold task telemetry fragments: ${error instanceof Error ? error.message : String(error)}. ` +
+        restoreThenDie(`--ship aborted: could not fold task telemetry fragments: ${error instanceof Error ? error.message : String(error)}. ` +
             'Fix the shared docs or fragment write/read error and re-run --ship; no task has been archived.');
     }
 
@@ -4157,20 +4585,21 @@ export async function main(): Promise<void> {
             splitState.assertTaskWorktreeWithinRoot(taskId);
         }
     }
-    try {
-        const statuses = cliArgs.taskIds.map(id => {
-            splitCli.validateTaskId(id);
-            const mainFile = path.join(REPO_ROOT, 'tasks', id, 'status.json');
-            const statusFile = cliArgs.ship && fs.existsSync(mainFile) ? mainFile : splitState.statusFileFor(id);
-            if (!fs.existsSync(statusFile)) die(`No status.json at tasks/${id}/status.json — run canon task new ${id} first`);
-            return splitState.readStatusFromPath(statusFile, id);
-        });
-        // --ship spawns no agent, so a bad pin must not block merge/archive. --dry-run still resolves:
-        // buildPipelineState re-resolves outside this try and would throw with a stack.
-        if (!cliArgs.ship || cliArgs.dryRun) runProvider = splitPolicy.resolveBundleProvider(statuses);
-    } catch (error) { die(error instanceof Error ? error.message : String(error)); }
+    const shipping = cliArgs.ship && !cliArgs.dryRun;
+    if (!shipping) {
+        try {
+            const statuses = cliArgs.taskIds.map(id => {
+                splitCli.validateTaskId(id);
+                const mainFile = path.join(REPO_ROOT, 'tasks', id, 'status.json');
+                const statusFile = cliArgs.ship && fs.existsSync(mainFile) ? mainFile : splitState.statusFileFor(id);
+                if (!fs.existsSync(statusFile)) die(`No status.json at tasks/${id}/status.json — run canon task new ${id} first`);
+                return splitState.readStatusFromPath(statusFile, id);
+            });
+            runProvider = splitPolicy.resolveBundleProvider(statuses);
+        } catch (error) { die(shipErrorText(error)); }
+    }
     const skipAgentDeps = cliArgs.ship || cliArgs.dryRun;
-    checkDeps(cliArgs.taskIds, skipAgentDeps);
+    checkDeps(shipping ? [] : cliArgs.taskIds, skipAgentDeps);
     const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || splitState.isOrphanedWorktreeState(cliArgs.taskIds[0])
         ? REPO_ROOT : splitWorktree.getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
     if (!cliArgs.ship || cliArgs.dryRun) splitPolicy.requireCodexSection();
@@ -4221,7 +4650,7 @@ export async function main(): Promise<void> {
         guardConcurrentRun(cliArgs.taskIds, earlyHeartbeatResolver);
     }
 
-    if (process.env.CANON_DETACHED === '1' && earlyHeartbeatTaskIds.length > 0) {
+    if (!shipping && process.env.CANON_DETACHED === '1' && earlyHeartbeatTaskIds.length > 0) {
         bootHeartbeatWithHooks(earlyHeartbeatTaskIds, earlyHeartbeatResolver);
         heartbeatStarted = true;
     }

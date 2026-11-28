@@ -63,6 +63,7 @@ function readOptional(file: string): string | null {
 
 export function planTelemetryFold(
     repoRoot: string, taskIds: readonly string[], taskDirFor: (taskId: string) => string,
+    carriedTaskDirs?: ReadonlyMap<string, string>,
 ): TelemetryFoldPlan {
     const kinds = [
         { name: 'metrics.md', target: getSharedMetricsFile(repoRoot), fold: foldMetricsFragment },
@@ -72,12 +73,19 @@ export function planTelemetryFold(
     const before = new Map(kinds.map(kind => [kind.target, readOptional(kind.target)]));
     const contents = new Map(before);
     const fragments: TelemetryFoldPlan['fragments'] = [];
+    const carriedCopies: TelemetryFoldPlan['fragments'] = [];
     for (const taskId of taskIds) {
         for (const kind of kinds) {
             const fragmentPath = path.join(taskDirFor(taskId), kind.name);
             const content = readOptional(fragmentPath);
             if (content === null) continue;
             fragments.push({ path: fragmentPath, content });
+            const carriedDir = carriedTaskDirs?.get(taskId);
+            if (carriedDir) {
+                const carriedPath = path.join(carriedDir, kind.name);
+                const carriedContent = readOptional(carriedPath);
+                if (carriedContent !== null) carriedCopies.push({ path: carriedPath, content: carriedContent });
+            }
             try {
                 const folded = kind.fold(contents.get(kind.target) ?? null, content, taskId);
                 if (folded !== null) contents.set(kind.target, folded);
@@ -89,7 +97,7 @@ export function planTelemetryFold(
     return {
         writes: [...contents].flatMap(([target, after]) => after !== null && after !== before.get(target)
             ? [{ target, before: before.get(target) ?? null, after }] : []),
-        fragments,
+        fragments: [...fragments, ...carriedCopies],
     };
 }
 
@@ -97,7 +105,7 @@ export function planTelemetryFold(
 export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
     const temps: string[] = [];
     const written: TelemetryFoldPlan['writes'] = [];
-    const deleted: TelemetryFoldPlan['fragments'] = [];
+    const deleted: Array<{ path: string; mode: number; data: Buffer; symlink: boolean }> = [];
     try {
         for (const write of plan.writes) {
             fs.mkdirSync(path.dirname(write.target), { recursive: true });
@@ -111,8 +119,13 @@ export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
             written.push(plan.writes[index]);
         }
         for (const fragment of plan.fragments) {
+            const stat = fs.lstatSync(fragment.path);
+            const symlink = stat.isSymbolicLink();
+            const data = symlink
+                ? fs.readlinkSync(fragment.path, { encoding: 'buffer' })
+                : fs.readFileSync(fragment.path);
             fs.unlinkSync(fragment.path);
-            deleted.push(fragment);
+            deleted.push({ path: fragment.path, mode: stat.mode & 0o7777, data, symlink });
         }
     } catch (error) {
         const rollbackErrors: string[] = [];
@@ -125,7 +138,15 @@ export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
                 else fs.writeFileSync(write.target, write.before, 'utf8');
             });
         }
-        for (const fragment of deleted) restore(() => fs.writeFileSync(fragment.path, fragment.content, 'utf8'));
+        for (const fragment of deleted) {
+            restore(() => {
+                if (fragment.symlink) fs.symlinkSync(fragment.data, fragment.path);
+                else {
+                    fs.writeFileSync(fragment.path, fragment.data);
+                    fs.chmodSync(fragment.path, fragment.mode);
+                }
+            });
+        }
         if (rollbackErrors.length) throw new Error(`${String(error)}; rollback failed: ${rollbackErrors.join('; ')}`);
         throw error;
     } finally {
@@ -137,8 +158,9 @@ export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
 
 export function foldTelemetryFragments(
     repoRoot: string, taskIds: readonly string[], taskDirFor: (taskId: string) => string,
+    carriedTaskDirs?: ReadonlyMap<string, string>,
 ): string[] {
-    const plan = planTelemetryFold(repoRoot, taskIds, taskDirFor);
+    const plan = planTelemetryFold(repoRoot, taskIds, taskDirFor, carriedTaskDirs);
     applyTelemetryFold(plan);
     return plan.writes.map(write => path.relative(repoRoot, write.target));
 }

@@ -91,6 +91,8 @@ canon run <task-id> --ship              # merge the PR (squash by default), pull
 
 `--ship` merges with the configured method (`ship.merge_method`, squash by default), deletes the remote task branch, then pulls/fast-forwards the base branch, proves the merge (forge-proof gate) before deleting any local task branch, tears down the worktree, and archives `tasks/<id>/`. If the PR was already merged externally, `--ship` detects that and picks up at cleanup — and `canon task post-merge-sync` exists as a recovery helper if the local base has diverged after an external squash or rebase merge, not as a standard pre-ship step.
 
+Resolved manual checks and other worktree task-folder edits are archived without a commit or push. If `--ship` stops on a conflict with the merged task folder, follow its instructions to resolve the files in place. With an open PR, commit and push uncommitted code outside the task folder to the PR first, or revert it.
+
 If the task targeted a release branch (`base_branch` in `status.json`), `--ship` merges and archives there — not main.
 
 `--ship` requires the task to be at `human_review` (or `complete`). If it refuses with "task is at: code_review" (or similar), the squash or rebase merge captured a pre-progression `status.json`. Advance the phases manually — artifacts are on disk, so this is paperwork. Use the verdict actually checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) — the phase gate rejects a verdict that doesn't match the artifact:
@@ -101,6 +103,8 @@ canon task phase <task-id> code_review done <verdict-from-review.md>
 canon task phase <task-id> qa done
 canon run <task-id> --ship
 ```
+
+For a live worktree, these phase edits are archived without a commit or push when `--ship` carries the task folder.
 
 After `--ship`, write the rows in the **Post-ship follow-ups** block in the post-ship docs commit on the base branch. Put each row in the **Untracked follow-ups** block to the human for a decision. A `Follow-ups … not listed` warning means the section is missing or unparseable; inspect the archived `done.md` by hand.
 
@@ -183,7 +187,7 @@ When the pipeline gets stuck — auto-block on a review loop, phase mismatch, `-
 
 ## Pre-flight checklist before `--pr` or `--ship`
 
-1. Working tree clean inside the worktree (no uncommitted source).
+1. Working tree clean inside the worktree outside `tasks/<id>/`. Commit and push code edits before shipping the open PR, or revert them.
 2. All ACs marked Met in `handoff.md` AC Coverage table.
 3. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
 4. `done.md` exists (qa phase wrote it).

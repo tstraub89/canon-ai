@@ -467,7 +467,7 @@ export function writeRel(repoDir: string, relPath: string, content: string): voi
 
 export function assertNoPrMergeInvoked(logPath: string): void {
     const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-    assert.doesNotMatch(log, /pr merge/);
+    assert.doesNotMatch(log, /pulls\/\d+\/merge\b/);
 }
 
 export function makeTmpDir(dir: string): string {
@@ -496,4 +496,78 @@ export function telemetryFragments(taskId: string): Record<string, string> {
         [`tasks/${taskId}/quality-log.md`]: qualityDoc(taskId, 'approved', `see tasks/${taskId}/done.md`),
         [`tasks/${taskId}/lessons.md`]: `### Lesson for ${taskId}\n\nSee tasks/${taskId}/notes.md.\n`,
     };
+}
+
+export function squashShipBranch(dir: string, originDir: string, branch: string): void {
+    const clone = path.join(dir, 'merge-clone');
+    execFileSync('git', ['clone', '-b', 'main', originDir, clone], { stdio: 'ignore' });
+    gitIn(clone, 'config', 'user.email', 'test@example.com');
+    gitIn(clone, 'config', 'user.name', 'Test User');
+    gitIn(clone, 'merge', '--squash', `origin/${branch}`);
+    gitIn(clone, 'commit', '-m', 'simulate squash merge');
+    gitIn(clone, 'push', 'origin', 'main');
+}
+
+export function prepareWorktreeShipFixture(
+    dir: string,
+    ids: readonly string[],
+    options: {
+        pending?: boolean;
+        prepareMerge?: boolean;
+        merged?: boolean;
+        syncBase?: boolean;
+        initialFiles?: Record<string, string>;
+        taskFiles?: Record<string, string>;
+        beforeMerge?: (fixture: { localDir: string; originDir: string; worktreeDir: string; branch: string }) => string | void;
+    } = {},
+) {
+    const { localDir, originDir } = makeGitFixture(dir, options.initialFiles);
+    const branch = `task/${ids[0]}`;
+    for (const id of ids) {
+        const scaffold = makeHumanReviewStatus(id, '');
+        scaffold.worktree = true;
+        scaffold.status = 'spec';
+        scaffold.phases = { spec: { status: 'done', agent: 'claude' } };
+        writeTaskFiles(localDir, id, scaffold);
+    }
+    gitIn(localDir, 'add', 'tasks');
+    gitIn(localDir, 'commit', '-m', 'scaffold tasks');
+    gitIn(localDir, 'push', 'origin', 'main');
+    const worktreesRoot = path.join(dir, 'worktrees');
+    const worktreeDir = path.join(worktreesRoot, ids[0]);
+    gitIn(localDir, 'worktree', 'add', worktreeDir, '-b', branch);
+    for (const id of ids) {
+        const status = { ...makeHumanReviewStatus(id, branch), worktree: true };
+        writeTaskFiles(worktreeDir, id, status);
+        const handoff = `tasks/${id}/handoff.md`;
+        if (options.pending) writeRel(worktreeDir, handoff, readRel(worktreeDir, handoff).replace('| lint | Pass | ok |', '| manual check | human_pending | browser |'));
+        writeRel(worktreeDir, `tasks/${id}/done.md`, '# Done\n\n## Follow-ups\n\nNone.\n');
+    }
+    for (const [file, content] of Object.entries(options.taskFiles ?? {})) writeRel(worktreeDir, file, content);
+    gitIn(worktreeDir, 'add', '.');
+    gitIn(worktreeDir, 'commit', '-m', 'finish QA');
+    gitIn(worktreeDir, 'push', '-u', 'origin', branch);
+    const tip = gitIn(worktreeDir, 'rev-parse', 'HEAD');
+    const prHead = options.beforeMerge?.({ localDir, originDir, worktreeDir, branch }) ?? tip;
+    if (options.prepareMerge !== false) squashShipBranch(dir, originDir, branch);
+    if (options.merged) gitIn(originDir, 'update-ref', '-d', `refs/heads/${branch}`);
+    if (options.syncBase ?? options.merged) gitIn(localDir, 'pull', '--ff-only', 'origin', 'main');
+
+    const fakeTools = path.join(dir, 'fake-tools');
+    setupFakeTools(fakeTools);
+    const log = path.join(dir, 'gh.log');
+    const forgeState = path.join(dir, 'forge-state');
+    fs.writeFileSync(forgeState, `42|https://github.com/example/repo/pull/42|main|${branch}|${options.merged ? 'MERGED' : 'OPEN'}\n`);
+    const env = {
+        FAKE_GH_STATE_FILE: forgeState,
+        CANON_WORKTREES_ROOT: worktreesRoot,
+        FAKE_GH_OPEN_PR_NUMBER: '',
+        FAKE_GH_MERGED_PR_NUMBER: '',
+        FAKE_GH_PR_HEAD: branch,
+        FAKE_GH_PR_BASE: 'main',
+        FAKE_GH_PR_STATE: '',
+        FAKE_GH_HEAD_REF_OID: prHead,
+        FAKE_GH_LOG: log,
+    };
+    return { localDir, originDir, worktreeDir, branch, tip, fakeTools, env, log };
 }
