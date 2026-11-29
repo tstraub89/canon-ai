@@ -145,6 +145,8 @@ var RUN_USAGE = [
   "  --allow-divergent-base",
   "                      At --push, --pr, and --ship: bypass only the commit-divergence",
   "                      block when local <base> has commits not yet on origin/<base>.",
+  "                      If the PR already merged and a live worktree remains, the local",
+  "                      base must match origin/<base> exactly before --ship cleanup.",
   "                      If canon's scaffold base push is rejected, warns and continues.",
   "                      At --pr/--push, does not apply when origin has no <base> branch.",
   "                      Does NOT bypass the base-drift gate; use --force for that.",

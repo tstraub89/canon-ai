@@ -105,24 +105,17 @@ Fix: raise the cap and resume (see "Auto-block" above for the command). Never re
 
 ## `--ship` refuses: wrong phase
 
-Cause: a squash or rebase merge captured a pre-progression `status.json`.
+`--ship` requires `human_review` or `complete`. An external squash or rebase can land an earlier phase in `status.json`. Use the verdict checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) when closing code review. Before closing QA, check that `tasks/<task-id>/done.md` has a parseable `## Follow-ups` section with `None.` or a valid table.
 
-`canon task phase <task-id> qa done` requires `tasks/<task-id>/done.md` to contain a parseable `## Follow-ups` section (`None.` or a valid table), or the QA gate rejects it.
-
-Fix (artifacts are on disk — this is paperwork). Use the verdict actually checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) — the phase gate rejects a verdict argument that doesn't match the artifact:
-```bash
-canon task phase <task-id> code_review done <verdict-from-review.md>
-canon task phase <task-id> qa done
-canon run <task-id> --ship
-```
-
-When `--ship` merges an open PR, phase edits in the live worktree task folder are carried without a commit or push. After a merge outside `--ship`, archive reads the main checkout. Run the phase commands there using the override while the worktree is still live. Replace the path, task ID and verdict in this example.
+After a merge outside `--ship` with a live worktree, ship reads the main checkout's task folder. Run these commands with the main checkout's absolute tasks path, the task ID, and its verdict.
 
 ```bash
 CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
 CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
 canon run example-task --ship
 ```
+
+Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
 
 ## Local branch diverged from origin after a squash or rebase merge
 

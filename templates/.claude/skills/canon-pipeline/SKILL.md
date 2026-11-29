@@ -95,22 +95,17 @@ When `--ship` merges an open PR, it carries resolved manual checks and other wor
 
 If the task targeted a release branch (`base_branch` in `status.json`), `--ship` merges and archives there — not main.
 
-`--ship` requires the task to be at `human_review` (or `complete`). If it refuses with "task is at: code_review" (or similar), advance the recorded phases using the existing artifacts. An external squash or rebase can land a pre-progression `status.json`. Use the verdict actually checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) — the phase gate rejects a verdict that doesn't match the artifact:
+`--ship` requires `human_review` or `complete`. An external squash or rebase can land an earlier phase in `status.json`. Use the verdict checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) when closing code review. Before closing QA, check that `tasks/<task-id>/done.md` has a parseable `## Follow-ups` section with `None.` or a valid table.
 
-```bash
-canon task phase <task-id> code_review done <verdict-from-review.md>
-# Before marking qa done, make sure done.md has a parseable ## Follow-ups section (None. or the table).
-canon task phase <task-id> qa done
-canon run <task-id> --ship
-```
-
-When `--ship` merges an open PR, phase edits in the live worktree task folder are carried without a commit or push. After a merge outside `--ship`, archive reads the main checkout. Run the phase commands there using the override while the worktree is still live. Replace the path, task ID and verdict in this example.
+After a merge outside `--ship` with a live worktree, ship reads the main checkout's task folder. Run these commands with the main checkout's absolute tasks path, the task ID, and its verdict.
 
 ```bash
 CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
 CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
 canon run example-task --ship
 ```
+
+Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
 
 After `--ship`, write the rows in the **Post-ship follow-ups** block in the post-ship docs commit on the base branch. Put each row in the **Untracked follow-ups** block to the human for a decision. A `Follow-ups … not listed` warning means the section is missing or unparseable; inspect the archived `done.md` by hand.
 

@@ -484,6 +484,8 @@ var RUN_USAGE = [
   "  --allow-divergent-base",
   "                      At --push, --pr, and --ship: bypass only the commit-divergence",
   "                      block when local <base> has commits not yet on origin/<base>.",
+  "                      If the PR already merged and a live worktree remains, the local",
+  "                      base must match origin/<base> exactly before --ship cleanup.",
   "                      If canon's scaffold base push is rejected, warns and continues.",
   "                      At --pr/--push, does not apply when origin has no <base> branch.",
   "                      Does NOT bypass the base-drift gate; use --force for that.",
@@ -10664,10 +10666,16 @@ function printDryRunPlan(state) {
   }
   console.log("  - human_review: no LLM");
 }
+function shipMergedBaseRequirement(baseBranch) {
+  return `The local ${baseBranch} must match origin/${baseBranch} exactly. --allow-divergent-base does not apply to merged cleanup with a live worktree.`;
+}
+function describeUnappliedShipCarry(baseBranch) {
+  return "The worktree task-folder edits were not carried. Re-running --ship takes the merged path once the base is in sync and archives the main checkout's copy. " + shipMergedBaseRequirement(baseBranch);
+}
 function assertLocalBaseInSyncWithOrigin(baseBranch, fail, strict = false) {
   const remote = `origin/${baseBranch}`;
   const fetchResult = gitSafe2("fetch", "origin", strict ? `+refs/heads/${baseBranch}:refs/remotes/${remote}` : baseBranch);
-  const failSync = (step, detail) => fail(`--ship aborted before the gate: could not sync ${baseBranch} with origin. ${step}: ${detail}. Nothing was archived.`);
+  const failSync = (step, detail, hint = "") => fail(`--ship aborted before the gate: could not sync ${baseBranch} with origin. ${step}: ${detail}. ${hint}Nothing was archived.`);
   if (!fetchResult.ok) {
     if (strict) failSync("git fetch", fetchResult.stderr);
     warn2(
@@ -10690,15 +10698,19 @@ function assertLocalBaseInSyncWithOrigin(baseBranch, fail, strict = false) {
     failSync("git rev-list --count", aheadResult.stderr || "unparseable ahead count");
   }
   const ahead = aheadResult.ok ? Number.parseInt(aheadResult.stdout, 10) : NaN;
+  if (strict && ahead > 0) {
+    const behindDetail = behind > 0 ? ` and ${behind} commit(s) behind` : "";
+    failSync(
+      "base equality check failed",
+      `local ${baseBranch} is ${ahead} commit(s) ahead of ${remote}${behindDetail}`,
+      `${shipMergedBaseRequirement(baseBranch)} Push or otherwise reconcile local-only commits before re-running --ship. `
+    );
+  }
   if (behind > 0 && ahead > 0) {
     fail(
       `Local ${baseBranch} has diverged from origin/${baseBranch} (${behind} behind, ${ahead} ahead). Resolve with \`git rebase origin/${baseBranch}\` and re-run --ship.`
     );
   }
-  if (strict && ahead > 0) failSync(
-    "base equality check failed",
-    `local ${baseBranch} is ${ahead} commit(s) ahead of ${remote}. Reconcile the base and re-run --ship`
-  );
   if (behind > 0) {
     info2(`Local ${baseBranch} is ${behind} commit${behind === 1 ? "" : "s"} behind ${remote}; fast-forwarding...`);
     const pull = gitSafe2("pull", "--ff-only", "origin", baseBranch);
@@ -10945,7 +10957,8 @@ function mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch
   }
   if (anyMerged) {
     info(`Pulling ${baseBranch}...`);
-    git("pull", "origin", baseBranch);
+    const pull = gitSafe("pull", "origin", baseBranch);
+    if (!pull.ok) return { pullFailed: pull.stderr || "unknown error" };
   }
   return { merged: anyMerged };
 }
@@ -11132,8 +11145,8 @@ function readLiveShipStatus(cwd, taskId) {
     return readValidatedShipStatus(file, taskId);
   } catch (error) {
     const dirty = gitSafeAtRaw(cwd, "status", "--porcelain=v1", "-z", "--", rel);
-    const recovery = dirty.ok && !dirty.stdout ? "Fix the file and commit it" : `Restore it from git (\`git -C ${shellQuoteArg(cwd)} checkout HEAD -- ${rel}\`)`;
-    return die(`--ship aborted: ${file} is unusable (${shipErrorText(error)}). ${recovery}, then re-run --ship.`);
+    const recovery = dirty.ok && !dirty.stdout ? "Fix the file and commit it if the PR has not merged. Push the fix if the PR is open. If the PR already merged, fix the worktree copy in place without committing." : `Restore it from git (\`git -C ${shellQuoteArg(cwd)} checkout HEAD -- ${rel}\`).`;
+    return die(`--ship aborted: ${file} is unusable (${shipErrorText(error)}). ${recovery} Then re-run --ship.`);
   }
 }
 function shipErrorText(error) {
@@ -11450,10 +11463,12 @@ function shipTasks(taskIds, mergeMethod) {
     );
   }
   const baseBranch = [...baseBranches][0];
-  const requireShipPhase = (taskId, status, fail) => {
+  const requireShipPhase = (taskId, status, fail, merged = false) => {
     const currentPhase = getCurrentPhase(status);
     if (currentPhase !== "human_review" && currentPhase !== "complete") {
-      fail(`--ship requires tasks at human_review or complete. '${taskId}' is at: ${currentPhase}`);
+      const hint = merged ? `
+  --ship read ${path26.join(TASKS_DIR2, taskId, "status.json")} in the main checkout. Run \`CANON_TASKS_DIR_OVERRIDE=${shellQuoteArg(TASKS_DIR2)} canon task phase ${taskId} ${currentPhase} done\`. Include the verdict when required, then re-run --ship.` : "";
+      fail(`--ship requires tasks at human_review or complete. '${taskId}' is at: ${currentPhase}${hint}`);
     }
   };
   for (const taskId of taskIds) {
@@ -11713,7 +11728,7 @@ Re-run --ship after resolving them.`);
           `--ship aborted: ${path26.join(taskDirForRepoRoot2(taskId), "status.json")} is unusable (${shipErrorText(error)}). Fix the main checkout's copy and re-run --ship.`
         );
       }
-      requireShipPhase(taskId, status, restoreThenDie);
+      requireShipPhase(taskId, status, restoreThenDie, true);
       runShipGate(taskId, status, TASKS_DIR2, taskDirForRepoRoot2(taskId), restoreThenDie);
     }
   } else {
@@ -11756,6 +11771,12 @@ Re-run --ship after resolving them.`);
   if ("failed" in mergeResult) {
     return restoreThenDie(formatMergeFailureMessage({ ...mergeResult.failed, taskIds }));
   }
+  if ("pullFailed" in mergeResult) {
+    const hasLiveOpenPR = [...liveWorktreeByTask.keys()].some((taskId) => openPRByBranch.has(taskSnapshot(taskId).branch));
+    const recovery = carryCandidates.length ? describeUnappliedShipCarry(baseBranch) : "Fix the base update and re-run --ship to resume cleanup." + (hasLiveOpenPR ? ` ${shipMergedBaseRequirement(baseBranch)}` : "");
+    return restoreThenDie(`--ship stopped after the PR merge succeeded: git pull origin ${baseBranch} failed: ${mergeResult.pullFailed}
+${recovery}`);
+  }
   if (!mergeResult.merged) {
     for (const taskId of taskIds) assertNoOpenPRForTask(taskSnapshot(taskId).branch, baseBranch, taskIds, mergeMethod, restoreThenDie);
     for (const taskId of taskIds) assertOriginTaskBranchAbsent(taskSnapshot(taskId).branch, baseBranch, taskIds, restoreThenDie);
@@ -11764,7 +11785,7 @@ Re-run --ship after resolving them.`);
   if (carryCandidates.length) {
     const stopCarry = (reason) => restoreThenDie(
       `--ship stopped after merging the PR: ${reason}
-The worktree task-folder edits were not carried. Re-running --ship takes the merged path and archives the main checkout's copy.`
+${describeUnappliedShipCarry(baseBranch)}`
     );
     try {
       const mismatches = carryCandidates.filter(({ cwd, taskId, head }) => shipFolderTree(REPO_ROOT2, "HEAD", taskId) !== shipFolderTree(cwd, head, taskId));

@@ -6,7 +6,7 @@ import test, { describe } from 'node:test';
 import { METRICS_SKELETON } from '../src/orchestrator/metrics.js';
 import {
     WORKTREE_ROOT, assertNoPrMergeInvoked, assertWorktreeShipRefused, checkoutState, gitIn, gitRawIn,
-    prepareWorktreeShipFixture, readRel, telemetryFragments, useWorktreeShipTestRunner, writeExecutable, writeWorktreeShipGitShim,
+    makeHumanReviewStatus, prepareWorktreeShipFixture, readRel, telemetryFragments, useWorktreeShipTestRunner, writeExecutable, writeWorktreeShipGitShim,
     withShipTempDir, writeRel,
 } from './run-task-ship-helpers.js';
 
@@ -89,6 +89,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             const stopped = await ship(f);
             assert.notEqual(stopped.status, 0);
             assert.match(stopped.stderr, /stopped after merging the PR[\s\S]*base changed the task folder[\s\S]*were not carried[\s\S]*Re-running --ship takes the merged path/);
+            assert.match(stopped.stderr, /local main must match origin\/main exactly[\s\S]*--allow-divergent-base does not apply/i);
             assert.equal(gitIn(f.localDir, 'status', '--porcelain', '--', folder), '');
             assert.match(readRel(f.localDir, done), /Base updated done/);
             assert.equal(readRel(f.localDir, fragment), telemetryFragments(id)[fragment]);
@@ -275,6 +276,77 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     });
 
+    void test('R2: a pull failure after merge explains how to resume cleanup', async () => {
+        await withShipTempDir('ship-post-merge-pull-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id], { initialFiles: { ...hook, [metrics]: METRICS_SKELETON } });
+            makeCarry(f);
+            preserveSibling(f);
+            const worktree = checkoutState(f.worktreeDir);
+            writeWorktreeShipGitShim(f, '[ "$*" = "pull origin main" ]', 'printf "%s\\n" "failed post-merge pull" >&2; exit 1');
+            const stopped = await ship(f);
+            assert.notEqual(stopped.status, 0);
+            assert.match(stopped.stderr, /PR merge succeeded[\s\S]*failed post-merge pull[\s\S]*were not carried[\s\S]*Re-running --ship takes the merged path/);
+            assert.match(stopped.stderr, /local main must match origin\/main exactly/i);
+            const forgeLog = readRel(dir, 'gh.log');
+            assert.match(forgeLog, /pulls\/42\/merge/);
+            assert.equal(readRel(f.localDir, metrics), METRICS_SKELETON + sibling);
+            assert.deepEqual(checkoutState(f.worktreeDir), worktree);
+            assert.ok(!fs.existsSync(path.join(dir, 'hook-ran')));
+            assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
+            fs.unlinkSync(path.join(f.fakeTools, 'git'));
+            const retry = await ship(f);
+            assert.equal(retry.status, 0, retry.stderr);
+            assert.doesNotMatch(readRel(dir, 'gh.log').slice(forgeLog.length), /pulls\/\d+\/merge\b/);
+            assert.doesNotMatch(readRel(f.localDir, `${archive}/handoff.md`), /Carried handoff edit/);
+        });
+    });
+
+    for (const syncBase of [true, false]) {
+        void test(`C1: merged cleanup explains why the flag cannot bypass an ${syncBase ? 'ahead' : 'ahead and behind'} base`, async () => {
+            await withShipTempDir('ship-merged-local-commits-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id], { merged: true, syncBase, pending: true });
+                gitIn(f.localDir, 'commit', '--allow-empty', '-m', 'unpushed scaffold');
+                const before = checkoutState(f.localDir);
+                const localHead = gitIn(f.localDir, 'rev-parse', 'HEAD');
+                const result = await run(f.localDir, [id, '--ship', '--allow-divergent-base'], f.fakeTools, f.env);
+                assertWorktreeShipRefused(f, before, result, /before the gate[\s\S]*base equality check failed[\s\S]*1 commit\(s\) ahead of origin\/main/);
+                assert.match(result.stderr, /local main must match origin\/main exactly[\s\S]*--allow-divergent-base does not apply[\s\S]*Push or otherwise reconcile/i);
+                if (!syncBase) assert.match(result.stderr, /1 commit\(s\) behind/);
+                assert.doesNotMatch(result.stderr, /git rebase|unresolved human_pending check/);
+                assert.equal(gitIn(f.localDir, 'rev-parse', 'HEAD'), localHead);
+            });
+        });
+    }
+
+    void test('C1: run help documents the exact-base requirement for merged cleanup', () => {
+        const result = spawnSync(process.execPath, [path.join(WORKTREE_ROOT, 'dist', 'cli', 'index.js'), 'run', '--help'], {
+            cwd: WORKTREE_ROOT, encoding: 'utf8',
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const flagHelp = result.stdout.split(/^  --allow-divergent-base$/m)[1]?.split(/^  --ship\s/m)[0] ?? '';
+        assert.match(flagHelp, /already merged[\s\S]*live worktree[\s\S]*base must match origin\/<base> exactly/);
+    });
+
+    void test('R1: committed-invalid worktree status can be repaired in place after merge', async () => {
+        await withShipTempDir('ship-merged-invalid-commit-', async dir => {
+            const mergedStatus = JSON.stringify({ ...makeHumanReviewStatus(id, `task/${id}`), worktree: true });
+            const f = prepareWorktreeShipFixture(dir, [id], {
+                merged: true, taskFiles: { [status]: '{invalid JSON\n' },
+                mergedChanges: clone => writeRel(clone, status, mergedStatus),
+            });
+            const before = checkoutState(f.localDir);
+            const worktree = checkoutState(f.worktreeDir);
+            const result = await ship(f);
+            assertWorktreeShipRefused(f, before, result, /status\.json is unusable[\s\S]*If the PR already merged, fix the worktree copy in place/);
+            assert.deepEqual(checkoutState(f.worktreeDir), worktree);
+            assert.match(result.stderr, /Fix the file and commit it if the PR has not merged/);
+            writeRel(f.worktreeDir, status, mergedStatus);
+            const retry = await ship(f);
+            assert.equal(retry.status, 0, retry.stderr);
+            assert.match(readRel(f.localDir, `${archive}/status.json`), /"human_review": \{\s*"status": "done"/);
+        });
+    });
+
     for (const [step, check] of [
         ['git fetch', '[ "${1:-} ${2:-}" = "fetch origin" ] && [ "${3:-}" = "+refs/heads/main:refs/remotes/origin/main" ]'],
         ['git rev-list --count', '[ "${1:-} ${2:-} ${3:-}" = "rev-list --count HEAD..origin/main" ]'],
@@ -322,7 +394,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
     });
 
     void test('AC-21: documented wrong-phase recovery updates the merged status with a live worktree', async () => {
-        await withShipTempDir('ship-merged-phase-recovery-', async dir => {
+        await withShipTempDir('ship merged-phase-recovery-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], {
                 merged: true, syncBase: false,
                 mergedChanges: clone => {
@@ -337,6 +409,10 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             const stopped = await ship(f);
             assert.notEqual(stopped.status, 0);
             assert.match(stopped.stderr, /requires tasks at human_review or complete[\s\S]*is at: code_review/);
+            const main = fs.realpathSync(f.localDir);
+            assert.ok(stopped.stderr.includes(path.join(main, status)));
+            assert.ok(stopped.stderr.includes(`CANON_TASKS_DIR_OVERRIDE='${path.join(main, 'tasks')}' canon task phase ${id} code_review done`));
+            assert.match(stopped.stderr, /verdict when required[\s\S]*re-run --ship/i);
             for (const args of [['code_review', 'done', 'approved'], ['qa', 'done']]) {
                 const result = spawnSync(process.execPath, [
                     path.join(WORKTREE_ROOT, 'dist', 'cli', 'index.js'), 'task', 'phase', id, ...args,
