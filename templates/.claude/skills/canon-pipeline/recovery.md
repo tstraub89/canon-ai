@@ -116,7 +116,13 @@ canon task phase <task-id> qa done
 canon run <task-id> --ship
 ```
 
-For a live worktree, these phase edits are archived without a commit or push when `--ship` carries the task folder.
+When `--ship` merges an open PR, phase edits in the live worktree task folder are carried without a commit or push. After a merge outside `--ship`, archive reads the main checkout. Run the phase commands there using the override while the worktree is still live. Replace the path, task ID and verdict in this example.
+
+```bash
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
+canon run example-task --ship
+```
 
 ## Local branch diverged from origin after a squash or rebase merge
 

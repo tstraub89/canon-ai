@@ -50,6 +50,7 @@ export function sharedTelemetryDocsTouched(paths: readonly string[]): string[] {
 export type TelemetryFoldPlan = {
     writes: Array<{ target: string; before: string | null; after: string }>;
     fragments: Array<{ path: string; content: string }>;
+    retained: string[];
 };
 
 function readOptional(file: string): string | null {
@@ -57,6 +58,23 @@ function readOptional(file: string): string | null {
         return fs.readFileSync(file, 'utf8');
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function readFragmentCopy(file: string): { mode: number; data: Buffer | null; link?: Buffer } | null {
+    let stat: fs.Stats;
+    try {
+        stat = fs.lstatSync(file);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
+    const link = stat.isSymbolicLink() ? fs.readlinkSync(file, { encoding: 'buffer' }) : undefined;
+    try {
+        return { mode: stat.mode, data: fs.readFileSync(file), link };
+    } catch (error) {
+        if (link && (error as NodeJS.ErrnoException).code === 'ENOENT') return { mode: stat.mode, data: null, link };
         throw error;
     }
 }
@@ -74,18 +92,27 @@ export function planTelemetryFold(
     const contents = new Map(before);
     const fragments: TelemetryFoldPlan['fragments'] = [];
     const carriedCopies: TelemetryFoldPlan['fragments'] = [];
+    const retained: string[] = [];
     for (const taskId of taskIds) {
         for (const kind of kinds) {
             const fragmentPath = path.join(taskDirFor(taskId), kind.name);
             const content = readOptional(fragmentPath);
-            if (content === null) continue;
-            fragments.push({ path: fragmentPath, content });
             const carriedDir = carriedTaskDirs?.get(taskId);
             if (carriedDir) {
                 const carriedPath = path.join(carriedDir, kind.name);
-                const carriedContent = readOptional(carriedPath);
-                if (carriedContent !== null) carriedCopies.push({ path: carriedPath, content: carriedContent });
+                const carried = readFragmentCopy(carriedPath);
+                const main = carried && readFragmentCopy(fragmentPath);
+                if (carried) {
+                    const sameLink = carried.link ? !!main?.link && carried.link.equals(main.link) : !main?.link;
+                    if (main?.data && carried.data && main.mode === carried.mode && sameLink && main.data.equals(carried.data)) {
+                        carriedCopies.push({ path: carriedPath, content: carried.data.toString('utf8') });
+                    } else {
+                        retained.push(carriedPath);
+                    }
+                }
             }
+            if (content === null) continue;
+            fragments.push({ path: fragmentPath, content });
             try {
                 const folded = kind.fold(contents.get(kind.target) ?? null, content, taskId);
                 if (folded !== null) contents.set(kind.target, folded);
@@ -98,6 +125,7 @@ export function planTelemetryFold(
         writes: [...contents].flatMap(([target, after]) => after !== null && after !== before.get(target)
             ? [{ target, before: before.get(target) ?? null, after }] : []),
         fragments: [...fragments, ...carriedCopies],
+        retained,
     };
 }
 
@@ -118,14 +146,14 @@ export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
             fs.renameSync(temps[index], plan.writes[index].target);
             written.push(plan.writes[index]);
         }
-        for (const fragment of plan.fragments) {
-            const stat = fs.lstatSync(fragment.path);
+        for (const { path: fragment } of plan.fragments) {
+            const stat = fs.lstatSync(fragment);
             const symlink = stat.isSymbolicLink();
             const data = symlink
-                ? fs.readlinkSync(fragment.path, { encoding: 'buffer' })
-                : fs.readFileSync(fragment.path);
-            fs.unlinkSync(fragment.path);
-            deleted.push({ path: fragment.path, mode: stat.mode & 0o7777, data, symlink });
+                ? fs.readlinkSync(fragment, { encoding: 'buffer' })
+                : fs.readFileSync(fragment);
+            fs.unlinkSync(fragment);
+            deleted.push({ path: fragment, mode: stat.mode & 0o7777, data, symlink });
         }
     } catch (error) {
         const rollbackErrors: string[] = [];
@@ -159,9 +187,11 @@ export function applyTelemetryFold(plan: TelemetryFoldPlan): void {
 export function foldTelemetryFragments(
     repoRoot: string, taskIds: readonly string[], taskDirFor: (taskId: string) => string,
     carriedTaskDirs?: ReadonlyMap<string, string>,
+    onRetained?: (paths: readonly string[]) => void,
 ): string[] {
     const plan = planTelemetryFold(repoRoot, taskIds, taskDirFor, carriedTaskDirs);
     applyTelemetryFold(plan);
+    if (plan.retained.length) onRetained?.(plan.retained);
     return plan.writes.map(write => path.relative(repoRoot, write.target));
 }
 

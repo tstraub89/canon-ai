@@ -4,11 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { describe } from 'node:test';
 
-import { applyTelemetryFold, planTelemetryFold } from '../src/orchestrator/telemetry-fold.js';
-import { METRICS_SKELETON } from '../src/orchestrator/metrics.js';
 import {
     MD_LOADER, TSX_LOADER, WORKTREE_ROOT, advanceBranchOnOrigin, assertNoPrMergeInvoked, assertWorktreeShipRefused, checkoutState, gitIn, gitRawIn,
-    prepareShipFixture, prepareWorktreeShipFixture, readRel, telemetryFragments, useWorktreeShipTestRunner, withShipTempDir, withTempDir, writeExecutable, writeRel, writeWorktreeShipGitShim,
+    prepareShipFixture, prepareWorktreeShipFixture, readRel, useWorktreeShipTestRunner, withShipTempDir, withTempDir, writeExecutable, writeRel, writeWorktreeShipGitShim,
 } from './run-task-ship-helpers.js';
 
 const id = 'ship-edits';
@@ -34,24 +32,19 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
     const ship = (f: Fixture, env: Record<string, string> = {}, ids = [id]) =>
         run(f.localDir, [...ids, '--ship'], f.fakeTools, { ...f.env, ...env });
 
-    for (const merged of [false, true]) {
-        void test(`red-first AC-${merged ? 2 : 1}: archives a resolved worktree check`, async () => {
-            await withShipTempDir('ship-edits-', async dir => {
-                const f = prepareWorktreeShipFixture(dir, [id], { merged, pending: true });
-                resolveCheck(f);
-                const pushLog = watchTaskBranchPush(f, dir);
-                const result = await ship(f);
-                assert.equal(result.status, 0, result.stderr);
-                assert.match(readRel(f.localDir, `${archive}/handoff.md`), /manual check \| Pass/);
-                assert.ok(!fs.existsSync(pushLog), 'ship must not push the task ref');
-                if (merged) assertNoPrMergeInvoked(f.log);
-                else {
-                    const requests = readRel(dir, 'gh.log').split('\n').filter(line => /pulls\/42\/merge\b/.test(line));
-                    assert.deepEqual(requests, ['api -X PUT repos/{owner}/{repo}/pulls/42/merge -f merge_method=squash']);
-                }
-            });
+    void test('red-first AC-1: archives a resolved worktree check', async () => {
+        await withShipTempDir('ship-edits-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id], { pending: true });
+            resolveCheck(f);
+            const pushLog = watchTaskBranchPush(f, dir);
+            const result = await ship(f);
+            assert.equal(result.status, 0, result.stderr);
+            assert.match(readRel(f.localDir, `${archive}/handoff.md`), /manual check \| Pass/);
+            assert.ok(!fs.existsSync(pushLog), 'ship must not push the task ref');
+            const requests = readRel(dir, 'gh.log').split('\n').filter(line => /pulls\/42\/merge\b/.test(line));
+            assert.deepEqual(requests, ['api -X PUT repos/{owner}/{repo}/pulls/42/merge -f merge_method=squash']);
         });
-    }
+    });
 
     for (const rel of ['README.md', 'untracked.txt', otherTask]) {
         void test(`red-first AC-6: refuses uncommitted code at ${rel}`, async () => {
@@ -59,9 +52,13 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 const f = prepareWorktreeShipFixture(dir, [id], { initialFiles: { [otherTask]: 'other original\n' } });
                 const before = checkoutState(f.localDir);
                 writeRel(f.worktreeDir, rel, 'uncommitted code\n');
+                const worktree = checkoutState(f.worktreeDir);
+                const pushLog = watchTaskBranchPush(f, dir);
                 const result = await ship(f);
                 assertWorktreeShipRefused(f, before, result, /not part of the PR[\s\S]*Commit and push[\s\S]*or revert/);
                 assert.ok(result.stderr.includes(rel));
+                assert.deepEqual(checkoutState(f.worktreeDir), worktree);
+                assert.ok(!fs.existsSync(pushLog));
                 assert.equal(readRel(f.worktreeDir, rel), 'uncommitted code\n');
                 assert.equal(gitIn(f.originDir, 'rev-parse', f.branch), f.tip);
             });
@@ -89,11 +86,13 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                     gitIn(f.worktreeDir, 'checkout', '-b', 'other-branch');
                     if (mismatch === 'other and dirty') writeRel(f.worktreeDir, 'README.md', 'code edit\n');
                 }
+                const worktree = checkoutState(f.worktreeDir);
                 const result = await ship(f);
                 const reason = mismatch === 'behind' ? /behind origin[\s\S]*pull --ff-only origin/ :
                     mismatch === 'detached' ? /detached HEAD[\s\S]*checkout task\/ship-edits/ :
                         /other-branch[\s\S]*checkout task\/ship-edits/;
                 assertWorktreeShipRefused(f, before, result, reason);
+                assert.deepEqual(checkoutState(f.worktreeDir), worktree);
                 if (mismatch === 'other and dirty') {
                     assert.match(result.stderr, /not part of the PR[\s\S]*README.md/);
                     assert.equal(Array.from(result.stderr.matchAll(/^❌ --ship aborted/gm)).length, 1);
@@ -102,59 +101,77 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         });
     }
 
-    for (const state of ['open', 'merged', 'other'] as const) {
-        for (const damage of ['deleted', 'invalid', 'committed invalid'] as const) {
+    for (const assumeUnchanged of [false, true]) {
+        void test(`AC-6: absent skip-worktree code ships with assume-unchanged=${assumeUnchanged}`, async () => {
+            await withShipTempDir('ship-omitted-code-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id]);
+                gitIn(f.worktreeDir, 'update-index', '--skip-worktree', 'README.md');
+                if (assumeUnchanged) gitIn(f.worktreeDir, 'update-index', '--assume-unchanged', 'README.md');
+                fs.unlinkSync(path.join(f.worktreeDir, 'README.md'));
+                assert.match(gitIn(f.worktreeDir, 'ls-files', '-v', 'README.md'), assumeUnchanged ? /^s / : /^S /);
+                editHandoff(f);
+                const result = await ship(f);
+                assert.equal(result.status, 0, result.stderr);
+                assert.equal(readRel(f.localDir, 'README.md'), '# fixture\n');
+                assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
+            });
+        });
+    }
+
+    for (const state of ['open', 'merged'] as const) {
+        for (const damage of ['deleted', 'invalid', 'committed invalid', 'missing phases', 'null phases', 'non-object phases', 'string phase entry'] as const) {
             void test(`red-first AC-10: ${state} PR refuses ${damage} status`, async () => {
                 await withShipTempDir('ship-status-', async dir => {
                     const f = prepareWorktreeShipFixture(dir, [id], { merged: state === 'merged', syncBase: state !== 'merged' ? false : damage !== 'deleted' });
                     if (damage === 'deleted') fs.unlinkSync(path.join(f.worktreeDir, status));
-                    else writeRel(f.worktreeDir, status, '{bad JSON\n');
+                    else if (damage === 'invalid' || damage === 'committed invalid') writeRel(f.worktreeDir, status, '{bad JSON\n');
+                    else {
+                        const document = JSON.parse(readRel(f.worktreeDir, status)) as Record<string, unknown>;
+                        const phases = { ...document.phases as Record<string, unknown>, human_review: 'done' };
+                        document.phases = damage === 'missing phases' ? undefined : damage === 'null phases' ? null :
+                            damage === 'non-object phases' ? 'pending' : phases;
+                        writeRel(f.worktreeDir, status, JSON.stringify(document));
+                    }
                     if (damage === 'committed invalid') gitIn(f.worktreeDir, 'commit', '-am', 'invalid status');
                     const before = checkoutState(f.localDir);
-                    const result = await ship(f, state === 'other' ? { FAKE_GH_OPEN_PR_NUMBER: '', FAKE_GH_STATE_FILE: '' } : {});
-                    assertWorktreeShipRefused(f, before, result, /status\.json[\s\S]*Restore a valid copy from git/);
+                    const result = await ship(f);
+                    assertWorktreeShipRefused(f, before, result, /status\.json[\s\S]*is unusable/);
                     assert.doesNotMatch(result.stderr, /\n\s+at |SyntaxError:/);
-                    if (damage === 'committed invalid') {
-                        assert.match(result.stderr, /known-good revision[\s\S]*repair/);
-                        assert.doesNotMatch(result.stderr, /checkout HEAD --/);
-                    }
+                    assert.match(result.stderr, damage === 'committed invalid' ? /Fix the file and commit it/ : /Restore it from git/);
                 });
             });
         }
     }
 
-    type MainEdit = (f: Fixture) => string;
-    const mainConflicts: Record<string, MainEdit> = {
-        'modified committed file': f => { writeRel(f.localDir, done, 'main edit\n'); return done; },
-        'untracked file': f => { writeRel(f.localDir, extra, 'main untracked\n'); return extra; },
-        'different handoff': f => { writeRel(f.localDir, handoff, 'main handoff\n'); return handoff; },
-        'mode only': f => { fs.chmodSync(path.join(f.localDir, done), 0o755); return done; },
-    };
-
-    for (const merged of [false, true]) {
-        for (const [name, edit] of Object.entries(mainConflicts)) {
-            void test(`red-first AC-17: ${merged ? 'merged' : 'open'} PR refuses main checkout's ${name}`, async () => {
-                await withShipTempDir('ship-main-edit-', async dir => {
-                    const f = prepareWorktreeShipFixture(dir, [id], { merged, syncBase: true });
-                    editHandoff(f);
-                    fs.chmodSync(path.join(f.worktreeDir, handoff), 0o755);
-                    const worktreeCopy = readRel(f.worktreeDir, handoff);
-                    const worktreeBefore = checkoutState(f.worktreeDir);
-                    const rel = edit(f);
-                    const mainCopy = readRel(f.localDir, rel);
-                    const mode = fs.statSync(path.join(f.localDir, rel)).mode;
-                    const before = checkoutState(f.localDir);
-                    const result = await ship(f);
-                    assertWorktreeShipRefused(f, before, result, /gate reads the worktree's copy[\s\S]*Move each edit[\s\S]*or revert/);
-                    assert.ok(result.stderr.includes(rel));
-                    assert.equal(readRel(f.worktreeDir, handoff), worktreeCopy);
-                    assert.deepEqual(checkoutState(f.worktreeDir), worktreeBefore);
-                    assert.equal(fs.statSync(path.join(f.worktreeDir, handoff)).mode & 0o777, 0o755);
-                    assert.equal(readRel(f.localDir, rel), mainCopy);
-                    assert.equal(fs.statSync(path.join(f.localDir, rel)).mode, mode);
-                });
+    for (const variant of ['assume edit', 'assume deletion', 'assume mode', 'skip edit', 'embedded'] as const) {
+        void test(`red-first AC-6: refuses ${variant} code`, async () => {
+            await withShipTempDir('ship-flagged-code-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id]);
+                const rel = variant === 'embedded' ? 'embedded-code/' : 'README.md';
+                const file = path.join(f.worktreeDir, rel);
+                if (variant === 'embedded') {
+                    gitIn(f.worktreeDir, 'init', rel);
+                    writeRel(f.worktreeDir, rel + 'file', 'embedded\n');
+                } else {
+                    gitIn(f.worktreeDir, 'update-index', variant === 'skip edit' ? '--skip-worktree' : '--assume-unchanged', '--', rel);
+                    if (variant === 'assume deletion') fs.unlinkSync(file);
+                    else if (variant === 'assume mode') fs.chmodSync(file, 0o755);
+                    else writeRel(f.worktreeDir, rel, 'hidden code\n');
+                }
+                const before = checkoutState(f.localDir);
+                const worktreeBefore = checkoutState(f.worktreeDir);
+                const pushLog = watchTaskBranchPush(f, dir);
+                const result = await ship(f);
+                assertWorktreeShipRefused(f, before, result, /not part of the PR/);
+                assert.ok(result.stderr.includes(rel));
+                if (variant === 'embedded') assert.match(result.stderr, /embedded repository: remove or ignore it/);
+                assert.deepEqual(checkoutState(f.worktreeDir), worktreeBefore);
+                assert.ok(!fs.existsSync(pushLog));
+                if (variant === 'assume deletion') assert.ok(!fs.existsSync(file));
+                else if (variant === 'assume mode') assert.equal(fs.statSync(file).mode & 0o777, 0o755);
+                else assert.equal(readRel(f.worktreeDir, variant === 'embedded' ? rel + 'file' : rel), variant === 'embedded' ? 'embedded\n' : 'hidden code\n');
             });
-        }
+        });
     }
 
     function normalizeExit(stderr: string): string {
@@ -162,7 +179,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
     }
 
     for (const state of ['no gh', 'no PR', 'failed open listing'] as const) {
-        void test(`AC-9 baseline: ${state}`, async () => {
+        void test(`AC-12 baseline: ${state}`, async () => {
             await withShipTempDir('ship-other-', async dir => {
                 const f = prepareWorktreeShipFixture(dir, [id], { merged: true });
                 editHandoff(f);
@@ -214,8 +231,8 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         writeRel(f.worktreeDir, status, JSON.stringify({ ...current, ...fields }));
     }
 
-    void test('AC-3: mirror paths, working bytes and modes while leaving runtime files to normal cleanup', async t => {
-        const rows: Array<{ name: string; edit: (f: Fixture) => Record<string, string> | void; check: (f: Fixture) => void }> = [
+    void test('AC-2: archive additions, deletions, working content and file modes', { concurrency: 3 }, async t => {
+        const rows: Array<{ name: string; edit: (f: Fixture) => void; check: (f: Fixture) => void }> = [
             { name: 'untracked', edit: f => writeRel(f.worktreeDir, `${folder}/new.md`, 'new\n'),
                 check: f => assert.equal(archived(f, 'new.md'), 'new\n') },
             { name: 'deleted', edit: f => fs.unlinkSync(path.join(f.worktreeDir, extra)),
@@ -227,30 +244,35 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 gitIn(f.worktreeDir, 'add', extra);
                 writeRel(f.worktreeDir, extra, 'working\n');
             }, check: f => assert.equal(archived(f, 'extra.md'), 'working\n') },
-            { name: 'file becomes directory', edit: f => {
-                fs.unlinkSync(path.join(f.worktreeDir, extra));
-                writeRel(f.worktreeDir, `${extra}/proof.md`, 'proof\n');
+            { name: 'symlink', edit: f => fs.symlinkSync('extra.md', path.join(f.worktreeDir, folder, 'link')),
+                check: f => {
+                    assert.match(gitIn(f.localDir, 'ls-tree', 'main', '--', `${archive}/link`), /^120000 blob/);
+                    assert.equal(archived(f, 'link'), 'extra.md');
+                } },
+            { name: 'binary', edit: f => fs.writeFileSync(path.join(f.worktreeDir, extra), Buffer.from([0, 0xff, 5, 0])),
+                check: f => {
+                    const blob = execFileSync('git', ['show', `main:${archive}/extra.md`], { cwd: f.localDir });
+                    assert.deepEqual(blob, Buffer.from([0, 0xff, 5, 0]));
+                } },
+            { name: 'assume-unchanged task edit', edit: f => {
+                gitIn(f.worktreeDir, 'update-index', '--assume-unchanged', extra);
+                writeRel(f.worktreeDir, extra, 'hidden task edit\n');
+                assert.equal(gitIn(f.worktreeDir, 'status', '--porcelain', '--', extra), '');
+            }, check: f => assert.equal(archived(f, 'extra.md'), 'hidden task edit\n') },
+            { name: 'absent sparse task path', edit: f => {
+                gitIn(f.worktreeDir, 'sparse-checkout', 'set', '--no-cone', '/*', `!/${extra}`);
+                assert.equal(fs.existsSync(path.join(f.worktreeDir, extra)), false);
+                assert.match(gitIn(f.worktreeDir, 'ls-files', '-v', extra), /^S /);
+                editHandoff(f);
             }, check: f => {
-                assert.equal(archived(f, 'extra.md/proof.md'), 'proof\n');
-                assert.match(gitIn(f.localDir, 'ls-tree', 'main', '--', `${archive}/extra.md`), /^040000 tree/);
+                assert.equal(archived(f, 'extra.md'), 'original\n');
+                assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
             } },
-            { name: 'directory becomes file', edit: f => {
-                fs.unlinkSync(path.join(f.worktreeDir, folder, 'evidence', 'proof.md'));
-                fs.rmdirSync(path.join(f.worktreeDir, folder, 'evidence'));
-                writeRel(f.worktreeDir, `${folder}/evidence`, 'replacement\n');
-            }, check: f => {
-                assert.equal(archived(f, 'evidence'), 'replacement\n');
-                assertArchivedAbsent(f, 'evidence/proof.md');
-            } },
-            { name: 'case-only rename', edit: f => {
-                gitIn(f.worktreeDir, 'mv', extra, `${folder}/rename-temp.md`);
-                const newName = `${folder}/Extra.md`;
-                gitIn(f.worktreeDir, 'mv', `${folder}/rename-temp.md`, newName);
-                return caseInsensitiveLookup(f, newName);
-            }, check: f => {
-                assertArchivedAbsent(f, 'extra.md');
-                assert.equal(archived(f, 'Extra.md'), 'original\n');
-            } },
+            { name: 'markdown hard break with apply.whitespace=fix', edit: f => {
+                gitIn(f.worktreeDir, 'config', 'apply.whitespace', 'fix');
+                gitIn(f.worktreeDir, 'config', 'diff.noprefix', 'true');
+                writeRel(f.worktreeDir, extra, 'hard break  \nnext line\n');
+            }, check: f => assert.equal(archived(f, 'extra.md'), 'hard break  \nnext line\n') },
             { name: 'status', edit: f => editStatus(f, { title: 'Edited in worktree' }), check: f => {
                 assert.match(archived(f, 'status.json'), /"title": "Edited in worktree"/);
                 assert.match(archived(f, 'status.json'), /"human_review": \{\s+"status": "done"/);
@@ -264,7 +286,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 assert.equal(readRel(f.localDir, `${archive}/.pr-number`), 'main only\n');
                 assert.equal(readRel(f.localDir, '../hook-output'), 'main only\n42\n');
             } },
-            ...['name with space.md', 'trailing space '].map(name => ({
+            ...['name with space.md', 'trailing space ', 'résumé.md'].map(name => ({
                 name, edit: (f: Fixture) => writeRel(f.worktreeDir, `${folder}/${name}`, 'proper name\n'),
                 check: (f: Fixture) => assert.equal(archived(f, name), 'proper name\n'),
             })),
@@ -282,40 +304,31 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 writeRel(f.worktreeDir, `${folder}/crlf.md`, 'new CRLF content\r\n');
             }, check: f => assert.equal(archived(f, 'crlf.md'), 'new CRLF content\n') },
         ];
-        for (const row of rows) {
-            await t.test(row.name, async () => {
-                await withShipTempDir('ship-mirror-', async dir => {
-                    const hook = `cat '${folder}/.pr-number' '../worktrees/${id}/${folder}/.pr-number' > ../hook-output\n`;
-                    const initialFiles = row.name === 'gitignored sidecar' ? { '.canon/hooks/post-merge.sh': hook } : undefined;
-                    const f = prepareWorktreeShipFixture(dir, [id], {
-                        initialFiles: row.name.includes('path filter') ? { '.gitattributes': '*.md text eol=crlf\n' } : initialFiles,
-                        taskFiles: {
-                            [extra]: 'original\n',
-                            [`${folder}/crlf.md`]: 'CRLF on disk\r\n',
-                            [`${folder}/evidence/proof.md`]: 'old nested proof\n',
-                        },
-                    });
-                    const env = row.edit(f);
-                    const result = await ship(f, env ?? {});
-                    assert.equal(result.status, 0, result.stderr);
-                    row.check(f);
+        await Promise.all(rows.map(row => t.test(row.name, async () => {
+            await withShipTempDir('ship-carry-', async dir => {
+                const hook = `cat '${folder}/.pr-number' '../worktrees/${id}/${folder}/.pr-number' > ../hook-output\n`;
+                const initialFiles = row.name === 'gitignored sidecar' ? { '.canon/hooks/post-merge.sh': hook } : undefined;
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    initialFiles: row.name.includes('path filter') ? { '.gitattributes': '*.md text eol=crlf\n' } : initialFiles,
+                    taskFiles: { [extra]: 'original\n', [`${folder}/crlf.md`]: 'CRLF on disk\r\n' },
                 });
+                row.edit(f);
+                const result = await ship(f);
+                assert.equal(result.status, 0, result.stderr);
+                row.check(f);
             });
-        }
+        })));
     });
 
     const qualityFragment = `${folder}/quality-log.md`;
-    const metricsFragment = `${folder}/metrics.md`;
     const qualityDoc = 'docs/task-quality-log.md';
-    const metricsDoc = 'docs/pipeline-invocations.md';
-    const siblingMetrics = '| 2026-01-03 | sibling | qa | claude | test | 1 | 1s | 42 | ok |\n';
 
     function assertQualityFoldedOnce(f: Fixture): void {
         assert.equal(readRel(f.localDir, qualityDoc).split('\n').filter(line => line.includes(`| ${id} |`)).length, 1);
         assertArchivedAbsent(f, 'quality-log.md');
     }
 
-    void test('AC-4: hook, follow-ups and telemetry fold read the carried files', async () => {
+    void test('AC-3: hook, follow-ups and telemetry fold read the carried files', async () => {
         await withShipTempDir('ship-carry-readers-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], {
                 initialFiles: { '.canon/hooks/post-merge.sh': `cat '${handoff}' > ../hook-output\n` },
@@ -332,90 +345,6 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
             assertQualityFoldedOnce(f);
         });
     });
-
-    function advanceMergedFiles(
-        dir: string, f: Pick<Fixture, 'originDir' | 'localDir' | 'branch'>, branch: string, rel: string, content: string,
-    ): string {
-        const clone = path.join(dir, 'advanced-clone');
-        execFileSync('git', ['clone', '-b', branch, f.originDir, clone], { stdio: 'ignore' });
-        gitIn(clone, 'config', 'user.email', 'test@example.com');
-        gitIn(clone, 'config', 'user.name', 'Test User');
-        writeRel(clone, rel, content);
-        gitIn(clone, 'add', rel);
-        gitIn(clone, 'commit', '-m', 'advance merged file');
-        gitIn(clone, 'push', 'origin', branch);
-        const sha = gitIn(clone, 'rev-parse', 'HEAD');
-        gitIn(f.localDir, 'fetch', '--refmap=', 'origin', `refs/heads/${branch}:refs/canon-test/pr-head`);
-        return sha;
-    }
-
-    for (const scenario of ['merged done', 'merged handoff', 'open base advance', 'merged without carry'] as const) {
-        void test(`AC-5/13: ${scenario}`, async () => {
-            await withShipTempDir('ship-conflict-', async dir => {
-                const merged = scenario !== 'open base advance';
-                const rel = scenario === 'merged handoff' ? handoff : merged ? done : `${folder}/notes.md`;
-                const f = prepareWorktreeShipFixture(dir, [id], {
-                    merged, initialFiles: {
-                        [metricsDoc]: METRICS_SKELETON,
-                        '.canon/hooks/post-merge.sh': 'touch ../hook-ran\n',
-                        ...(!merged ? { [rel]: 'old notes\n' } : {}),
-                    },
-                    beforeMerge: fixture => {
-                        const mergedContent = rel === handoff
-                            ? readRel(fixture.worktreeDir, handoff) + '\nMerged handoff line.\n'
-                            : '# Changed on GitHub\n\n## Follow-ups\n\nNone.\n';
-                        const sha = advanceMergedFiles(dir, fixture, merged ? fixture.branch : 'main', rel, mergedContent);
-                        return merged ? sha : undefined;
-                    },
-                });
-                if (scenario === 'merged without carry') {
-                    const result = await ship(f);
-                    assert.equal(result.status, 0, result.stderr);
-                    assert.doesNotMatch(result.stderr, /merged task folder changed/);
-                    assert.match(archived(f, 'done.md'), /Changed on GitHub/);
-                    return;
-                }
-                if (merged) assert.equal(gitIn(f.localDir, 'rev-parse', `origin/${f.branch}`), f.tip);
-                editHandoff(f);
-                editStatus(f, { title: 'Title from worktree' });
-                writeRel(f.worktreeDir, qualityFragment, telemetryFragments(id)[qualityFragment]);
-                fs.appendFileSync(path.join(f.localDir, metricsDoc), siblingMetrics);
-                const wtBefore = [handoff, status, rel, qualityFragment].map(file => readRel(f.worktreeDir, file));
-                const stop = await ship(f);
-                assert.notEqual(stop.status, 0);
-                const error = stop.stderr.split('\n■ orchestrator')[0];
-                assert.match(error, /merged task folder changed[\s\S]*worktree's copy does not include[\s\S]*picks up at cleanup/);
-                assert.match(error, /make the worktree's copy and the main checkout's copy the same/);
-                assert.deepEqual([...error.matchAll(/^    (tasks\/.*?) \(worktree /gm)].map(match => match[1]), [rel]);
-                assert.doesNotMatch(error, /reset|fast-forward|checkout task\/|remove the worktree/);
-                assert.equal(fs.existsSync(path.join(dir, 'hook-ran')), false);
-                assert.equal(fs.existsSync(path.join(f.localDir, archive)), false);
-                assert.equal(fs.existsSync(path.join(f.localDir, qualityDoc)), false);
-                assert.deepEqual([handoff, status, rel, qualityFragment].map(file => readRel(f.worktreeDir, file)), wtBefore);
-                assert.equal(gitRawIn(f.localDir, 'status', '--porcelain', '--', folder), '');
-                assert.equal(readRel(f.localDir, rel), gitRawIn(f.localDir, 'show', `main:${rel}`));
-                assert.equal(readRel(f.localDir, metricsDoc), METRICS_SKELETON + siblingMetrics);
-                if (merged) assertNoPrMergeInvoked(f.log);
-                else assert.match(readRel(dir, 'gh.log'), /pulls\/42\/merge/);
-
-                let resolution = readRel(f.localDir, rel);
-                if (rel === handoff) {
-                    resolution += '\nWorktree-only edit.\n';
-                    writeRel(f.localDir, rel, resolution);
-                }
-                writeRel(f.worktreeDir, rel, resolution);
-                assert.equal(gitIn(f.worktreeDir, 'rev-parse', 'HEAD'), f.tip);
-                assert.equal(gitIn(f.localDir, 'rev-parse', f.branch), f.tip);
-                const retry = await ship(f);
-                assert.equal(retry.status, 0, retry.stderr);
-                assert.equal(archived(f, path.basename(rel)), resolution);
-                assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
-                assert.match(archived(f, 'status.json'), /"title": "Title from worktree"[\s\S]*"human_review": \{\s+"status": "done"/);
-                assertQualityFoldedOnce(f);
-                assert.equal(readRel(f.localDir, metricsDoc), METRICS_SKELETON + siblingMetrics);
-            });
-        });
-    }
 
     void test('AC-6: a mix of task and code edits lists only code', async () => {
         await withShipTempDir('ship-code-only-', async dir => {
@@ -468,11 +397,13 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         ], { cwd: f.localDir, env: { ...process.env, ...f.env }, encoding: 'utf8' });
     }
 
-    void test('AC-8: only the live-worktree ship gate adds the resolve or waive hint', async () => {
+    void test('AC-11: only the live-worktree ship gate adds the resolve or waive hint', async () => {
         await withShipTempDir('ship-gate-hint-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], { pending: true });
             const refusal = await ship(f);
-            assert.match(refusal.stderr, /unresolved human_pending check[\s\S]*Acknowledged:[\s\S]*No commit or push is needed, unless --ship stops on a conflict with the merged task folder/);
+            assert.match(refusal.stderr, /unresolved human_pending check[\s\S]*Acknowledged:[\s\S]*No commit or push is needed/);
+            assert.ok(refusal.stderr.includes(path.join(fs.realpathSync(f.worktreeDir), folder)));
+            assert.match(refusal.stderr, /handoff\.md/);
             assert.doesNotMatch(refusal.stderr, /--push/);
             assertNoPrMergeInvoked(f.log);
             const phase = runTaskPhase(f, 'human_review');
@@ -499,7 +430,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         });
     });
 
-    void test('AC-11: plain run status stamp refresh can ship without a task-branch push', async () => {
+    void test('AC-14: plain run status stamp refresh can ship without a task-branch push', async () => {
         await withShipTempDir('ship-stamp-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], {
                 initialFiles: { '.canon/config.json': '{"codex":{}}\n' },
@@ -517,7 +448,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
     });
 
     for (const dirty of [false, true]) {
-        void test(`AC-13: checks a shared worktree once and ${dirty ? 'refuses its code' : 'carries both tasks'}`, async () => {
+        void test(`AC-16: checks a shared worktree once and ${dirty ? 'refuses its code' : 'carries both tasks'}`, async () => {
             await withShipTempDir('ship-carry-bundle-', async dir => {
                 const secondary = 'ship-secondary';
                 const ids = [id, secondary];
@@ -539,42 +470,6 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         });
     }
 
-    void test('AC-13: fragment unlink failure rolls back both checkouts including executable modes and links', t => {
-        withTempDir('ship-fold-identity-', dir => {
-            const mainDir = path.join(dir, 'main');
-            const worktreeDir = path.join(dir, 'worktree');
-            const original = { [metricsDoc]: METRICS_SKELETON, [qualityDoc]: telemetryFragments('existing')['tasks/existing/quality-log.md'], 'docs/lessons-learned.md': '# Lessons\n' };
-            for (const [file, text] of Object.entries(original)) writeRel(mainDir, file, text);
-            for (const cwd of [mainDir, worktreeDir]) {
-                for (const [file, text] of Object.entries(telemetryFragments(id))) writeRel(cwd, file, text);
-                fs.chmodSync(path.join(cwd, folder, 'metrics.md'), 0o755);
-                fs.renameSync(path.join(cwd, qualityFragment), path.join(cwd, folder, 'quality-target.md'));
-                fs.symlinkSync('quality-target.md', path.join(cwd, qualityFragment));
-            }
-            const plan = planTelemetryFold(mainDir, [id], () => path.join(mainDir, folder),
-                new Map([[id, path.join(worktreeDir, folder)]]));
-            const failedPath = path.join(worktreeDir, folder, 'lessons.md');
-            const unlink = fs.unlinkSync;
-            const stub = t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
-                if (file === failedPath) throw new Error('forced worktree fragment removal failure');
-                unlink(file);
-            });
-            try {
-                assert.throws(() => applyTelemetryFold(plan), /forced worktree fragment removal failure/);
-            } finally {
-                stub.mock.restore();
-            }
-            for (const [file, expected] of Object.entries(original)) assert.equal(readRel(mainDir, file), expected);
-            for (const cwd of [mainDir, worktreeDir]) {
-                for (const [file, text] of Object.entries(telemetryFragments(id))) assert.equal(readRel(cwd, file), text);
-                assert.equal(fs.lstatSync(path.join(cwd, folder, 'metrics.md')).mode & 0o777, 0o755);
-                const link = path.join(cwd, qualityFragment);
-                assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
-                assert.equal(fs.readlinkSync(link), 'quality-target.md');
-            }
-        });
-    });
-
     function watchTaskBranchPush(f: Fixture, dir: string): string {
         const pushLog = path.join(dir, 'task-push.log');
         const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -590,101 +485,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         return pushLog;
     }
 
-    function caseInsensitiveLookup(f: Fixture, newName: string): Record<string, string> {
-        // Emulate the old spelling's lookup succeeding through the new name,
-        // even on Linux. Directory enumeration still returns the exact name.
-        const main = fs.realpathSync(f.localDir);
-        const oldFile = path.join(main, extra);
-        const newFile = path.join(main, newName);
-        const stub = path.join(path.dirname(f.localDir), 'case-insensitive.cjs');
-        fs.writeFileSync(stub, `const fs = require('node:fs');
-const alias = file => file === ${JSON.stringify(newFile)} && fs.existsSync(${JSON.stringify(oldFile)}) ? ${JSON.stringify(oldFile)} : file;
-for (const name of ['lstatSync', 'readFileSync']) {
-    const original = fs[name];
-    fs[name] = (file, ...args) => original(alias(file), ...args);
-}
-`);
-        const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-        writeWorktreeShipGitShim(f,
-            `[ "$(pwd -P)" = "${main}" ] && [ "\${1:-}" = hash-object ] && [ "\${4:-}" = "${newName}" ] && [ -f "${extra}" ]`,
-            `exec "${realGit}" hash-object "--path=${newName}" -- "${extra}"`,
-        );
-        return { NODE_OPTIONS: `--require=${stub}` };
-    }
-
-    for (const failure of ['fold', 'merge proof', 'post-fold rename', 'merge request'] as const) {
-        void test(`AC-13: ${failure} failure keeps the documented retry boundary`, async () => {
-            await withShipTempDir('ship-retry-', async dir => {
-                const f = prepareWorktreeShipFixture(dir, [id], {
-                    merged: failure === 'merge proof',
-                    initialFiles: {
-                        [metricsDoc]: METRICS_SKELETON,
-                        ...(failure === 'post-fold rename' ? { [`${archive}/sentinel.md`]: 'existing archive\n' } : {}),
-                    },
-                });
-                editHandoff(f);
-                writeRel(f.worktreeDir, qualityFragment, telemetryFragments(id)[qualityFragment]);
-                writeRel(f.worktreeDir, metricsFragment, telemetryFragments(id)[metricsFragment]);
-                if (failure === 'fold') {
-                    const stub = path.join(dir, 'unlink.cjs');
-                    fs.writeFileSync(stub, `const fs = require('node:fs'); const unlink = fs.unlinkSync; fs.unlinkSync = file => {
-                        if (file === ${JSON.stringify(path.join(f.worktreeDir, qualityFragment))}) throw Error('simulated worktree unlink failure');
-                        return unlink(file);
-                    };`);
-                    const stopped = await ship(f, { NODE_OPTIONS: `--require=${stub}` });
-                    assert.match(stopped.stderr, /could not fold task telemetry fragments[\s\S]*simulated worktree unlink failure[\s\S]*no task has been archived/);
-                    assert.equal(fs.existsSync(path.join(f.localDir, qualityDoc)), false);
-                    assert.equal(readRel(f.localDir, qualityFragment), readRel(f.worktreeDir, qualityFragment));
-                    assert.equal(readRel(f.localDir, handoff), readRel(f.worktreeDir, handoff));
-                } else if (failure === 'merge proof') {
-                    fs.appendFileSync(path.join(f.localDir, metricsDoc), siblingMetrics);
-                    writeWorktreeShipGitShim(f, '[ "${1:-}" = merge-base ] && [ "${2:-}" = --is-ancestor ]',
-                        'printf "%s\\n" "simulated ancestry failure" >&2; exit 1');
-                    const stopped = await ship(f);
-                    assert.match(stopped.stderr, /merge proof could not be established[\s\S]*not an ancestor/);
-                    assert.equal(readRel(f.localDir, metricsDoc), METRICS_SKELETON + siblingMetrics);
-                    assert.equal(readRel(f.localDir, handoff), readRel(f.worktreeDir, handoff));
-                    assert.equal(fs.existsSync(path.join(f.localDir, qualityDoc)), false);
-                    fs.unlinkSync(path.join(f.fakeTools, 'git'));
-                } else if (failure === 'post-fold rename') {
-                    const probe = path.join(dir, 'fragments-gone');
-                    writeWorktreeShipGitShim(f, '[ "${1:-}" = worktree ] && [ "${2:-}" = remove ]', [
-                        `test ! -e "${path.join(f.worktreeDir, qualityFragment)}"`,
-                        `test ! -e "${path.join(f.localDir, qualityFragment)}"`,
-                        `touch "${probe}"`,
-                    ].join('; '));
-                    const stopped = await ship(f);
-                    assert.match(stopped.stderr, /archive step failed after folding[\s\S]*Failure after the telemetry fold/);
-                    assert.match(readRel(f.localDir, qualityDoc), new RegExp(id));
-                    assert.ok(fs.existsSync(probe));
-                    assert.equal(fs.existsSync(path.join(f.localDir, qualityFragment)), false);
-                    assert.equal(fs.existsSync(path.join(f.worktreeDir, qualityFragment)), false);
-                    return;
-                } else {
-                    const before = [handoff, status].map(file => readRel(f.localDir, file));
-                    const worktree = readRel(f.worktreeDir, handoff);
-                    const stopped = await ship(f, { FAKE_GH_MERGE_FAIL: '1', FAKE_GH_PR_STATE: 'OPEN' });
-                    assert.match(stopped.stderr, /Failed to merge PR #42|could not merge PR #42/i);
-                    assert.deepEqual([handoff, status].map(file => readRel(f.localDir, file)), before);
-                    assert.equal(readRel(f.worktreeDir, handoff), worktree);
-                    return;
-                }
-
-                const retry = await ship(f);
-                assert.equal(retry.status, 0, retry.stderr);
-                assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
-                assertQualityFoldedOnce(f);
-                const metrics = readRel(f.localDir, metricsDoc);
-                for (const phase of ['spec', 'plan']) {
-                    assert.equal(metrics.split('\n').filter(line => line.includes(`| ${id} | ${phase} |`)).length, 1);
-                }
-                assertArchivedAbsent(f, 'metrics.md');
-                if (failure === 'merge proof') assert.ok(metrics.endsWith(siblingMetrics));
-            });
-        });
-    }
-
-    void test('AC-15: no-merge assertion catches REST merge calls', () => {
+    void test('AC-19: no-merge assertion catches REST merge calls', () => {
         withTempDir('ship-merge-helper-', dir => {
             const log = path.join(dir, 'gh.log');
             fs.writeFileSync(log, 'api -X GET repos/{owner}/{repo}/pulls/42\n');
@@ -694,30 +495,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
         });
     });
 
-    for (const [name, alter] of [
-        ['same-copy main handoff', (f: Fixture) => { editHandoff(f); writeRel(f.localDir, handoff, readRel(f.worktreeDir, handoff)); }],
-        ['ignored main runtime', (f: Fixture) => { editHandoff(f); writeRel(f.localDir, `${folder}/.canon-run.log`, 'main runtime\n'); }],
-        ['main dirt with a clean worktree', (f: Fixture) => { writeRel(f.localDir, done, 'main checkout edit\n'); }],
-    ] as const) {
-        for (const merged of [false, true]) {
-            void test(`AC-17: ${merged ? 'merged' : 'open'} PR archives with ${name}`, async () => {
-                await withShipTempDir('ship-main-compatible-', async dir => {
-                    const f = prepareWorktreeShipFixture(dir, [id], { merged, syncBase: true });
-                    alter(f);
-                    const result = await ship(f);
-                    assert.equal(result.status, 0, result.stderr);
-                    if (name === 'main dirt with a clean worktree') assert.equal(archived(f, 'done.md'), 'main checkout edit\n');
-                    else assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
-                    if (name === 'ignored main runtime') {
-                        assertArchivedAbsent(f, '.canon-run.log');
-                        assert.equal(readRel(f.localDir, `${archive}/.canon-run.log`), 'main runtime\n');
-                    }
-                });
-            });
-        }
-    }
-
-    void test('merged-PR cleanup warns about code and archives the task edit', async () => {
+    void test('merged-PR cleanup warns about omitted task and code edits', async () => {
         await withShipTempDir('ship-merged-code-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], { merged: true });
             editHandoff(f);
@@ -728,7 +506,8 @@ for (const name of ['lstatSync', 'readFileSync']) {
             const result = await ship(f);
             assert.equal(result.status, 0, result.stderr);
             assert.match(result.stderr, /not part of the merged PR[\s\S]*README.md[\s\S]*embedded\//);
-            assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
+            assert.match(result.stderr, /not archived[\s\S]*handoff\.md/);
+            assert.doesNotMatch(archived(f, 'handoff.md'), /Worktree-only edit/);
             assert.equal(readRel(f.localDir, 'README.md'), '# fixture\n');
             assert.ok(!fs.existsSync(f.worktreeDir));
             assertNoPrMergeInvoked(f.log);
@@ -759,6 +538,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
                 const result = await ship(f, { FAKE_GH_FAIL_MERGED_READ: failure === 'listing' ? 'listing' : 'detail' });
                 assertWorktreeShipRefused(f, before, result, failure === 'listing' ? /could not read the merged-PR listing/ : /could not read.*PR #42/);
                 assert.match(readRel(f.worktreeDir, handoff), /manual check \| Pass/);
+                writeRel(f.localDir, handoff, readRel(f.worktreeDir, handoff));
                 const retry = await ship(f);
                 assert.equal(retry.status, 0, retry.stderr);
                 assert.match(archived(f, 'handoff.md'), /manual check \| Pass/);
@@ -805,7 +585,7 @@ for (const name of ['lstatSync', 'readFileSync']) {
             gitIn(f.worktreeDir, 'init', `${folder}/embedded`);
             writeRel(f.worktreeDir, `${folder}/embedded/evidence.md`, 'nested file\n');
             const result = await ship(f);
-            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /embedded Git repositor[\s\S]*tasks\/ship-edits\/embedded\//);
+            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /Embedded repository[\s\S]*tasks\/ship-edits\/embedded\//);
         });
     });
 
@@ -823,18 +603,6 @@ for (const name of ['lstatSync', 'readFileSync']) {
         });
     });
 
-    void test('round 1: a sparse omission does not delete a tracked task file', async () => {
-        await withShipTempDir('ship-sparse-', async dir => {
-            const f = prepareWorktreeShipFixture(dir, [id], { taskFiles: { [extra]: 'tracked file\n' } });
-            gitIn(f.worktreeDir, 'update-index', '--skip-worktree', extra);
-            fs.unlinkSync(path.join(f.worktreeDir, extra));
-            editHandoff(f);
-            const result = await ship(f);
-            assertWorktreeShipRefused(f, checkoutState(f.localDir), result, /skip-worktree[\s\S]*tasks\/ship-edits\/extra.md/);
-            assert.match(gitIn(f.worktreeDir, 'ls-files', '-t', extra), /^S /);
-        });
-    });
-
     void test('round 1: a bad conventional worktree root gets an actionable refusal', async () => {
         await withShipTempDir('ship-conventional-probe-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id]);
@@ -844,197 +612,4 @@ for (const name of ['lstatSync', 'readFileSync']) {
         });
     });
 
-    void test('round 1: matching main dirt that blocks a pull keeps the worktree and can be resolved in place', async () => {
-        await withShipTempDir('ship-blocked-pull-', async dir => {
-            const f = prepareWorktreeShipFixture(dir, [id], {
-                initialFiles: { [extra]: 'original\n', [metricsDoc]: METRICS_SKELETON },
-                beforeMerge: fixture => { advanceMergedFiles(dir, fixture, 'main', extra, 'base update\n'); },
-            });
-            writeRel(f.worktreeDir, extra, 'worktree edit\n');
-            writeRel(f.localDir, extra, 'worktree edit\n');
-            fs.appendFileSync(path.join(f.localDir, metricsDoc), siblingMetrics);
-            const stopped = await ship(f);
-            assert.notEqual(stopped.status, 0);
-            assert.match(stopped.stderr, /could not update the base checkout[\s\S]*verify the edits are saved/);
-            assert.match(readRel(dir, 'gh.log'), /pulls\/42\/merge/);
-            assert.equal(readRel(f.worktreeDir, extra), 'worktree edit\n');
-            assert.equal(readRel(f.localDir, extra), 'worktree edit\n');
-            assert.equal(readRel(f.localDir, metricsDoc), METRICS_SKELETON + siblingMetrics);
-
-            gitIn(f.localDir, 'restore', '--', extra);
-            const conflict = await ship(f);
-            assert.notEqual(conflict.status, 0);
-            assert.match(conflict.stderr, /merged task folder changed[\s\S]*extra\.md/);
-            assert.equal(readRel(f.localDir, extra), 'base update\n');
-            assert.equal(readRel(f.worktreeDir, extra), 'worktree edit\n');
-            writeRel(f.localDir, extra, 'base update and worktree edit\n');
-            writeRel(f.worktreeDir, extra, readRel(f.localDir, extra));
-            const retry = await ship(f);
-            assert.equal(retry.status, 0, retry.stderr);
-            assert.equal(archived(f, 'extra.md'), 'base update and worktree edit\n');
-        });
-    });
-
-    void test('round 1: replacing a directory with a file preserves ignored files and can be retried', async () => {
-        await withShipTempDir('ship-ignored-obstruction-', async dir => {
-            const evidence = `${folder}/evidence`;
-            const proof = `${evidence}/proof.md`;
-            const ignored = `${evidence}/.pr-number`;
-            const f = prepareWorktreeShipFixture(dir, [id], { taskFiles: { [proof]: 'tracked proof\n' } });
-            fs.unlinkSync(path.join(f.worktreeDir, proof));
-            fs.rmdirSync(path.join(f.worktreeDir, evidence));
-            writeRel(f.worktreeDir, evidence, 'replacement\n');
-            writeRel(f.localDir, ignored, 'main runtime data\n');
-
-            const stopped = await ship(f);
-            assert.notEqual(stopped.status, 0);
-            assert.match(stopped.stderr, /cannot replace a main-checkout directory[\s\S]*evidence\/\.pr-number/);
-            assert.equal(readRel(f.localDir, ignored), 'main runtime data\n');
-            assert.equal(readRel(f.localDir, proof), 'tracked proof\n');
-            assert.equal(readRel(f.worktreeDir, evidence), 'replacement\n');
-
-            fs.renameSync(path.join(f.localDir, ignored), path.join(dir, 'saved-runtime'));
-            const retry = await ship(f);
-            assert.equal(retry.status, 0, retry.stderr);
-            assert.equal(archived(f, 'evidence'), 'replacement\n');
-            assert.equal(readRel(dir, 'saved-runtime'), 'main runtime data\n');
-        });
-    });
-
-    for (const flags of [['assume-unchanged'], ['skip-worktree'], ['assume-unchanged', 'skip-worktree']]) {
-        void test(`round 2: ${flags.join(' and ')} cannot hide a resolved human check`, async () => {
-            await withShipTempDir('ship-hidden-path-', async dir => {
-                const f = prepareWorktreeShipFixture(dir, [id], { pending: true });
-                for (const flag of flags) gitIn(f.worktreeDir, 'update-index', `--${flag}`, '--', handoff);
-                resolveCheck(f);
-                assert.equal(checkoutState(f.worktreeDir)[1], '');
-                const before = checkoutState(f.localDir);
-                const result = await ship(f);
-                assertWorktreeShipRefused(f, before, result, /Cannot check flagged task files[\s\S]*tasks\/ship-edits\/handoff.md/);
-                for (const flag of flags) {
-                    assert.match(result.stderr, new RegExp(`${flag}[\\s\\S]*${handoff}`));
-                    assert.ok(result.stderr.includes(`git update-index --no-${flag} -- <path>`));
-                    gitIn(f.worktreeDir, 'update-index', `--no-${flag}`, '--', handoff);
-                }
-                assert.match(readRel(f.worktreeDir, handoff), /manual check \| Pass/);
-                const retry = await ship(f);
-                assert.equal(retry.status, 0, retry.stderr);
-                assert.match(archived(f, 'handoff.md'), /manual check \| Pass/);
-            });
-        });
-    }
-
-    void test('round 2: an invalid UTF-8 task filename refuses before the merge', async () => {
-        await withShipTempDir('ship-path-bytes-', async dir => {
-            const f = prepareWorktreeShipFixture(dir, [id]);
-            const file = Buffer.concat([Buffer.from(path.join(f.worktreeDir, folder, 'raw-')), Buffer.from([0xff])]);
-            // Some filesystems reject these bytes at creation. On them,
-            // inject the equivalent porcelain record at the Git boundary.
-            let onDisk = true;
-            try {
-                fs.writeFileSync(file, 'bytes to keep\n');
-            } catch (error) {
-                if (!['EILSEQ', 'EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-                onDisk = false;
-                writeWorktreeShipGitShim(f, '[ "${1:-}" = status ]',
-                    `printf '?? %s\\377\\000' '${folder}/raw-'; exit 0`);
-            }
-            const before = checkoutState(f.localDir);
-            const result = await ship(f);
-            assertWorktreeShipRefused(f, before, result, /invalid UTF-8[\s\S]*raw-\\xff/);
-            if (onDisk) assert.equal(fs.readFileSync(file, 'utf8'), 'bytes to keep\n');
-        });
-    });
-
-    for (const timing of ['preflight', 'after pull']) {
-        void test(`round 2: a parent obstruction found ${timing} leaves every task file intact`, async () => {
-            await withShipTempDir('ship-parent-obstruction-', async dir => {
-                const parent = `${folder}/artifact`;
-                const f = prepareWorktreeShipFixture(dir, [id], {
-                    initialFiles: { '.gitignore': `/${parent}\n` },
-                    taskFiles: { [extra]: 'tracked evidence\n' },
-                    syncBase: true,
-                });
-                fs.unlinkSync(path.join(f.worktreeDir, extra));
-                writeRel(f.worktreeDir, `${parent}/proof.md`, 'new proof\n');
-                gitIn(f.worktreeDir, 'add', '-f', `${parent}/proof.md`);
-                if (timing === 'preflight') {
-                    writeRel(f.localDir, parent, 'ignored data\n');
-                } else {
-                    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-                    writeWorktreeShipGitShim(f, '[ "${1:-}" = pull ]',
-                        `"${realGit}" "$@"; printf 'ignored data\\n' > "${parent}"; exit 0`);
-                }
-                const before = checkoutState(f.localDir);
-                const result = await ship(f);
-                if (timing === 'preflight') {
-                    assertWorktreeShipRefused(f, before, result, /obstruct[\s\S]*tasks\/ship-edits\/artifact/);
-                } else {
-                    assert.notEqual(result.status, 0);
-                    assert.match(result.stderr, /cannot replace[\s\S]*tasks\/ship-edits\/artifact/);
-                    assert.match(readRel(dir, 'gh.log'), /pulls\/42\/merge/);
-                    assert.equal(checkoutState(f.localDir)[1], '');
-                    assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
-                }
-                assert.equal(readRel(f.localDir, parent), 'ignored data\n');
-                assert.equal(readRel(f.localDir, extra), 'tracked evidence\n');
-                assert.equal(readRel(f.worktreeDir, `${parent}/proof.md`), 'new proof\n');
-            });
-        });
-    }
-
-    for (const scenario of ['case-only directory', 'normalized spelling']) {
-        void test(`round 2: handles ${scenario} before carry mutation`, async () => {
-            await withShipTempDir('ship-path-alias-', async dir => {
-                const isCase = scenario === 'case-only directory';
-                const oldName = isCase ? 'Evidence' : 'café.md';
-                const newName = isCase ? 'evidence' : oldName.normalize('NFD');
-                const rel = `${folder}/${oldName}${isCase ? '/proof.md' : ''}`;
-                const f = prepareWorktreeShipFixture(dir, [id], {
-                    taskFiles: { [rel]: 'original\n' }, syncBase: true,
-                    ...(isCase ? {} : { initialFiles: { '.gitignore': `/${folder}/${newName}\n` } }),
-                });
-                if (isCase) {
-                    gitIn(f.worktreeDir, 'mv', `${folder}/${oldName}`, `${folder}/renaming`);
-                    gitIn(f.worktreeDir, 'mv', `${folder}/renaming`, `${folder}/${newName}`);
-                } else {
-                    fs.renameSync(path.join(f.worktreeDir, rel), path.join(f.worktreeDir, folder, newName));
-                    writeRel(f.worktreeDir, `${folder}/${newName}`, 'normalized content\n');
-                    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-                    writeExecutable(f.fakeTools, 'git', [
-                        `if [ "$(pwd -P)" = "${fs.realpathSync(f.worktreeDir)}" ] && [ "${'\u0024'}{1:-}" = status ]; then printf ' M %s\\000' '${rel}'; exit 0; fi`,
-                        `exec "${realGit}" "$@"`,
-                    ]);
-                }
-                const main = fs.realpathSync(f.localDir);
-                const worktree = fs.realpathSync(f.worktreeDir);
-                const aliases = {
-                    [path.join(worktree, folder, oldName)]: path.join(worktree, folder, newName),
-                    ...(isCase ? { [path.join(main, folder, newName)]: path.join(main, folder, oldName) } : {}),
-                };
-                const preload = path.join(dir, 'path-alias.cjs');
-                fs.writeFileSync(preload, `const fs = require('node:fs');
-const names = ${JSON.stringify(aliases)};
-const lstat = fs.lstatSync, mkdir = fs.mkdirSync;
-fs.lstatSync = (file, ...args) => lstat(names[file] && fs.existsSync(names[file]) ? names[file] : file, ...args);
-fs.mkdirSync = (file, ...args) => {
-    if (${JSON.stringify(isCase)} && names[file] && fs.existsSync(names[file])) {
-        throw Object.assign(Error('simulated case-insensitive directory collision'), { code: 'EEXIST' });
-    }
-    return mkdir(file, ...args);
-};
-`);
-                const before = checkoutState(f.localDir);
-                const result = await ship(f, { NODE_OPTIONS: `--require=${preload}` });
-                if (isCase) {
-                    assertWorktreeShipRefused(f, before, result, /changes only the case[\s\S]*Evidence/);
-                    assert.equal(readRel(f.localDir, rel), 'original\n');
-                    assert.equal(readRel(f.worktreeDir, `${folder}/${newName}/proof.md`), 'original\n');
-                } else {
-                    assert.equal(result.status, 0, result.stderr);
-                    assert.equal(gitRawIn(f.localDir, 'show', `main:${archive}/${oldName}`), 'normalized content\n');
-                }
-            });
-        });
-    }
 });

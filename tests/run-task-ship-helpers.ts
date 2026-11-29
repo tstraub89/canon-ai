@@ -519,12 +519,16 @@ export function telemetryFragments(taskId: string): Record<string, string> {
     };
 }
 
-export function squashShipBranch(dir: string, originDir: string, branch: string): void {
+export function squashShipBranch(dir: string, originDir: string, branch: string, edit?: (clone: string) => void): void {
     const clone = path.join(dir, 'merge-clone');
     execFileSync('git', ['clone', '-b', 'main', originDir, clone], { stdio: 'ignore' });
     gitIn(clone, 'config', 'user.email', 'test@example.com');
     gitIn(clone, 'config', 'user.name', 'Test User');
     gitIn(clone, 'merge', '--squash', `origin/${branch}`);
+    if (edit) {
+        edit(clone);
+        gitIn(clone, 'add', '-A');
+    }
     gitIn(clone, 'commit', '-m', 'simulate squash merge');
     gitIn(clone, 'push', 'origin', 'main');
 }
@@ -535,9 +539,11 @@ export function prepareWorktreeShipFixture(
     options: {
         pending?: boolean;
         prepareMerge?: boolean;
+        mergedChanges?: (clone: string) => void;
         merged?: boolean;
         syncBase?: boolean;
         initialFiles?: Record<string, string>;
+        scaffoldFiles?: Record<string, string>;
         taskFiles?: Record<string, string>;
         beforeMerge?: (fixture: { localDir: string; originDir: string; worktreeDir: string; branch: string }) => string | void;
     } = {},
@@ -551,6 +557,7 @@ export function prepareWorktreeShipFixture(
         scaffold.phases = { spec: { status: 'done', agent: 'claude' } };
         writeTaskFiles(localDir, id, scaffold);
     }
+    for (const [file, content] of Object.entries(options.scaffoldFiles ?? {})) writeRel(localDir, file, content);
     gitIn(localDir, 'add', 'tasks');
     gitIn(localDir, 'commit', '-m', 'scaffold tasks');
     gitIn(localDir, 'push', 'origin', 'main');
@@ -571,7 +578,7 @@ export function prepareWorktreeShipFixture(
     const tip = gitIn(worktreeDir, 'rev-parse', 'HEAD');
     const prHead = options.beforeMerge?.({ localDir, originDir, worktreeDir, branch }) ?? tip;
     if (options.prepareMerge !== false) {
-        if (options.beforeMerge) squashShipBranch(dir, originDir, branch);
+        if (options.beforeMerge || options.mergedChanges) squashShipBranch(dir, originDir, branch, options.mergedChanges);
         else {
             // The fixture's base is unchanged, so a squash has exactly the
             // task tip's tree and one parent on main. Construct it on origin.
@@ -605,7 +612,7 @@ export function prepareWorktreeShipFixture(
 type Fixture = ReturnType<typeof prepareWorktreeShipFixture>;
 
 export function checkoutState(cwd: string): string[] {
-    return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall')];
+    return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall'), gitRawIn(cwd, 'ls-files', '-s')];
 }
 
 export function assertWorktreeShipRefused(f: Fixture, before: string[], result: RunResult, reason: RegExp): void {
