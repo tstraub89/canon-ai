@@ -164,8 +164,16 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
     for (const hasCarry of [false, true]) {
         void test(`AC-9/17: proof failure restores sibling telemetry ${hasCarry ? 'with' : 'without'} a carry`, async () => {
             await withShipTempDir('ship-proof-retry-', async dir => {
-                const f = prepareWorktreeShipFixture(dir, [id], { initialFiles: { [metrics]: METRICS_SKELETON } });
-                if (hasCarry) makeCarry(f);
+                const carriedLog = `${folder}/carried.log`;
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    initialFiles: { [metrics]: METRICS_SKELETON },
+                    taskFiles: { [`${folder}/.gitignore`]: '*.log\n' },
+                });
+                if (hasCarry) {
+                    makeCarry(f);
+                    writeRel(f.worktreeDir, carriedLog, 'tracked in the worktree\n');
+                    gitIn(f.worktreeDir, 'add', '-f', '--', carriedLog);
+                }
                 preserveSibling(f);
                 const worktree = checkoutState(f.worktreeDir);
                 writeWorktreeShipGitShim(f, '[ "${1:-} ${2:-}" = "merge-base --is-ancestor" ]', 'exit 1');
@@ -176,12 +184,16 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
                 assert.deepEqual(checkoutState(f.worktreeDir), worktree);
                 assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
                 assert.equal(readRel(f.localDir, handoff), readRel(f.worktreeDir, handoff));
+                if (hasCarry) assert.equal(readRel(f.localDir, carriedLog), 'tracked in the worktree\n');
                 fs.unlinkSync(path.join(f.fakeTools, 'git'));
                 const retry = await ship(f);
                 assert.equal(retry.status, 0, retry.stderr);
                 assert.doesNotMatch(retry.stderr, /not archived/);
                 assert.equal(readRel(f.localDir, metrics), METRICS_SKELETON + sibling);
                 assert.equal(/Carried handoff edit/.test(readRel(f.localDir, `${archive}/handoff.md`)), hasCarry);
+                if (hasCarry) {
+                    assert.equal(gitRawIn(f.originDir, 'show', `refs/heads/main:${archive}/carried.log`), 'tracked in the worktree\n');
+                }
             });
         });
     }
@@ -311,7 +323,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             assert.match(stopped.stderr, /Merged before this run: c[\s\S]*`canon run a c --ship`/);
             assert.match(stopped.stderr, /Still open: b[\s\S]*`canon run b --ship`/);
             assert.match(stopped.stderr, /Merge not proven: d[\s\S]*`canon run d --ship`/);
-            assert.doesNotMatch(stopped.stderr, /`canon run a(?: b| c d)? --ship`/);
+            assert.doesNotMatch(stopped.stderr, /`canon run a(?: b(?: c d)?| c d)? --ship`/);
 
             const cleanup = await ship(f, {}, ['a', 'c']);
             assert.equal(cleanup.status, 0, cleanup.stderr);
@@ -442,7 +454,9 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
     for (const flags of [[], ['--allow-divergent-base']]) {
         void test(`AC-22(a,d): merged cleanup archives and publishes a sibling scaffold ${flags.length ? 'with' : 'without'} the flag`, async () => {
             await withShipTempDir('ship-merged-scaffold-', async dir => {
-                const f = prepareWorktreeShipFixture(dir, [id], { merged: true });
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    merged: true, initialFiles: { main: 'tracked file with the base branch name\n' },
+                });
                 const mergedHandoff = readRel(f.localDir, handoff);
                 writeRel(f.worktreeDir, handoff, mergedHandoff.replace('| lint | Pass |', '| lint | human_pending |'));
                 const scaffold = commitLocalShipBase(f, scaffoldSubject, siblingScaffold);
@@ -450,6 +464,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
                 assert.equal(result.status, 0, result.stderr);
                 assert.match(result.stderr, /not archived[\s\S]*handoff\.md/);
                 assert.equal(readRel(f.localDir, `${archive}/handoff.md`), mergedHandoff);
+                assert.equal(gitRawIn(f.originDir, 'show', 'refs/heads/main:main'), 'tracked file with the base branch name\n');
                 for (const cwd of [f.localDir, f.originDir]) {
                     assert.doesNotThrow(() => gitIn(cwd, 'merge-base', '--is-ancestor', scaffold, 'refs/heads/main'));
                 }

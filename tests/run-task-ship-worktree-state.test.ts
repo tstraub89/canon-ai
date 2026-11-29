@@ -239,6 +239,20 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 check: f => assertArchivedAbsent(f, 'extra.md') },
             { name: 'renamed', edit: f => { gitIn(f.worktreeDir, 'mv', extra, `${folder}/renamed.md`); },
                 check: f => { assertArchivedAbsent(f, 'extra.md'); assert.equal(archived(f, 'renamed.md'), 'original\n'); } },
+            { name: 'renamed to an ignored name', edit: f => {
+                gitIn(f.worktreeDir, 'mv', extra, `${folder}/renamed.log`);
+                writeRel(f.worktreeDir, `${folder}/runtime.log`, 'ignored runtime data\n');
+            }, check: f => {
+                assert.equal(archived(f, 'renamed.log'), 'original\n');
+                assertArchivedAbsent(f, 'extra.md');
+                assertArchivedAbsent(f, 'runtime.log');
+            } },
+            { name: 'force-added under an ignored name', edit: f => {
+                const rel = `${folder}/new.log`;
+                writeRel(f.worktreeDir, rel, 'staged\n');
+                gitIn(f.worktreeDir, 'add', '-f', '--', rel);
+                writeRel(f.worktreeDir, rel, 'working\n');
+            }, check: f => assert.equal(archived(f, 'new.log'), 'working\n') },
             { name: 'staged and unstaged', edit: f => {
                 writeRel(f.worktreeDir, extra, 'staged\n');
                 gitIn(f.worktreeDir, 'add', extra);
@@ -310,7 +324,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 const initialFiles = row.name === 'gitignored sidecar' ? { '.canon/hooks/post-merge.sh': hook } : undefined;
                 const f = prepareWorktreeShipFixture(dir, [id], {
                     initialFiles: row.name.includes('path filter') ? { '.gitattributes': '*.md text eol=crlf\n' } : initialFiles,
-                    taskFiles: { [extra]: 'original\n', [`${folder}/crlf.md`]: 'CRLF on disk\r\n' },
+                    taskFiles: { [extra]: 'original\n', [`${folder}/crlf.md`]: 'CRLF on disk\r\n', [`${folder}/.gitignore`]: '*.log\n' },
                 });
                 row.edit(f);
                 const result = await ship(f);
