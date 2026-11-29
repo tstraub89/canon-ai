@@ -188,12 +188,13 @@ When the pipeline gets stuck — auto-block on a review loop, phase mismatch, `-
 
 ## Pre-flight checklist before `--pr` or `--ship`
 
-1. For an open PR, commit and push code edits outside the shipped task folders, or revert them.
-2. All ACs marked Met in `handoff.md` AC Coverage table.
-3. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
-4. `done.md` exists (qa phase wrote it).
-5. Follow-ups are decided (no `untracked` rows) or deliberately left for `--ship` to surface.
-6. `review.md` shows `approved` or `approved_with_nits`.
+1. Before `--pr`, commit or revert code edits outside the shipped task folders.
+2. Before `--ship` with an open PR, commit and push code edits outside the shipped task folders, or revert them.
+3. All ACs marked Met in `handoff.md` AC Coverage table.
+4. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
+5. `done.md` exists (qa phase wrote it).
+6. Follow-ups are decided (no `untracked` rows) or deliberately left for `--ship` to surface.
+7. `review.md` shows `approved` or `approved_with_nits`.
 
 If any are missing post-pipeline, manually advance or fix before `--pr` / `--ship`.
 

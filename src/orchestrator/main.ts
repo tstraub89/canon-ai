@@ -111,24 +111,19 @@ export function classifyMergeOutcome(opts: { exitOk: boolean; mergeConfirmed: bo
     return 'fail';
 }
 
+function shipCommand(taskIds: readonly string[]): string {
+    return `canon run ${taskIds.map(splitState.shellQuoteArg).join(' ')} --ship`;
+}
+
 export function formatMergeFailureMessage(options: {
     prNum: number;
     stderr: string;
-    mergedEarlier: number[];
-    taskIds: string[];
+    retryTaskIds?: readonly string[];
 }): string {
-    const command = `canon run ${options.taskIds.map(splitState.shellQuoteArg).join(' ')} --ship`;
-    const reason = options.stderr.trim() || 'unknown error';
-    const lines = [
-        `Failed to merge PR #${options.prNum}: ${reason}`,
-        `No local cleanup ran; fix the cause and re-run \`${command}\`.`,
-    ];
-    if (options.mergedEarlier.length > 0) {
-        const earlier = options.mergedEarlier.map(number => `#${number}`).join(', ');
-        const subject = options.mergedEarlier.length === 1 ? `PR ${earlier} already merged` : `PRs ${earlier} already merged`;
-        lines.push(`${subject}; the base branch has not been pulled yet.`);
-    }
-    return lines.join('\n');
+    const message = `Failed to merge PR #${options.prNum}: ${options.stderr.trim() || 'unknown error'}`;
+    return options.retryTaskIds
+        ? `${message}\nNo local cleanup ran; fix the cause and re-run \`${shipCommand(options.retryTaskIds)}\`.`
+        : message;
 }
 
 // ── Output helpers ─────────────────────────────────────────────────────────
@@ -1884,8 +1879,12 @@ function assertLocalBaseInSyncWithOrigin(baseBranch: string, fail: (message: str
     const ahead = aheadResult.ok ? Number.parseInt(aheadResult.stdout, 10) : NaN;
     if (strict && ahead > 0) {
         const behindDetail = behind > 0 ? ` and ${behind} commit(s) behind` : '';
+        const recovery = behind > 0
+            ? `Run \`canon task post-merge-sync ${splitState.shellQuoteArg(baseBranch)}\` from the main checkout to reconcile pipeline telemetry. ` +
+                'If it reports local-only work, reconcile those commits manually before re-running --ship.'
+            : 'Push or otherwise reconcile local-only commits before re-running --ship.';
         failSync('base equality check failed', `local ${baseBranch} is ${ahead} commit(s) ahead of ${remote}${behindDetail}`,
-            `${shipMergedBaseRequirement(baseBranch)} Push or otherwise reconcile local-only commits before re-running --ship. `);
+            `${shipMergedBaseRequirement(baseBranch)} ${recovery} `);
     }
     if (behind > 0 && ahead > 0) {
         fail(
@@ -1994,7 +1993,8 @@ function assertTaskBranchPushed(taskId: string, branchName?: string): void {
  *     than have the safety check pass spuriously next time).
  * Either way, shipping silently would orphan the remote commits.
  */
-function assertOriginTaskBranchAbsent(branchName: string, baseBranch: string, taskIds: string[], fail: (message: string) => never = splitCli.die): void {
+function assertOriginTaskBranchAbsent(branchName: string, baseBranch: string, taskIds: string[],
+    fail: (message: string) => never = splitCli.die, mergedThisRun = false): void {
     // Query origin directly via ls-remote rather than the local tracking ref. When
     // origin/<branch> was deleted from another checkout, `git fetch --prune origin
     // <branch>` does NOT prune the stale local tracking ref, so a `rev-parse
@@ -2067,6 +2067,12 @@ function assertOriginTaskBranchAbsent(branchName: string, baseBranch: string, ta
         }
     }
 
+    if (mergedThisRun) {
+        fail(
+            `--ship aborted: could not verify that the remaining origin/${branchName} ref at ${remoteSha.slice(0, 7)} is safe to delete. ` +
+            'Verify the merged PR head and resolve the remote branch before retrying.',
+        );
+    }
     fail(
         `--ship aborted: origin/${branchName} still exists at ${remoteSha.slice(0, 7)} but no PR was merged this run.\n` +
         `  Either the remote branch has commits that were never PR'd, or a prior merge\n` +
@@ -2267,7 +2273,7 @@ function findPRNumberExact(branch: string, baseBranch: string | null, state: 'op
 
 /**
  * For each task branch with an open PR: merge it using the configured method, delete the remote
- * branch, then pull the base branch. Returns true if any PR was merged.
+ * branch, then pull the base branch.
  *
  * The REST merge does not delete either branch. The remote branch is deleted
  * here; local branches are deleted after worktree teardown.
@@ -2278,16 +2284,15 @@ function mergeOpenPRsAndPull(
     branchByTaskId: ReadonlyMap<string, string>,
     openPRByBranch: ReadonlyMap<string, number>,
     mergeMethod: ShipMergeMethod,
+    mergedBranches: Set<string>,
     fail: (message: string) => never,
-): { merged: boolean } | { failed: { prNum: number; stderr: string; mergedEarlier: number[] } } | { pullFailed: string } {
+): { merged: boolean } | { failed: { prNum: number; stderr: string } } | { pullFailed: string } {
     // Deduplicate branch names (bundles share one branch)
     const branches = [...new Set(taskIds.map(id => {
         const branchName = branchByTaskId.get(id);
         if (!branchName) fail(`Missing pre-switch branch snapshot for task '${id}'.`);
         return branchName;
     }))];
-    let anyMerged = false;
-    const mergedEarlier: number[] = [];
     for (const branch of branches) {
         const prNum = openPRByBranch.get(branch);
         if (!prNum) continue;
@@ -2298,8 +2303,10 @@ function mergeOpenPRsAndPull(
             mergeConfirmed: result.ok ? true : splitForge.isPRMerged(prNum),
         });
         if (outcome === 'fail') {
-            return { failed: { prNum, stderr: result.stderr, mergedEarlier } };
+            return { failed: { prNum, stderr: result.stderr } };
         }
+        // A later cleanup or pull failure cannot reverse this merge.
+        mergedBranches.add(branch);
         if (!result.ok) {
             splitCli.warn(`PR #${prNum} merged, but gh api exited non-zero and was tolerated: ${result.stderr.trim() || 'unknown error'}`);
         } else {
@@ -2309,14 +2316,13 @@ function mergeOpenPRsAndPull(
         if (del.ok) {
             splitCli.info(`Deleted remote branch ${branch}.`);
         } else if (!del.stderr.includes('remote ref does not exist')) {
-            // Setting anyMerged = true below skips the downstream !merged safety
-            // net, so verify the remote branch is absent here instead. The check
+            // The downstream !merged safety net will be skipped, so verify the
+            // remote branch is absent here instead. The check
             // retries the delete only when origin's tip matches the merged head.
-            assertOriginTaskBranchAbsent(branch, baseBranch, taskIds, fail);
+            assertOriginTaskBranchAbsent(branch, baseBranch, taskIds, fail, true);
         }
-        anyMerged = true;
-        mergedEarlier.push(prNum);
     }
+    const anyMerged = mergedBranches.size > 0;
     if (anyMerged) {
         splitCli.info(`Pulling ${baseBranch}...`);
         const pull = splitGit.gitSafe('pull', 'origin', baseBranch);
@@ -2773,7 +2779,7 @@ function warnUnarchivedShipEdits(taskId: string, cwd: string): void {
             '--name-only', worktree.tree, mainTree, '--', folder));
         const omitted = worktree.changes.filter(({ rel }) => different.has(rel));
         if (omitted.length) {
-            warn(`These uncommitted task edits in ${cwd} are not archived. The PR merged outside --ship, so cleanup archives the main checkout's copy:\n` +
+            warn(`These uncommitted task edits in ${cwd} are not archived. The PR has already merged, so cleanup archives the main checkout's copy:\n` +
                 omitted.map(({ rel }) => `    ${rel}`).join('\n'));
         }
     } catch (error) {
@@ -2993,7 +2999,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         liveWorktreeByTask.has(taskId) && prStateByBranch.get(taskSnapshot(taskId).branch) === 'merged'));
     if (mergedLive.size && openPRByBranch.size) {
         const open = taskIds.filter(taskId => openPRByBranch.has(taskSnapshot(taskId).branch));
-        splitCli.die(`--ship aborted: ${[...mergedLive].join(', ')} merged outside --ship and ${open.join(', ')} have an open PR. Ship them separately.`);
+        splitCli.die(`--ship aborted: ${[...mergedLive].join(', ')} already merged and ${open.join(', ')} have an open PR. Ship them separately.`);
     }
 
     const carryCandidates: ShipCarryCandidate[] = [];
@@ -3227,36 +3233,63 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
 
         prefetchedPRHeads.set(prNum, materializePRHead(activeCwd, prNum, prHead) ? prHead : null);
     }
+    const mergedBranches = new Set<string>();
+    const carriedTaskDirs = new Map<string, string>();
+    const stopShip = (message: string): never => {
+        if (mergedBranches.size === 0) return restoreThenDie(message);
+
+        const alreadyMerged = (taskId: string): boolean => mergedBranches.has(taskSnapshot(taskId).branch);
+        const mergedTasks = taskIds.filter(alreadyMerged);
+        const openTasks = taskIds.filter(taskId => !alreadyMerged(taskId) && openPRByBranch.has(taskSnapshot(taskId).branch));
+        const mergedPRs = [...openPRByBranch].flatMap(([branch, pr]) => mergedBranches.has(branch) ? [`#${pr}`] : []);
+        const lines = [
+            message,
+            `Already merged (${mergedPRs.length === 1 ? 'PR' : 'PRs'} ${mergedPRs.join(', ')}): ${mergedTasks.join(', ')}.`,
+        ];
+        if (openTasks.length) {
+            lines.push(
+                'The base branch has not been pulled yet. No task-folder carry ran for the merged group.',
+                `Ship the merged group separately with \`${shipCommand(mergedTasks)}\`.`,
+            );
+        } else {
+            lines.push(`After resolving the reported problem, resume cleanup with \`${shipCommand(taskIds)}\`.`);
+        }
+        if (carryCandidates.some(({ taskId }) => alreadyMerged(taskId) && !carriedTaskDirs.has(taskId))) {
+            lines.push(describeUnappliedShipCarry(baseBranch));
+        } else if (mergedTasks.some(taskId => liveWorktreeByTask.has(taskId))) {
+            lines.push(shipMergedBaseRequirement(baseBranch));
+        }
+        if (openTasks.length) {
+            lines.push(`Still open: ${openTasks.join(', ')}. Fix the reported problem and ship this group separately with \`${shipCommand(openTasks)}\`.`);
+        }
+        return restoreThenDie(lines.join('\n'));
+    };
+
     // Keep the existing fallback safety checks for cleanup and Other.
     let mergeResult: ReturnType<typeof mergeOpenPRsAndPull>;
     try {
-        mergeResult = mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch, mergeMethod, restoreThenDie);
+        mergeResult = mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch, mergeMethod, mergedBranches, stopShip);
         if ('merged' in mergeResult && !mergeResult.merged && !mergedLive.size) {
             assertLocalBaseInSyncWithOrigin(baseBranch, restoreThenDie);
         }
     } catch (error) {
-        return restoreThenDie(`--ship could not update the base checkout: ${shipErrorText(error)}`);
+        return stopShip(`--ship could not update the base checkout: ${shipErrorText(error)}`);
     }
     if ('failed' in mergeResult) {
-        return restoreThenDie(formatMergeFailureMessage({ ...mergeResult.failed, taskIds }));
+        return stopShip(formatMergeFailureMessage({
+            ...mergeResult.failed, retryTaskIds: mergedBranches.size ? undefined : taskIds,
+        }));
     }
     if ('pullFailed' in mergeResult) {
-        const hasLiveOpenPR = [...liveWorktreeByTask.keys()].some(taskId => openPRByBranch.has(taskSnapshot(taskId).branch));
-        const recovery = carryCandidates.length ? describeUnappliedShipCarry(baseBranch)
-            : 'Fix the base update and re-run --ship to resume cleanup.' +
-                (hasLiveOpenPR ? ` ${shipMergedBaseRequirement(baseBranch)}` : '');
-        return restoreThenDie(`--ship stopped after the PR merge succeeded: git pull origin ${baseBranch} failed: ${mergeResult.pullFailed}\n${recovery}`);
+        return stopShip(`--ship stopped after the PR merge succeeded: git pull origin ${baseBranch} failed: ${mergeResult.pullFailed}`);
     }
     if (!mergeResult.merged) {
         for (const taskId of taskIds) assertNoOpenPRForTask(taskSnapshot(taskId).branch, baseBranch, taskIds, mergeMethod, restoreThenDie);
         for (const taskId of taskIds) assertOriginTaskBranchAbsent(taskSnapshot(taskId).branch, baseBranch, taskIds, restoreThenDie);
     }
 
-    const carriedTaskDirs = new Map<string, string>();
     if (carryCandidates.length) {
-        const stopCarry = (reason: string): never => restoreThenDie(
-            `--ship stopped after merging the PR: ${reason}\n${describeUnappliedShipCarry(baseBranch)}`,
-        );
+        const stopCarry = (reason: string): never => stopShip(`--ship stopped after merging the PR: ${reason}`);
         try {
             const mismatches = carryCandidates.filter(({ cwd, taskId, head }) =>
                 shipFolderTree(REPO_ROOT, 'HEAD', taskId) !== shipFolderTree(cwd, head, taskId));
@@ -3318,7 +3351,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             `  - If merged but proof fails after branch reuse or local advancement, delete the local branch\n` +
             `    (git branch -D <branch>) and re-run --ship; the no-branch path archives without proof.\n` +
             `  - --force does not bypass this gate.`;
-        restoreThenDie(message);
+        stopShip(message);
     }
 
     const followupsByTask: Array<{ taskId: string; rows: FollowupRow[] }> = [];
@@ -3351,7 +3384,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
             info(`Folded task telemetry into ${file}.`);
         }
     } catch (error) {
-        restoreThenDie(`--ship aborted: could not fold task telemetry fragments: ${error instanceof Error ? error.message : String(error)}. ` +
+        stopShip(`--ship aborted: could not fold task telemetry fragments: ${error instanceof Error ? error.message : String(error)}. ` +
             'Fix the shared docs or fragment write/read error and re-run --ship; no task has been archived.');
     }
 

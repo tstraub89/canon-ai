@@ -192,14 +192,12 @@ void test('--ship lists follow-ups when resuming after an external merge', () =>
     });
 });
 
-void test('merge failure message reports partial progress only when an earlier PR merged', () => {
-    const common = { prNum: 12, stderr: 'merge queue pending', taskIds: ['example-task'] };
-    const noEarlierMerge = formatMergeFailureMessage({ ...common, mergedEarlier: [] });
-    const earlierMerged = formatMergeFailureMessage({ ...common, mergedEarlier: [11] });
+void test('merge failure message only adds a retry when given the task group', () => {
+    const common = { prNum: 12, stderr: 'merge queue pending' };
+    const noEarlierMerge = formatMergeFailureMessage({ ...common, retryTaskIds: ['example-task'] });
     assert.match(noEarlierMerge, /No local cleanup ran/);
     assert.match(noEarlierMerge, /re-run `canon run example-task --ship`/);
-    assert.doesNotMatch(noEarlierMerge, /base branch has not been pulled/);
-    assert.match(earlierMerged, /PR #11 already merged; the base branch has not been pulled yet/);
+    assert.equal(formatMergeFailureMessage(common), 'Failed to merge PR #12: merge queue pending');
 });
 
 void test('--ship does not resolve an invalid provider pin', () => {

@@ -31,6 +31,18 @@ function preserveSibling(f: Fixture): void {
     fs.appendFileSync(path.join(f.localDir, metrics), sibling);
 }
 
+function addSecondaryWorktree(f: Fixture): string {
+    const cwd = path.join(path.dirname(f.worktreeDir), 'secondary');
+    const branch = 'task/secondary';
+    const statusFile = 'tasks/secondary/status.json';
+    gitIn(f.localDir, 'worktree', 'add', '-b', branch, cwd, f.tip);
+    const data = JSON.parse(readRel(cwd, statusFile)) as Record<string, unknown>;
+    writeRel(cwd, statusFile, JSON.stringify({ ...data, branch }));
+    gitIn(cwd, 'commit', '-am', 'give secondary its own branch');
+    gitIn(cwd, 'push', 'origin', branch);
+    return cwd;
+}
+
 
 void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
     const run = useWorktreeShipTestRunner();
@@ -185,6 +197,65 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     });
 
+    void test('B1: a partial bundle merge names separate retry commands and omitted carry', async () => {
+        await withShipTempDir('ship-partial-bundle-', async dir => {
+            const ids = [id, 'secondary'];
+            const f = prepareWorktreeShipFixture(dir, ids, { initialFiles: { ...hook, [metrics]: METRICS_SKELETON } });
+            const secondary = addSecondaryWorktree(f);
+
+            const originalGh = path.join(f.fakeTools, 'gh');
+            fs.renameSync(originalGh, originalGh + '-original');
+            writeExecutable(f.fakeTools, 'gh', [
+                'case "$*" in',
+                '  *state=open*head=*secondary*|*head=*secondary*state=open*)',
+                '    printf "%s\\n" \'{"number":43,"state":"open","head":{"ref":"task/secondary"},"base":{"ref":"main"}}\'; exit 0 ;;',
+                '  *PUT*pulls/43/merge*)',
+                '    printf "%s\\n" "$*" >> "$FAKE_GH_LOG"; printf "secondary merge denied\\n" >&2; exit 1 ;;',
+                '  *pulls/43*)',
+                '    printf "%s\\n" \'{"state":"open","merged_at":null,"base":{"ref":"main"}}\'; exit 0 ;;',
+                'esac',
+                'exec "$0-original" "$@"',
+            ]);
+            makeCarry(f);
+            preserveSibling(f);
+            const before = [checkoutState(f.localDir), checkoutState(f.worktreeDir), checkoutState(secondary)];
+            const stopped = await ship(f, {}, ids);
+            assert.notEqual(stopped.status, 0);
+            assert.match(stopped.stderr, /Failed to merge PR #43: secondary merge denied/);
+            assert.match(stopped.stderr, /Already merged \(PR #42\)[\s\S]*canon run ship-edits --ship/);
+            assert.match(stopped.stderr, /Still open[\s\S]*canon run secondary --ship/);
+            assert.match(stopped.stderr, /worktree task-folder edits were not carried[\s\S]*local main must match origin\/main exactly/i);
+            assert.doesNotMatch(stopped.stderr, /canon run ship-edits secondary --ship/);
+            assert.deepEqual([checkoutState(f.localDir), checkoutState(f.worktreeDir), checkoutState(secondary)], before);
+            assert.equal(readRel(f.localDir, metrics), METRICS_SKELETON + sibling);
+            assert.ok(!fs.existsSync(path.join(dir, 'hook-ran')));
+            const mergeLog = readRel(dir, 'gh.log');
+            assert.match(mergeLog, /pulls\/42\/merge[\s\S]*pulls\/43\/merge/);
+            const retry = await ship(f);
+            assert.equal(retry.status, 0, retry.stderr);
+            assert.doesNotMatch(readRel(dir, 'gh.log').slice(mergeLog.length), /pulls\/\d+\/merge\b/);
+            assert.doesNotMatch(readRel(f.localDir, `${archive}/handoff.md`), /Carried handoff edit/);
+            assert.ok(fs.existsSync(secondary));
+        });
+    });
+
+    void test('B1: failed remote cleanup after a merge reports the omitted carry', async () => {
+        await withShipTempDir('ship-post-merge-delete-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id], { initialFiles: { ...hook, [metrics]: METRICS_SKELETON } });
+            makeCarry(f);
+            preserveSibling(f);
+            writeWorktreeShipGitShim(f, '[ "$*" = "push origin --delete task/ship-edits" ]', 'printf "branch deletion denied\\n" >&2; exit 1');
+            const result = await ship(f);
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /branch deletion denied/);
+            assert.match(result.stderr, /Already merged \(PR #42\)[\s\S]*canon run ship-edits --ship/);
+            assert.match(result.stderr, /The worktree task-folder edits were not carried/);
+            assert.equal(readRel(f.localDir, metrics), METRICS_SKELETON + sibling);
+            assert.match(readRel(f.worktreeDir, handoff), /Carried handoff edit/);
+            assert.ok(!fs.existsSync(path.join(dir, 'hook-ran')));
+        });
+    });
+
     const preMergeProbes = [
         { name: 'worktree list', check: '[ "${1:-} ${2:-}" = "worktree list" ]', probe: /git worktree list/ },
         { name: 'worktree list parse', check: '[ "${1:-} ${2:-}" = "worktree list" ]', probe: /Unparseable git worktree list/, output: 'exit 0' },
@@ -310,8 +381,12 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
                 const localHead = gitIn(f.localDir, 'rev-parse', 'HEAD');
                 const result = await run(f.localDir, [id, '--ship', '--allow-divergent-base'], f.fakeTools, f.env);
                 assertWorktreeShipRefused(f, before, result, /before the gate[\s\S]*base equality check failed[\s\S]*1 commit\(s\) ahead of origin\/main/);
-                assert.match(result.stderr, /local main must match origin\/main exactly[\s\S]*--allow-divergent-base does not apply[\s\S]*Push or otherwise reconcile/i);
-                if (!syncBase) assert.match(result.stderr, /1 commit\(s\) behind/);
+                assert.match(result.stderr, /local main must match origin\/main exactly[\s\S]*--allow-divergent-base does not apply/i);
+                if (syncBase) assert.match(result.stderr, /Push or otherwise reconcile/);
+                else {
+                    assert.match(result.stderr, /1 commit\(s\) behind[\s\S]*canon task post-merge-sync main/);
+                    assert.doesNotMatch(result.stderr, /Push or otherwise reconcile/);
+                }
                 assert.doesNotMatch(result.stderr, /git rebase|unresolved human_pending check/);
                 assert.equal(gitIn(f.localDir, 'rev-parse', 'HEAD'), localHead);
             });
@@ -369,13 +444,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         await withShipTempDir('ship-mixed-pr-states-', async dir => {
             const ids = [id, 'secondary'];
             const f = prepareWorktreeShipFixture(dir, ids, { merged: true });
-            const separate = path.join(path.dirname(f.worktreeDir), 'secondary');
-            gitIn(f.localDir, 'worktree', 'add', '-b', 'task/secondary', separate, f.tip);
-            const secondaryStatus = 'tasks/secondary/status.json';
-            const data = JSON.parse(readRel(separate, secondaryStatus)) as Record<string, unknown>;
-            writeRel(separate, secondaryStatus, JSON.stringify({ ...data, branch: 'task/secondary' }));
-            gitIn(separate, 'commit', '-am', 'give secondary its own branch');
-            gitIn(separate, 'push', 'origin', 'task/secondary');
+            const separate = addSecondaryWorktree(f);
             const originalGh = path.join(f.fakeTools, 'gh');
             fs.renameSync(originalGh, originalGh + '-original');
             writeExecutable(f.fakeTools, 'gh', [
@@ -388,7 +457,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             const before = checkoutState(f.localDir);
             const worktrees = [checkoutState(f.worktreeDir), checkoutState(separate)];
             const result = await ship(f, {}, ids);
-            assertWorktreeShipRefused(f, before, result, /ship-edits merged outside --ship[\s\S]*secondary have an open PR[\s\S]*Ship them separately/);
+            assertWorktreeShipRefused(f, before, result, /ship-edits already merged[\s\S]*secondary have an open PR[\s\S]*Ship them separately/);
             assert.deepEqual([checkoutState(f.worktreeDir), checkoutState(separate)], worktrees);
         });
     });
@@ -426,4 +495,11 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             for (const phase of ['code_review', 'qa', 'human_review']) assert.equal(saved.phases[phase].status, 'done');
         });
     });
+});
+
+void test('B2: the pipeline checklist covers the first --pr and shipping an open PR', () => {
+    const skill = readRel(WORKTREE_ROOT, '.claude/skills/canon-pipeline/SKILL.md');
+    const checklist = skill.split('## Pre-flight checklist before `--pr` or `--ship`')[1] ?? '';
+    assert.match(checklist, /^1\. Before `--pr`, commit or revert code edits outside the shipped task folders\./m);
+    assert.match(checklist, /^2\. Before `--ship` with an open PR, commit and push code edits outside the shipped task folders, or revert them\./m);
 });
