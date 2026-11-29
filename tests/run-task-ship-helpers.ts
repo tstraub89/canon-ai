@@ -611,6 +611,18 @@ export function prepareWorktreeShipFixture(
 
 type Fixture = ReturnType<typeof prepareWorktreeShipFixture>;
 
+export function commitLocalShipBase(f: Fixture, subject: string, files: Record<string, string>,
+    rename?: readonly [string, string]): string {
+    for (const [file, content] of Object.entries(files)) writeRel(f.localDir, file, content);
+    if (rename) {
+        fs.mkdirSync(path.dirname(path.join(f.localDir, rename[1])), { recursive: true });
+        gitIn(f.localDir, 'mv', ...rename);
+    }
+    gitIn(f.localDir, 'add', '-A');
+    gitIn(f.localDir, 'commit', '-m', subject);
+    return gitIn(f.localDir, 'rev-parse', 'HEAD');
+}
+
 export function checkoutState(cwd: string): string[] {
     return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall'), gitRawIn(cwd, 'ls-files', '-s')];
 }

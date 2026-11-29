@@ -499,7 +499,7 @@ The `/canon-spec-review` sub-agents now run under one read-only `spec-review-len
 
 **Why**: Every non-full-send task otherwise needed a manual base push before opening its PR. This reverses the non-goal in `tasks/_archive/full-send-tail-push-and-watch/spec.md`, which treated `--full-send` as the only consent to push scaffold commits to base.
 
-**Rule**: The unchanged classifier and the all-or-nothing rule provide the safety: an operator commit prevents the entire push, and the push uses the checked tip SHA. Repos whose main accepts only PRs should use a pushable feature or integration branch as the task's base, or rely on `--allow-divergent-base` and the PR merge. That override tolerates a rejected scaffold push to an existing base; it cannot bypass a missing remote base. `--ship` does not push the scaffold to base.
+**Rule**: The unchanged classifier and the all-or-nothing rule provide the safety: an operator commit prevents the entire push, and the push uses the checked tip SHA. Repos whose main accepts only PRs should use a pushable feature or integration branch as the task's base, or rely on `--allow-divergent-base` and the PR merge. That override tolerates a rejected scaffold push to an existing base; it cannot bypass a missing remote base. `--ship` makes no separate scaffold push. Merged-state cleanup with a live worktree admits an ahead-only base when the local-only commits are canon scaffold or telemetry commits and the local tip preserves the shipped task folders. The archive push publishes those commits.
 
 ## `--ship` merge method is repo config, squash by default (2026-11)
 

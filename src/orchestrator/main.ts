@@ -1829,14 +1829,20 @@ function printDryRunPlan(state: PipelineState): void {
 
 // ── Ship (archive) ─────────────────────────────────────────────────────────
 
+function shipBaseRebaseCommand(baseBranch: string): string {
+    return `git rebase --autostash ${splitState.shellQuoteArg(`origin/${baseBranch}`)}`;
+}
+
 function shipMergedBaseRequirement(baseBranch: string): string {
-    return `The local ${baseBranch} must match origin/${baseBranch} exactly. ` +
-        '--allow-divergent-base does not apply to merged cleanup with a live worktree.';
+    return 'Merged cleanup with a live worktree fast-forwards a base that is only behind. ' +
+        `The local ${baseBranch} must then contain origin/${baseBranch}. An ahead-only base may add only ` +
+        'canon scaffold or telemetry commits, and its tip must preserve the shipped task folders. ' +
+        `If the base is ahead and behind, run \`${shipBaseRebaseCommand(baseBranch)}\` in the main checkout before retrying.`;
 }
 
 function describeUnappliedShipCarry(baseBranch: string): string {
     return 'The worktree task-folder edits were not carried. ' +
-        "Re-running --ship takes the merged path once the base is in sync and archives the main checkout's copy. " +
+        "Re-running --ship takes the merged path and archives the main checkout's copy once the base meets the cleanup requirements. " +
         shipMergedBaseRequirement(baseBranch);
 }
 
@@ -1845,12 +1851,13 @@ function describeUnappliedShipCarry(baseBranch: string): string {
  * Only called when no PR was merged in this process (i.e., user merged manually
  * or a prior --ship run merged before aborting).
  */
-function assertLocalBaseInSyncWithOrigin(baseBranch: string, fail: (message: string) => never, strict = false): void {
+function assertLocalBaseInSyncWithOrigin(baseBranch: string, fail: (message: string) => never,
+    strict?: { shippedTaskIds: readonly string[] }): void {
     const remote = `origin/${baseBranch}`;
     const fetchResult = gitSafe('fetch', 'origin', strict
         ? `+refs/heads/${baseBranch}:refs/remotes/${remote}` : baseBranch);
-    const failSync = (step: string, detail: string, hint = ''): never =>
-        fail(`--ship aborted before the gate: could not sync ${baseBranch} with origin. ${step}: ${detail}. ${hint}Nothing was archived.`);
+    const failSync = (step: string, detail: string): never =>
+        fail(`--ship aborted before the gate: could not sync ${baseBranch} with origin. ${step}: ${detail}. Nothing was archived.`);
     if (!fetchResult.ok) {
         if (strict) failSync('git fetch', fetchResult.stderr);
         warn(
@@ -1878,13 +1885,40 @@ function assertLocalBaseInSyncWithOrigin(baseBranch: string, fail: (message: str
     }
     const ahead = aheadResult.ok ? Number.parseInt(aheadResult.stdout, 10) : NaN;
     if (strict && ahead > 0) {
-        const behindDetail = behind > 0 ? ` and ${behind} commit(s) behind` : '';
-        const recovery = behind > 0
-            ? `Run \`canon task post-merge-sync ${splitState.shellQuoteArg(baseBranch)}\` from the main checkout to reconcile pipeline telemetry. ` +
-                'If it reports local-only work, reconcile those commits manually before re-running --ship.'
-            : 'Push or otherwise reconcile local-only commits before re-running --ship.';
-        failSync('base equality check failed', `local ${baseBranch} is ${ahead} commit(s) ahead of ${remote}${behindDetail}`,
-            `${shipMergedBaseRequirement(baseBranch)} ${recovery} `);
+        if (behind > 0) {
+            fail(
+                `--ship aborted before the gate: local ${baseBranch} has ${ahead} local-only commit(s) and is missing ${behind} commit(s) from ${remote}. ` +
+                `Run \`${shipBaseRebaseCommand(baseBranch)}\` in the main checkout (${splitState.shellQuotePath(REPO_ROOT)}), then re-run --ship. Nothing was archived.`,
+            );
+        }
+        const listed = splitGit.getUnpushedBaseCommits(baseBranch, REPO_ROOT);
+        if (!listed.ok || listed.commits.length !== ahead) {
+            failSync(`git log ${remote}..${baseBranch}`, listed.stderr || `expected ${ahead} local-only commit(s), got ${listed.commits.length}`);
+        }
+        const unsafe: string[] = [];
+        for (const { sha, subject } of listed.commits) {
+            const result = splitGit.classifySafeToPushCommit(sha, subject, REPO_ROOT);
+            if (!result.ok) return failSync(`inspect commit ${sha.slice(0, 7)}`, result.stderr || 'could not classify the commit');
+            if (!result.verdict.safe) unsafe.push(`${sha.slice(0, 7)} ${subject}: ${result.verdict.reason}`);
+        }
+
+        const diff = splitGit.gitSafeAtRaw(REPO_ROOT, 'diff', '--no-renames', '--name-only', '-z', remote, baseBranch);
+        if (!diff.ok || (diff.stdout && !diff.stdout.endsWith('\0'))) {
+            failSync('git diff --no-renames --name-only', diff.stderr || 'invalid NUL-delimited path list');
+        }
+        const shippedFolders = strict.shippedTaskIds.map(taskId => `tasks/${taskId}`);
+        const folderPaths = diff.stdout.split('\0').filter(file =>
+            shippedFolders.some(folder => file === folder || file.startsWith(`${folder}/`)));
+        if (unsafe.length || folderPaths.length) {
+            fail([
+                `--ship aborted before the gate: local ${baseBranch} is ${ahead} commit(s) ahead of ${remote}. Merged cleanup publishes admitted commits with the archive.`,
+                ...(unsafe.length ? ['Not canon-safe:', ...unsafe.map(commit => `    ${commit}`)] : []),
+                ...(folderPaths.length ? ['Local changes to shipped task folders:', ...folderPaths.map(file => `    ${file}`)] : []),
+                `Push those commits or rebase them off ${baseBranch}, then re-run --ship. Nothing was archived.`,
+            ].join('\n'));
+        }
+        info(`Local ${baseBranch} is ${ahead} commit(s) ahead of ${remote} with admitted canon scaffold or telemetry commits. The archive push publishes them.`);
+        return;
     }
     if (behind > 0 && ahead > 0) {
         fail(
@@ -3186,7 +3220,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     }
 
     if (mergedLive.size) {
-        assertLocalBaseInSyncWithOrigin(baseBranch, restoreThenDie, true);
+        assertLocalBaseInSyncWithOrigin(baseBranch, restoreThenDie, { shippedTaskIds: taskIds });
         for (const taskId of mergedLive) {
             mainStatusTasks.add(taskId);
             warnUnarchivedShipEdits(taskId, liveWorktreeByTask.get(taskId)!);
@@ -3235,32 +3269,53 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
     }
     const mergedBranches = new Set<string>();
     const carriedTaskDirs = new Map<string, string>();
+    const mergedBeforeRun = (taskId: string): boolean => {
+        const branch = taskSnapshot(taskId).branch;
+        if (prStateByBranch.get(branch) === 'merged') return true;
+        if (!ghAvailable) return false;
+        try {
+            const taskDir = path.join(resolveShipCwd(taskId), 'tasks', taskId);
+            const number = readSidecarPRNumber(taskId, taskDir) ?? findMergedPRNumber(branch, baseBranch);
+            if (number === null) return false;
+            const result = splitForge.readPR(number);
+            return result.ok && result.pr.state === 'MERGED' && result.pr.baseRef === baseBranch;
+        } catch {
+            // A failed lookup must not place an unproven task in merged cleanup.
+            return false;
+        }
+    };
     const stopShip = (message: string): never => {
         if (mergedBranches.size === 0) return restoreThenDie(message);
 
         const alreadyMerged = (taskId: string): boolean => mergedBranches.has(taskSnapshot(taskId).branch);
         const mergedTasks = taskIds.filter(alreadyMerged);
-        const openTasks = taskIds.filter(taskId => !alreadyMerged(taskId) && openPRByBranch.has(taskSnapshot(taskId).branch));
+        const stillOpen = (taskId: string): boolean => !alreadyMerged(taskId) && openPRByBranch.has(taskSnapshot(taskId).branch);
+        const openTasks = taskIds.filter(stillOpen);
+        const earlier = new Set(taskIds.filter(taskId => !alreadyMerged(taskId) && !stillOpen(taskId) && mergedBeforeRun(taskId)));
+        const mergedGroup = taskIds.filter(taskId => alreadyMerged(taskId) || earlier.has(taskId));
+        const unproven = taskIds.filter(taskId => !alreadyMerged(taskId) && !stillOpen(taskId) && !earlier.has(taskId));
         const mergedPRs = [...openPRByBranch].flatMap(([branch, pr]) => mergedBranches.has(branch) ? [`#${pr}`] : []);
         const lines = [
             message,
             `Already merged (${mergedPRs.length === 1 ? 'PR' : 'PRs'} ${mergedPRs.join(', ')}): ${mergedTasks.join(', ')}.`,
         ];
-        if (openTasks.length) {
-            lines.push(
-                'The base branch has not been pulled yet. No task-folder carry ran for the merged group.',
-                `Ship the merged group separately with \`${shipCommand(mergedTasks)}\`.`,
-            );
+        if (earlier.size) lines.push(`Merged before this run: ${[...earlier].join(', ')}.`);
+        if (openTasks.length) lines.push('The base branch has not been pulled yet. No task-folder carry ran for the merged group.');
+        if (openTasks.length || unproven.length) {
+            lines.push(`Ship the merged group separately with \`${shipCommand(mergedGroup)}\`.`);
         } else {
             lines.push(`After resolving the reported problem, resume cleanup with \`${shipCommand(taskIds)}\`.`);
         }
         if (carryCandidates.some(({ taskId }) => alreadyMerged(taskId) && !carriedTaskDirs.has(taskId))) {
             lines.push(describeUnappliedShipCarry(baseBranch));
-        } else if (mergedTasks.some(taskId => liveWorktreeByTask.has(taskId))) {
+        } else if (mergedGroup.some(taskId => liveWorktreeByTask.has(taskId))) {
             lines.push(shipMergedBaseRequirement(baseBranch));
         }
         if (openTasks.length) {
             lines.push(`Still open: ${openTasks.join(', ')}. Fix the reported problem and ship this group separately with \`${shipCommand(openTasks)}\`.`);
+        }
+        if (unproven.length) {
+            lines.push(`Merge not proven: ${unproven.join(', ')}. Ship each one on its own: ${unproven.map(taskId => `\`${shipCommand([taskId])}\``).join(', ')}.`);
         }
         return restoreThenDie(lines.join('\n'));
     };

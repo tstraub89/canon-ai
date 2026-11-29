@@ -12,7 +12,8 @@ Patterns from real production use for when the pipeline gets stuck. Use them as 
 - Affected Files pre-flight block (exit 2)
 - Phase mismatch — pipeline routes to `spec` when you expected `spec_review`
 - `--ship` refuses: wrong phase
-- Local branch diverged from origin after a squash or rebase merge
+- `--ship` refuses: local base diverged after a PR merge
+- Telemetry-only divergence outside task shipping
 - Parallel task PRs conflict on `tasks/<id>/*` at merge time
 - Agent auth 401 mid-pipeline
 
@@ -117,7 +118,15 @@ canon run example-task --ship
 
 Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
 
-## Local branch diverged from origin after a squash or rebase merge
+## `--ship` refuses: local base diverged after a PR merge
+
+With a live worktree, merged cleanup requires the local base to contain `origin/<base>`. It fast-forwards a strictly behind base. An ahead-only base can add canon scaffold or telemetry commits when its tip preserves the shipped task folders.
+
+If the local base has local-only commits and is missing commits from origin, run `git rebase --autostash origin/<base>` in the main checkout, replacing `<base>` with the task's base branch. Resolve any conflicts, then re-run `--ship`. If it refuses on the rebased commits, push those commits or rebase them off the base before retrying.
+
+## Telemetry-only divergence outside task shipping
+
+For a task ship refusal, use the rebase instructions in the preceding section.
 
 Symptom: `git pull --ff-only origin main` fails. Local has pipeline-telemetry commits that the squash or rebase merge absorbed.
 
