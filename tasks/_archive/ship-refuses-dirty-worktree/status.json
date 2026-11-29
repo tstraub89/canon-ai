@@ -1,7 +1,7 @@
 {
   "id": "ship-refuses-dirty-worktree",
   "title": "--ship archives worktree task edits and refuses unmerged code edits or a stale worktree",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-11-26",
   "updated": "2026-11-29",
   "branch": "task/ship-refuses-dirty-worktree",
@@ -69,7 +69,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
