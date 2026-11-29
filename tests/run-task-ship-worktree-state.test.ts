@@ -232,7 +232,12 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
     }
 
     void test('AC-2: archive additions, deletions, working content and file modes', { concurrency: 3 }, async t => {
-        const rows: Array<{ name: string; edit: (f: Fixture) => void; check: (f: Fixture) => void }> = [
+        const rows: Array<{
+            name: string;
+            options?: Parameters<typeof prepareWorktreeShipFixture>[2];
+            edit: (f: Fixture) => void;
+            check: (f: Fixture) => void;
+        }> = [
             { name: 'untracked', edit: f => writeRel(f.worktreeDir, `${folder}/new.md`, 'new\n'),
                 check: f => assert.equal(archived(f, 'new.md'), 'new\n') },
             { name: 'deleted', edit: f => fs.unlinkSync(path.join(f.worktreeDir, extra)),
@@ -253,6 +258,41 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 gitIn(f.worktreeDir, 'add', '-f', '--', rel);
                 writeRel(f.worktreeDir, rel, 'working\n');
             }, check: f => assert.equal(archived(f, 'new.log'), 'working\n') },
+            { name: 'B1: a carried ignore rule covers a tracked modification',
+                options: { taskFiles: { [`${folder}/.gitignore`]: '', [`${folder}/evidence.log`]: 'original\n' } },
+                edit: f => {
+                    writeRel(f.worktreeDir, `${folder}/evidence.log`, 'working evidence\n');
+                    writeRel(f.worktreeDir, `${folder}/.gitignore`, '*.log\n');
+                    writeRel(f.worktreeDir, `${folder}/runtime.log`, 'worktree runtime data\n');
+                },
+                check: f => {
+                    assert.equal(archived(f, 'evidence.log'), 'working evidence\n');
+                    assertArchivedAbsent(f, 'runtime.log');
+                } },
+            ...[false, true].map(merged => ({
+                name: `B1: a committed ignored file survives ${merged ? 'merged cleanup' : 'an open PR'}`,
+                options: {
+                    merged,
+                    syncBase: true,
+                    beforeMerge: ({ worktreeDir, branch }) => {
+                        const rel = `${folder}/evidence.log`;
+                        writeRel(worktreeDir, rel, 'committed evidence\n');
+                        gitIn(worktreeDir, 'add', '-f', '--', rel);
+                        gitIn(worktreeDir, 'commit', '-m', 'Record evidence');
+                        gitIn(worktreeDir, 'push', 'origin', branch);
+                        return gitIn(worktreeDir, 'rev-parse', 'HEAD');
+                    },
+                } satisfies Parameters<typeof prepareWorktreeShipFixture>[2],
+                edit: (f: Fixture) => {
+                    writeRel(f.localDir, `${folder}/runtime.log`, 'main runtime data\n');
+                    gitIn(f.localDir, 'update-index', merged ? '--skip-worktree' : '--assume-unchanged', '--', `${folder}/evidence.log`);
+                },
+                check: (f: Fixture) => {
+                    assert.equal(archived(f, 'evidence.log'), 'committed evidence\n');
+                    assertArchivedAbsent(f, 'runtime.log');
+                    assert.doesNotMatch(gitIn(f.localDir, 'ls-tree', 'main', '--', `${folder}/evidence.log`), /evidence\.log/);
+                },
+            })),
             { name: 'staged and unstaged', edit: f => {
                 writeRel(f.worktreeDir, extra, 'staged\n');
                 gitIn(f.worktreeDir, 'add', extra);
@@ -323,8 +363,12 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                 const hook = `cat '${folder}/.pr-number' '../worktrees/${id}/${folder}/.pr-number' > ../hook-output\n`;
                 const initialFiles = row.name === 'gitignored sidecar' ? { '.canon/hooks/post-merge.sh': hook } : undefined;
                 const f = prepareWorktreeShipFixture(dir, [id], {
+                    ...row.options,
                     initialFiles: row.name.includes('path filter') ? { '.gitattributes': '*.md text eol=crlf\n' } : initialFiles,
-                    taskFiles: { [extra]: 'original\n', [`${folder}/crlf.md`]: 'CRLF on disk\r\n', [`${folder}/.gitignore`]: '*.log\n' },
+                    taskFiles: {
+                        [extra]: 'original\n', [`${folder}/crlf.md`]: 'CRLF on disk\r\n', [`${folder}/.gitignore`]: '*.log\n',
+                        ...row.options?.taskFiles,
+                    },
                 });
                 row.edit(f);
                 const result = await ship(f);
@@ -387,6 +431,26 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
             });
         });
     }
+
+    void test('B3: a verified workspace node_modules link stays out of a task carry', async () => {
+        await withShipTempDir('ship-workspace-link-', async dir => {
+            const workspace = `${folder}/playground`;
+            const modules = `${workspace}/node_modules`;
+            const f = prepareWorktreeShipFixture(dir, [id], { initialFiles: {
+                '.gitignore': 'node_modules/\n',
+                'package.json': JSON.stringify({ workspaces: [workspace] }),
+                [`${workspace}/package.json`]: '{"name":"playground"}\n',
+            } });
+            writeRel(f.localDir, `${modules}/fixture-dep/index.js`, '// installed dependency\n');
+            fs.symlinkSync(path.join(f.localDir, modules), path.join(f.worktreeDir, modules), 'dir');
+            assert.match(gitRawIn(f.worktreeDir, 'status', '--porcelain', '--', modules), /^\?\? /);
+            editHandoff(f);
+            const result = await ship(f);
+            assert.equal(result.status, 0, result.stderr);
+            assert.match(archived(f, 'handoff.md'), /Worktree-only edit/);
+            assertArchivedAbsent(f, 'playground/node_modules');
+        });
+    });
 
     void test('AC-7: pulling the current PR head lets the worktree ship', async () => {
         await withShipTempDir('ship-updated-tip-', async dir => {

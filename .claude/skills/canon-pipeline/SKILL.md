@@ -189,7 +189,7 @@ When the pipeline gets stuck — auto-block on a review loop, phase mismatch, `-
 ## Pre-flight checklist before `--pr` or `--ship`
 
 1. Before `--pr`, commit or revert code edits outside the shipped task folders.
-2. Before `--ship` with an open PR, commit and push code edits outside the shipped task folders, or revert them.
+2. Before `--ship` with an open PR, commit and push code edits outside the shipped task folders, or revert them. If ship reports main-checkout edits or obstructions in a folder it is carrying, move the edits into the worktree or revert them and move obstructing ignored files out of the way.
 3. All ACs marked Met in `handoff.md` AC Coverage table.
 4. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
 5. `done.md` exists (qa phase wrote it).

@@ -161,6 +161,71 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     });
 
+    for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+        void test(`B2: open carry refuses a hidden main task edit (${flag})`, async () => {
+            await withShipTempDir('ship-hidden-main-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id], { syncBase: true });
+                const dirty = readRel(f.localDir, done) + '\nMain-only edit.\n';
+                gitIn(f.localDir, 'update-index', flag, '--', done);
+                writeRel(f.localDir, done, dirty);
+                assert.equal(gitRawIn(f.localDir, 'status', '--porcelain', '--', done), '');
+                makeCarry(f);
+                const before = checkoutState(f.localDir);
+                const beforeWorktree = checkoutState(f.worktreeDir);
+                const result = await ship(f);
+                assertWorktreeShipRefused(f, before, result, /main checkout has uncommitted task-folder changes[\s\S]*done\.md/);
+                assert.equal(readRel(f.localDir, done), dirty);
+                assert.match(readRel(f.worktreeDir, handoff), /Carried handoff edit/);
+                assert.deepEqual(checkoutState(f.worktreeDir), beforeWorktree);
+            });
+        });
+    }
+
+    for (const merged of [false, true]) {
+        void test(`${merged ? 'R4: merged cleanup warns about' : 'B2: open carry refuses'} a differing ignored main file`, async () => {
+            await withShipTempDir('ship-ignored-main-', async dir => {
+                const log = `${folder}/run.log`;
+                const f = prepareWorktreeShipFixture(dir, [id], {
+                    merged, syncBase: true, taskFiles: { [`${folder}/.gitignore`]: '*.log\n' },
+                });
+                writeRel(f.localDir, log, 'main copy\n');
+                writeRel(f.worktreeDir, log, 'task copy\n');
+                gitIn(f.worktreeDir, 'add', '-f', '--', log);
+                assert.equal(gitRawIn(f.localDir, 'status', '--porcelain', '--', log), '');
+                const before = checkoutState(f.localDir);
+                const result = await ship(f);
+                if (merged) {
+                    assert.equal(result.status, 0, result.stderr);
+                    assert.match(result.stderr, /ignored main-checkout copies are excluded from the archive commit[\s\S]*run\.log/);
+                    assert.equal(gitIn(f.originDir, 'ls-tree', 'main', '--', `${archive}/run.log`), '');
+                    assert.equal(readRel(f.localDir, `${archive}/run.log`), 'main copy\n');
+                    assertNoPrMergeInvoked(f.log);
+                } else {
+                    assertWorktreeShipRefused(f, before, result, /main checkout has uncommitted task-folder changes[\s\S]*run\.log/);
+                    assert.equal(readRel(f.localDir, log), 'main copy\n');
+                    assert.equal(readRel(f.worktreeDir, log), 'task copy\n');
+                }
+            });
+        });
+    }
+
+    void test('B2: open carry accepts a matching ignored main file', async () => {
+        await withShipTempDir('ship-identical-main-', async dir => {
+            const log = `${folder}/run.log`;
+            const f = prepareWorktreeShipFixture(dir, [id], {
+                syncBase: true, taskFiles: { [`${folder}/.gitignore`]: '*.log\n' },
+            });
+            writeRel(f.localDir, log, 'same copy\n');
+            writeRel(f.worktreeDir, log, 'same copy\n');
+            gitIn(f.worktreeDir, 'add', '-f', '--', log);
+            makeCarry(f);
+            const result = await ship(f);
+            assert.equal(result.status, 0, result.stderr);
+            assert.equal(gitRawIn(f.originDir, 'show', `main:${archive}/run.log`), 'same copy\n');
+            assert.match(readRel(f.localDir, `${archive}/handoff.md`), /Carried handoff edit/);
+        });
+    });
+
     for (const hasCarry of [false, true]) {
         void test(`AC-9/17: proof failure restores sibling telemetry ${hasCarry ? 'with' : 'without'} a carry`, async () => {
             await withShipTempDir('ship-proof-retry-', async dir => {
@@ -349,7 +414,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         { name: 'behind count', check: '[ "${1:-} ${2:-}" = "rev-list --count" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /git rev-list --count/ },
         { name: 'behind count parse', check: '[ "${1:-} ${2:-}" = "rev-list --count" ] && [ "$PWD" = "$WORKTREE_PROBE_DIR" ]', probe: /Unparseable git rev-list behind count/, output: 'printf "bogus\\n"; exit 0' },
         { name: 'read-tree', check: '[ "${1:-}" = read-tree ]', probe: /git read-tree/ },
-        { name: 'add', check: '[ "${4:-}" = add ]', probe: /git .*add -A/ },
+        { name: 'add', check: '[ "${3:-} ${4:-}" = "add -A" ]', probe: /git .*add -A/ },
         { name: 'write-tree', check: '[ "${1:-}" = write-tree ]', probe: /git write-tree/ },
         { name: 'write-tree parse', check: '[ "${1:-}" = write-tree ]', probe: /Unparseable git write-tree/, output: 'printf "bogus\\n"; exit 0' },
         { name: 'diff-tree', check: '[ "${1:-}" = diff-tree ]', probe: /git diff-tree/ },

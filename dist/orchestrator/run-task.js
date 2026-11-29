@@ -497,9 +497,9 @@ var RUN_USAGE = [
   "  --ship              Merge the open PR with the configured method (squash by default),",
   "                      carry worktree task-folder edits, archive, and clean up the branch",
   "                      and worktree. For open PRs, refuses uncommitted code, stale or",
-  "                      off-branch worktrees, and main-checkout edits to task folders being",
-  "                      carried. After an external merge, syncs the base and checks and",
-  "                      archives the main checkout task folder. Lists done.md follow-ups.",
+  "                      off-branch worktrees, and main-checkout edits or obstructions in",
+  "                      folders being carried. After an external merge, syncs the base and",
+  "                      checks and archives the main task folder. Lists done.md follow-ups.",
   "  --dry-run           Print each planned phase and exit without spawning any LLM",
   "  --reroute           Reset a task once implementation has begun: current phase code_review,",
   "                      qa, or human_review, or implement when it is in progress or blocked,",
@@ -11257,52 +11257,65 @@ function shipIndexEntries(cwd, folder) {
     return { tag, rel, stage, mode, oid };
   });
 }
-function shipFlaggedCodePaths(cwd, index, folders) {
-  const flagged = index.filter(({ tag, rel, stage, mode }) => stage === "0" && mode !== "160000" && (tag === "S" || /^[a-z]$/.test(tag)) && !folders.some((folder) => rel.startsWith(folder)));
-  if (flagged.length === 0) return [];
-  const fileMode = shipGit(cwd, "config", "--type=bool", "--get", "--default", "true", "core.fileMode").trim();
-  if (fileMode !== "true" && fileMode !== "false") throw new Error(`Unparseable git config core.fileMode output in ${cwd}.`);
-  return flagged.filter((entry) => {
-    const { rel, tag, mode } = entry;
-    const file = path26.join(cwd, rel);
-    let stat;
-    try {
-      stat = fs28.lstatSync(file, { throwIfNoEntry: false });
-    } catch (error) {
-      if (error.code !== "ENOTDIR") throw error;
-    }
-    if (!stat) return tag.toUpperCase() !== "S";
-    let current;
-    if (stat.isSymbolicLink()) {
-      current = {
-        mode: "120000",
-        oid: shipGitBytes(
-          cwd,
-          ["hash-object", "--no-filters", "--stdin"],
-          void 0,
-          fs28.readlinkSync(file, { encoding: "buffer" })
-        ).toString().trim()
-      };
-    } else if (stat.isFile()) {
-      current = {
-        mode: fileMode === "true" ? stat.mode & 64 ? "100755" : "100644" : mode === "100755" ? "100755" : "100644",
-        oid: shipGit(cwd, "hash-object", `--path=${rel}`, "--", rel).trim()
-      };
-    } else return true;
-    return current.mode !== mode || current.oid !== entry.oid;
-  }).map(({ rel }) => rel);
+function shipFileMode(cwd) {
+  const value = shipGit(cwd, "config", "--type=bool", "--get", "--default", "true", "core.fileMode").trim();
+  if (value !== "true" && value !== "false") throw new Error(`Unparseable git config core.fileMode output in ${cwd}.`);
+  return value === "true";
 }
-function buildShipTaskTree(cwd, taskId, head, index, ignoredTracked) {
+function shipWorkingBlob(cwd, rel, stat, oldMode, fileMode) {
+  if (stat.isSymbolicLink()) {
+    return {
+      mode: "120000",
+      oid: shipGitBytes(
+        cwd,
+        ["hash-object", "--no-filters", "--stdin"],
+        void 0,
+        fs28.readlinkSync(path26.join(cwd, rel), { encoding: "buffer" })
+      ).toString().trim()
+    };
+  }
+  if (stat.isFile()) {
+    return {
+      mode: fileMode ? stat.mode & 64 ? "100755" : "100644" : oldMode === "100755" ? "100755" : "100644",
+      oid: shipGit(cwd, "hash-object", `--path=${rel}`, "--", rel).trim()
+    };
+  }
+}
+function shipPathStat(cwd, rel) {
+  try {
+    return fs28.lstatSync(path26.join(cwd, rel), { throwIfNoEntry: false });
+  } catch (error) {
+    if (error.code !== "ENOTDIR") throw error;
+  }
+}
+function shipIndexFlagged(tag) {
+  return tag === "S" || /^[a-z]$/.test(tag);
+}
+function shipDirtyPaths(cwd, entries, index, includes, exempt) {
+  const paths = new Set(entries.flatMap((entry) => entry.paths).filter((rel) => includes(rel) && !exempt.has(rel)));
+  const flagged = index.filter(({ tag, rel, stage, mode }) => stage === "0" && mode !== "160000" && shipIndexFlagged(tag) && includes(rel) && !paths.has(rel));
+  if (!flagged.length) return [...paths];
+  const fileMode = shipFileMode(cwd);
+  for (const { rel, tag, mode, oid } of flagged) {
+    if (mode === "160000") continue;
+    const stat = shipPathStat(cwd, rel);
+    const current = stat && shipWorkingBlob(cwd, rel, stat, mode, fileMode);
+    if (stat ? current?.mode !== mode || current.oid !== oid : tag.toUpperCase() !== "S") paths.add(rel);
+  }
+  return [...paths];
+}
+function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
   const folder = `tasks/${taskId}/`;
   const dir = fs28.mkdtempSync(path26.join(os2.tmpdir(), "canon-ship-index-"));
   const env = { ...process.env, GIT_INDEX_FILE: path26.join(dir, "index") };
   try {
     shipGitBytes(cwd, ["read-tree", "--no-sparse-checkout", head], env);
-    if (ignoredTracked.length) {
-      const entries = ignoredTracked.map(({ mode, oid, rel }) => `${mode} ${oid}	${rel}\0`).join("");
+    if (tracked.length) {
+      const entries = tracked.map(({ mode, oid, rel }) => `${mode} ${oid}	${rel}\0`).join("");
       shipGitBytes(cwd, ["update-index", "-z", "--index-info"], env, Buffer.from(entries));
     }
-    shipGitBytes(cwd, ["--literal-pathspecs", "-c", "core.sparseCheckout=false", "add", "-A", "--", folder], env);
+    const excludes = nodeModulesExclusionArgs(folder, exempt);
+    shipGitBytes(cwd, ["-c", "core.sparseCheckout=false", "add", "-A", "--", `:(literal)${folder}`, ...excludes], env);
     const omitted = index.filter(({ tag, rel }) => tag.toUpperCase() === "S" && rel.startsWith(folder) && !fs28.lstatSync(path26.join(cwd, rel), { throwIfNoEntry: false })).map(({ rel }) => rel);
     if (omitted.length) {
       const headEntries = shipGitBytes(cwd, ["--literal-pathspecs", "ls-tree", "-z", head, "--", ...omitted]);
@@ -11315,7 +11328,7 @@ function buildShipTaskTree(cwd, taskId, head, index, ignoredTracked) {
     fs28.rmSync(dir, { recursive: true, force: true });
   }
 }
-function buildShipPatch(cwd, taskId, index) {
+function buildShipPatch(cwd, taskId, index, exempt) {
   const folder = `tasks/${taskId}/`;
   const head = shipGit(cwd, "rev-parse", "HEAD").trim();
   const ignored = new Set(shipPathRecords(
@@ -11330,13 +11343,30 @@ function buildShipPatch(cwd, taskId, index) {
     folder
   ));
   const ignoredTracked = index.filter(({ rel, stage }) => stage === "0" && ignored.has(rel));
-  const tree = buildShipTaskTree(cwd, taskId, head, index, ignoredTracked);
-  const gitlink = shipPathRecords(cwd, "ls-tree", "-r", "-z", tree, "--", folder).find((record) => record.startsWith("160000 "));
+  const tree = buildShipTaskTree(cwd, taskId, head, index, ignoredTracked, exempt);
+  const treeEntries = shipPathRecords(cwd, "ls-tree", "-r", "-z", tree, "--", folder);
+  const gitlink = treeEntries.find((record) => record.startsWith("160000 "));
   if (gitlink) {
     throw new Error(`Embedded repository at ${gitlink.slice(gitlink.indexOf("	") + 1)} in ${cwd}. Remove or ignore it before shipping.`);
   }
+  const { patch, changes } = diffShipTaskTree(cwd, taskId, head, tree);
+  const added = new Set(changes.filter(({ kind }) => kind === "A").map(({ rel }) => rel));
+  const additions = /* @__PURE__ */ new Map();
+  for (const entry of treeEntries) {
+    const tab = entry.indexOf("	");
+    const rel = entry.slice(tab + 1);
+    if (!added.has(rel)) continue;
+    const match = /^(100644|100755|120000) blob ([a-f0-9]{40}|[a-f0-9]{64})$/.exec(entry.slice(0, tab));
+    if (!match) throw new Error(`Unparseable git ls-tree output in ${cwd} for ${rel}.`);
+    additions.set(rel, { mode: match[1], oid: match[2] });
+  }
+  if (added.size !== additions.size) throw new Error(`Incomplete git ls-tree output in ${cwd}.`);
+  return { head, tree, patch, changes, additions };
+}
+function diffShipTaskTree(cwd, taskId, head, tree, omit = []) {
+  const folder = `tasks/${taskId}/`;
   const diff = ["diff-tree", "-r", "--no-renames", "--no-commit-id"];
-  const range = [head, tree, "--", folder];
+  const range = [head, tree, "--", `:(literal)${folder}`, ...omit.map((rel) => `:(exclude,literal)${rel}`)];
   const records = shipPathRecords(cwd, ...diff, "--name-status", "-z", ...range);
   const changes = [];
   for (let idx = 0; idx < records.length; idx += 2) {
@@ -11344,7 +11374,7 @@ function buildShipPatch(cwd, taskId, index) {
     if (!/^[ADMT]$/.test(kind) || !rel?.startsWith(folder) || !isShipRelativePath(rel)) {
       throw new Error(`Unparseable git diff-tree output in ${cwd}.`);
     }
-    changes.push({ rel, added: kind === "A" });
+    changes.push({ rel, kind });
   }
   const patch = changes.length ? shipGitBytes(cwd, [
     ...diff,
@@ -11370,8 +11400,7 @@ function buildShipPatch(cwd, taskId, index) {
       throw new Error(`Unparseable git diff-tree patch in ${cwd}: ${shipErrorText(error)}`);
     }
   }
-  const additions = new Set(changes.filter(({ added }) => added).map(({ rel }) => rel));
-  return { head, tree, patch, changes, ignoredAdditions: ignoredTracked.filter(({ rel }) => additions.has(rel)) };
+  return { patch, changes };
 }
 function shipFolderTree(cwd, head, taskId) {
   const records = shipPathRecords(cwd, "ls-tree", "-z", head, "--", `tasks/${taskId}`);
@@ -11381,8 +11410,8 @@ function shipFolderTree(cwd, head, taskId) {
   return match[1];
 }
 function restoreShipPatch(changes) {
-  for (const { rel, added } of changes) {
-    if (!added) continue;
+  for (const { rel, kind } of changes) {
+    if (kind !== "A") continue;
     const absolute = path26.join(REPO_ROOT2, rel);
     try {
       if (fs28.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory() === false) fs28.unlinkSync(absolute);
@@ -11398,20 +11427,23 @@ function restoreShipPatch(changes) {
       }
     }
   }
-  const tracked = changes.filter((change) => !change.added).map(({ rel }) => rel);
+  const tracked = changes.filter(({ kind }) => kind !== "A").map(({ rel }) => rel);
   if (tracked.length) shipGit(REPO_ROOT2, "--literal-pathspecs", "checkout", "HEAD", "--", ...tracked);
 }
-function checkUnarchivedShipEdits(taskId, cwd) {
+function checkUnarchivedShipEdits(taskId, cwd, exempt) {
   const folder = `tasks/${taskId}/`;
+  const result = { matching: [], differing: [] };
   try {
-    const worktree = buildShipPatch(cwd, taskId, shipIndexEntries(cwd, folder));
-    if (!worktree.changes.length) return [];
+    const worktree = buildShipPatch(cwd, taskId, shipIndexEntries(cwd, folder), exempt);
+    if (!worktree.changes.length) return result;
+    const additions = [...worktree.additions].map(([rel, blob]) => ({ rel, ...blob }));
     const mainTree = buildShipTaskTree(
       REPO_ROOT2,
       taskId,
       "HEAD",
       shipIndexEntries(REPO_ROOT2, folder),
-      worktree.ignoredAdditions
+      additions,
+      /* @__PURE__ */ new Set()
     );
     const different = new Set(shipPathRecords(
       REPO_ROOT2,
@@ -11430,11 +11462,11 @@ function checkUnarchivedShipEdits(taskId, cwd) {
       warn2(`These uncommitted task edits in ${cwd} are not archived. The PR has already merged, so cleanup archives the main checkout's copy:
 ` + omitted.map(({ rel }) => `    ${rel}`).join("\n"));
     }
-    return worktree.ignoredAdditions.filter(({ rel }) => !different.has(rel)).map(({ rel }) => rel);
+    for (const { rel } of additions) (different.has(rel) ? result.differing : result.matching).push(rel);
   } catch (error) {
     warn2(`Could not read the worktree's task-folder state in ${cwd} (${shipErrorText(error)}). Its uncommitted task edits, if any, are not archived.`);
-    return [];
   }
+  return result;
 }
 function isShipWorktreeEnvLink(entry, cwd) {
   const rel = untrackedPorcelainPath(entry);
@@ -11445,6 +11477,89 @@ function isShipWorktreeEnvLink(entry, cwd) {
     return fs28.lstatSync(link).isSymbolicLink() && fs28.statSync(target).isFile() && fs28.realpathSync(link) === target;
   } catch {
     return false;
+  }
+}
+function exemptShipPaths(entries, cwd) {
+  const workspaceDirs = workspaceDirsForNodeModulesEntries(entries);
+  return new Set(entries.filter((entry) => exemptNodeModulesPath(entry, cwd, workspaceDirs) || isShipWorktreeEnvLink(entry, cwd)).flatMap((entry) => entry.paths));
+}
+function shipAdditionObstruction(rel, removals) {
+  const parts = rel.split("/");
+  for (let count = 1; count < parts.length; count += 1) {
+    const parent = parts.slice(0, count).join("/");
+    const stat = shipPathStat(REPO_ROOT2, parent);
+    if (!stat) return null;
+    if (!stat.isDirectory()) return removals.has(parent) ? null : parent;
+  }
+}
+function shipDirectoryWillBeReplaced(rel, removals) {
+  if (![...removals].some((file) => file.startsWith(`${rel}/`))) return false;
+  return fs28.readdirSync(path26.join(REPO_ROOT2, rel), { withFileTypes: true }).every((entry) => {
+    const child = `${rel}/${entry.name}`;
+    return entry.isDirectory() ? shipDirectoryWillBeReplaced(child, removals) : removals.has(child);
+  });
+}
+function checkShipAdditions(candidate, paths) {
+  const removals = new Set(candidate.changes.filter(({ kind }) => kind === "D").map(({ rel }) => rel));
+  let fileMode;
+  for (const [rel, expected] of candidate.additions) {
+    const parent = shipAdditionObstruction(rel, removals);
+    if (parent === null) continue;
+    if (parent) {
+      paths.add(parent);
+      continue;
+    }
+    if (paths.has(rel)) continue;
+    const stat = shipPathStat(REPO_ROOT2, rel);
+    if (!stat || stat.isDirectory() && shipDirectoryWillBeReplaced(rel, removals)) continue;
+    fileMode ??= shipFileMode(REPO_ROOT2);
+    const actual = shipWorkingBlob(REPO_ROOT2, rel, stat, expected.mode, fileMode);
+    if (actual?.mode === expected.mode && actual.oid === expected.oid) candidate.matchingAdditions.push(rel);
+    else paths.add(rel);
+  }
+}
+function shipArchivePath(rel) {
+  return `tasks/_archive/${rel.slice("tasks/".length)}`;
+}
+function stageShipArchives(stagedPaths, trackedArchivePaths, flaggedSources, differingArchivePaths) {
+  stageArchiveChanges(stagedPaths);
+  if (flaggedSources.length) {
+    shipGitBytes(
+      REPO_ROOT2,
+      ["update-index", "--force-remove", "-z", "--stdin"],
+      void 0,
+      Buffer.from(`${flaggedSources.join("\0")}\0`)
+    );
+  }
+  const paths = [.../* @__PURE__ */ new Set([...trackedArchivePaths, ...differingArchivePaths])].filter((rel) => {
+    const stat = shipPathStat(REPO_ROOT2, rel);
+    return stat?.isFile() || stat?.isSymbolicLink();
+  });
+  if (!paths.length) return;
+  const ignored = shipPathRecords(
+    REPO_ROOT2,
+    "--literal-pathspecs",
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ...paths
+  );
+  const tracked = ignored.filter((rel) => trackedArchivePaths.has(rel));
+  if (tracked.length) {
+    shipGitBytes(
+      REPO_ROOT2,
+      ["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+      void 0,
+      Buffer.from(`${tracked.join("\0")}\0`)
+    );
+  }
+  const differing = ignored.filter((rel) => differingArchivePaths.has(rel) && !trackedArchivePaths.has(rel));
+  if (differing.length) {
+    warn2(`These differing ignored main-checkout copies are excluded from the archive commit:
+${differing.map((rel) => `    ${rel}`).join("\n")}`);
   }
 }
 function shipTasks(taskIds, mergeMethod) {
@@ -11486,7 +11601,8 @@ function shipTasks(taskIds, mergeMethod) {
     die(`--ship aborted: could not resolve a task worktree: ${shipErrorText(error)}.`);
   }
   const mainStatusTasks = /* @__PURE__ */ new Set();
-  const ignoredArchivePaths = /* @__PURE__ */ new Set();
+  const trackedArchivePaths = /* @__PURE__ */ new Set();
+  const differingArchivePaths = /* @__PURE__ */ new Set();
   const taskStatuses = /* @__PURE__ */ new Map();
   const readShipStatus = (taskId) => {
     if (mainStatusTasks.has(taskId)) return readValidatedShipStatus(path26.join(taskDirForRepoRoot2(taskId), "status.json"), taskId);
@@ -11621,6 +11737,7 @@ function shipTasks(taskIds, mergeMethod) {
   }
   const carryCandidates = [];
   const openProblems = [];
+  const exemptByCheckout = /* @__PURE__ */ new Map();
   const worktreeEntries = /* @__PURE__ */ new Map();
   for (const [taskId, cwd] of liveWorktreeByTask) {
     const { branch } = taskSnapshot(taskId);
@@ -11668,19 +11785,22 @@ function shipTasks(taskIds, mergeMethod) {
         warn2(`Could not read the worktree's state in ${cwd}: ${shipErrorText(error)}`);
         entries = [];
       }
-      const workspaceDirs = workspaceDirsForNodeModulesEntries(entries);
+      const exempt = exemptShipPaths(entries, cwd);
+      exemptByCheckout.set(cwd, exempt);
       const folders = group.map(({ taskId }) => `tasks/${taskId}/`);
-      const codePaths = new Set(entries.filter((entry) => !exemptNodeModulesPath(entry, cwd, workspaceDirs) && !isShipWorktreeEnvLink(entry, cwd)).flatMap((entry) => entry.paths).filter((rel) => !folders.some((folder) => rel.startsWith(folder))));
+      const isCode = (rel) => !folders.some((folder) => rel.startsWith(folder));
       let index = [];
+      let codePaths;
       try {
         index = shipIndexEntries(cwd);
-        for (const rel of shipFlaggedCodePaths(cwd, index, folders)) codePaths.add(rel);
+        codePaths = shipDirtyPaths(cwd, entries, index, isCode, exempt);
       } catch (error) {
         if (openBranches.length) throw error;
         warn2(`Could not check for hidden worktree code edits in ${cwd}: ${shipErrorText(error)}`);
+        codePaths = shipDirtyPaths(cwd, entries, [], isCode, exempt);
       }
-      if (codePaths.size > 0) {
-        const lines = [...codePaths].map((rel) => `    ${rel}${rel.endsWith("/") ? " (embedded repository: remove or ignore it)" : ""}`).join("\n");
+      if (codePaths.length > 0) {
+        const lines = codePaths.map((rel) => `    ${rel}${rel.endsWith("/") ? " (embedded repository: remove or ignore it)" : ""}`).join("\n");
         if (openBranches.length > 0) {
           openProblems.push(
             `These uncommitted changes in ${cwd} are not part of the PR:
@@ -11697,8 +11817,8 @@ ${lines}`);
           const folder = `tasks/${taskId}/`;
           const embedded = entries.flatMap((entry) => entry.paths).find((rel) => rel.startsWith(folder) && rel.endsWith("/"));
           if (embedded) throw new Error(`Embedded repository at ${embedded} in ${cwd}. Remove or ignore it before shipping.`);
-          const patch = buildShipPatch(cwd, taskId, index);
-          if (patch.patch.length) carryCandidates.push({ taskId, cwd, ...patch });
+          const patch = buildShipPatch(cwd, taskId, index, exempt);
+          if (patch.patch.length) carryCandidates.push({ taskId, cwd, ...patch, matchingAdditions: [] });
         }
       }
     }
@@ -11709,8 +11829,17 @@ ${lines}`);
   ${openProblems.join("\n  ")}`);
   const mainChanges = [];
   try {
-    for (const { taskId, cwd } of carryCandidates) {
-      const paths = new Set(shipStatus(REPO_ROOT2, `tasks/${taskId}/`).flatMap((entry) => entry.paths));
+    for (const candidate of carryCandidates) {
+      const { taskId, cwd } = candidate;
+      const folder = `tasks/${taskId}/`;
+      const paths = new Set(shipDirtyPaths(
+        REPO_ROOT2,
+        shipStatus(REPO_ROOT2, folder),
+        shipIndexEntries(REPO_ROOT2, folder),
+        (rel) => rel.startsWith(folder),
+        /* @__PURE__ */ new Set()
+      ));
+      checkShipAdditions(candidate, paths);
       if (paths.size) {
         mainChanges.push(`  ${[...paths].join(", ")}. Move each edit into ${path26.join(cwd, "tasks", taskId)} or revert it in the main checkout.`);
       }
@@ -11721,7 +11850,7 @@ ${lines}`);
   if (mainChanges.length) {
     die(`--ship aborted: the main checkout has uncommitted task-folder changes:
 ${mainChanges.join("\n")}
-Re-run --ship after resolving them.`);
+Move any ignored files that block the carry out of the way. Re-run --ship after resolving the listed paths.`);
   }
   const runShipGate = (taskId, status, tasksRoot2, hintDir, fail) => {
     if (getCurrentPhase(status) !== "human_review") return;
@@ -11783,9 +11912,10 @@ Re-run --ship after resolving them.`);
     assertLocalBaseInSyncWithOrigin(baseBranch, restoreThenDie, { shippedTaskIds: taskIds });
     for (const taskId of mergedLive) {
       mainStatusTasks.add(taskId);
-      for (const rel of checkUnarchivedShipEdits(taskId, liveWorktreeByTask.get(taskId))) {
-        ignoredArchivePaths.add(`tasks/_archive/${rel.slice("tasks/".length)}`);
-      }
+      const cwd = liveWorktreeByTask.get(taskId);
+      const { matching, differing } = checkUnarchivedShipEdits(taskId, cwd, exemptByCheckout.get(cwd) ?? /* @__PURE__ */ new Set());
+      for (const rel of matching) trackedArchivePaths.add(shipArchivePath(rel));
+      for (const rel of differing) differingArchivePaths.add(shipArchivePath(rel));
       let status;
       try {
         status = readShipStatus(taskId);
@@ -11904,30 +12034,43 @@ Re-run --ship after resolving them.`);
       if (mismatches.length) {
         stopCarry(`The base changed the task folder during the merge for ${mismatches.map(({ taskId }) => taskId).join(", ")}.`);
       }
-      const patch = Buffer.concat(carryCandidates.map((candidate) => candidate.patch));
-      shipGitBytes(REPO_ROOT2, ["apply", "--check", "--whitespace=nowarn"], void 0, patch);
-      try {
-        shipGitBytes(REPO_ROOT2, ["apply", "--whitespace=nowarn"], void 0, patch);
-      } catch (applyError) {
-        const changes = carryCandidates.flatMap((candidate) => candidate.changes);
-        try {
-          restoreShipPatch(changes);
-        } catch (restoreError) {
-          const added = changes.filter((change) => change.added).map((change) => shellQuoteArg(change.rel));
-          const tracked = changes.filter((change) => !change.added).map((change) => shellQuoteArg(change.rel));
-          const cwd = shellQuoteArg(REPO_ROOT2);
-          const remove = added.length ? `Remove these patch additions with (cd ${cwd} && rm -f -- ${added.join(" ")}). ` : "";
-          const restore = tracked.length ? `Run git -C ${cwd} --literal-pathspecs checkout HEAD -- ${tracked.join(" ")} before retrying.` : "";
-          stopCarry(`${shipErrorText(applyError)}. Main-checkout task folders may be partially updated (${shipErrorText(restoreError)}). ${remove}${restore}`);
+      const patches = carryCandidates.map((candidate) => {
+        if (!candidate.matchingAdditions.length) return candidate;
+        const fileMode = shipFileMode(REPO_ROOT2);
+        for (const rel of candidate.matchingAdditions) {
+          const expected = candidate.additions.get(rel);
+          const stat = shipPathStat(REPO_ROOT2, rel);
+          const actual = stat && shipWorkingBlob(REPO_ROOT2, rel, stat, expected.mode, fileMode);
+          if (actual?.mode !== expected.mode || actual.oid !== expected.oid) {
+            stopCarry(`The main checkout copy of ${rel} changed during the merge.`);
+          }
         }
-        stopCarry(`${shipErrorText(applyError)}. The main checkout's task folders were restored to the merged state.`);
+        return diffShipTaskTree(candidate.cwd, candidate.taskId, candidate.head, candidate.tree, candidate.matchingAdditions);
+      });
+      const patch = Buffer.concat(patches.map((entry) => entry.patch));
+      if (patch.length) {
+        shipGitBytes(REPO_ROOT2, ["apply", "--check", "--whitespace=nowarn"], void 0, patch);
+        try {
+          shipGitBytes(REPO_ROOT2, ["apply", "--whitespace=nowarn"], void 0, patch);
+        } catch (applyError) {
+          const changes = patches.flatMap((entry) => entry.changes);
+          try {
+            restoreShipPatch(changes);
+          } catch (restoreError) {
+            const added = changes.filter((change) => change.kind === "A").map((change) => shellQuoteArg(change.rel));
+            const tracked = changes.filter((change) => change.kind !== "A").map((change) => shellQuoteArg(change.rel));
+            const cwd = shellQuoteArg(REPO_ROOT2);
+            const remove = added.length ? `Remove these patch additions with (cd ${cwd} && rm -f -- ${added.join(" ")}). ` : "";
+            const restore = tracked.length ? `Run git -C ${cwd} --literal-pathspecs checkout HEAD -- ${tracked.join(" ")} before retrying.` : "";
+            stopCarry(`${shipErrorText(applyError)}. Main-checkout task folders may be partially updated (${shipErrorText(restoreError)}). ${remove}${restore}`);
+          }
+          stopCarry(`${shipErrorText(applyError)}. The main checkout's task folders were restored to the merged state.`);
+        }
       }
-      for (const { cwd, taskId, ignoredAdditions } of carryCandidates) {
+      for (const { cwd, taskId, additions } of carryCandidates) {
         carriedTaskDirs.set(taskId, path26.join(cwd, "tasks", taskId));
         mainStatusTasks.add(taskId);
-        for (const { rel } of ignoredAdditions) {
-          ignoredArchivePaths.add(`tasks/_archive/${rel.slice("tasks/".length)}`);
-        }
+        for (const rel of additions.keys()) trackedArchivePaths.add(shipArchivePath(rel));
       }
     } catch (error) {
       stopCarry(shipErrorText(error));
@@ -11989,12 +12132,20 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
     stopShip(`--ship aborted: could not fold task telemetry fragments: ${error instanceof Error ? error.message : String(error)}. Fix the shared docs or fragment write/read error and re-run --ship; no task has been archived.`);
   }
   const localBranchesToDelete = [];
+  const flaggedArchiveSources = [];
   try {
     const archiveDir = path26.join(TASKS_DIR2, "_archive");
     if (!fs28.existsSync(archiveDir)) fs28.mkdirSync(archiveDir, { recursive: true });
     for (const taskId of taskIds) {
-      const { worktree: hasWorktree } = taskSnapshot(taskId);
+      const { worktree: hasWorktree, branch: branchName } = taskSnapshot(taskId);
       const status = readShipStatus(taskId);
+      if (liveWorktreeByTask.has(taskId) && prStateByBranch.has(branchName)) {
+        for (const { rel, stage, tag } of shipIndexEntries(REPO_ROOT2, `tasks/${taskId}/`)) {
+          if (stage !== "0") continue;
+          trackedArchivePaths.add(shipArchivePath(rel));
+          if (shipIndexFlagged(tag) && shipPathStat(REPO_ROOT2, rel)) flaggedArchiveSources.push(rel);
+        }
+      }
       if (hasWorktree) teardownWorktree(taskId);
       status.updated = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
       const humanReview = status.phases.human_review;
@@ -12004,7 +12155,6 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
       const dest = path26.join(archiveDir, taskId);
       fs28.renameSync(src, dest);
       info2(`\u{1F4E6} ${taskId} \u2192 tasks/_archive/${taskId}`);
-      const branchName = taskSnapshot(taskId).branch;
       if (branchExistsLocally(branchName)) localBranchesToDelete.push(branchName);
     }
     rewriteArchivedTaskRefs(taskIds);
@@ -12017,21 +12167,7 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
       path26.join(REPO_ROOT2, "docs", "task-quality-log.md"),
       path26.join(REPO_ROOT2, "docs", "pipeline-invocations.md")
     ]);
-    stageArchiveChanges(stagedPaths);
-    if (ignoredArchivePaths.size) {
-      const paths = shipPathRecords(
-        REPO_ROOT2,
-        "--literal-pathspecs",
-        "ls-files",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ...ignoredArchivePaths
-      ).filter((rel) => ignoredArchivePaths.has(rel));
-      if (paths.length) shipGit(REPO_ROOT2, "--literal-pathspecs", "add", "-f", "--", ...paths);
-    }
+    stageShipArchives(stagedPaths, trackedArchivePaths, flaggedArchiveSources, differingArchivePaths);
     restorePreservedSharedDocDirt();
   } catch (error) {
     restorePreservedSharedDocDirt();
