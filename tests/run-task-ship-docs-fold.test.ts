@@ -192,14 +192,12 @@ void test('--ship lists follow-ups when resuming after an external merge', () =>
     });
 });
 
-void test('merge failure message reports partial progress only when an earlier PR merged', () => {
-    const common = { prNum: 12, stderr: 'merge queue pending', taskIds: ['example-task'] };
-    const noEarlierMerge = formatMergeFailureMessage({ ...common, mergedEarlier: [] });
-    const earlierMerged = formatMergeFailureMessage({ ...common, mergedEarlier: [11] });
+void test('merge failure message only adds a retry when given the task group', () => {
+    const common = { prNum: 12, stderr: 'merge queue pending' };
+    const noEarlierMerge = formatMergeFailureMessage({ ...common, retryTaskIds: ['example-task'] });
     assert.match(noEarlierMerge, /No local cleanup ran/);
     assert.match(noEarlierMerge, /re-run `canon run example-task --ship`/);
-    assert.doesNotMatch(noEarlierMerge, /base branch has not been pulled/);
-    assert.match(earlierMerged, /PR #11 already merged; the base branch has not been pulled yet/);
+    assert.equal(formatMergeFailureMessage(common), 'Failed to merge PR #12: merge queue pending');
 });
 
 void test('--ship does not resolve an invalid provider pin', () => {
@@ -974,5 +972,73 @@ void test('fold appends a legacy nine-column fragment unchanged under the Effort
         writeRel(root, 'tasks/legacy/metrics.md', legacyHeader + row);
         applyTelemetryFold(planTelemetryFold(root, ['legacy'], id => path.join(root, 'tasks', id)));
         assert.equal(readRel(root, 'docs/pipeline-invocations.md'), METRICS_SKELETON + row);
+    });
+});
+
+void test('AC-13: fragment unlink failure rolls back both checkouts including executable modes and links', t => {
+    withTempDir('ship-fold-identity-', dir => {
+        const id = 'rollback-copy';
+        const folder = `tasks/${id}`;
+        const qualityFragment = `${folder}/quality-log.md`;
+        const metricsDoc = 'docs/pipeline-invocations.md';
+        const qualityDoc = 'docs/task-quality-log.md';
+        const mainDir = path.join(dir, 'main');
+        const worktreeDir = path.join(dir, 'worktree');
+        const original = { [metricsDoc]: METRICS_SKELETON, [qualityDoc]: telemetryFragments('existing')['tasks/existing/quality-log.md'], 'docs/lessons-learned.md': '# Lessons\n' };
+        for (const [file, text] of Object.entries(original)) writeRel(mainDir, file, text);
+        for (const cwd of [mainDir, worktreeDir]) {
+            for (const [file, text] of Object.entries(telemetryFragments(id))) writeRel(cwd, file, text);
+            fs.chmodSync(path.join(cwd, folder, 'metrics.md'), 0o755);
+            fs.renameSync(path.join(cwd, qualityFragment), path.join(cwd, folder, 'quality-target.md'));
+            fs.symlinkSync('quality-target.md', path.join(cwd, qualityFragment));
+        }
+        const plan = planTelemetryFold(mainDir, [id], () => path.join(mainDir, folder),
+            new Map([[id, path.join(worktreeDir, folder)]]));
+        const failedPath = path.join(worktreeDir, folder, 'lessons.md');
+        const unlink = fs.unlinkSync;
+        const stub = t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+            if (file === failedPath) throw new Error('forced worktree fragment removal failure');
+            unlink(file);
+        });
+        try {
+            assert.throws(() => applyTelemetryFold(plan), /forced worktree fragment removal failure/);
+        } finally {
+            stub.mock.restore();
+        }
+        for (const [file, expected] of Object.entries(original)) assert.equal(readRel(mainDir, file), expected);
+        for (const cwd of [mainDir, worktreeDir]) {
+            for (const [file, text] of Object.entries(telemetryFragments(id))) assert.equal(readRel(cwd, file), text);
+            assert.equal(fs.lstatSync(path.join(cwd, folder, 'metrics.md')).mode & 0o777, 0o755);
+            const link = path.join(cwd, qualityFragment);
+            assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+            assert.equal(fs.readlinkSync(link), 'quality-target.md');
+        }
+    });
+});
+
+
+void test('red-first AC-13: fold leaves a carried worktree fragment with different bytes or mode in place', () => {
+    withTempDir('ship-fold-different-copy-', dir => {
+        const id = 'different-copy';
+        const main = path.join(dir, 'main');
+        const worktree = path.join(dir, 'worktree');
+        const fragment = `tasks/${id}/metrics.md`;
+        const content = telemetryFragments(id)[fragment];
+        for (const difference of ['content', 'mode']) {
+            writeRel(main, fragment, content);
+            writeRel(worktree, fragment, difference === 'content' ? content.replace('1s', '4s') : content);
+            fs.chmodSync(path.join(worktree, fragment), difference === 'mode' ? 0o755 : 0o644);
+            const carried = new Map([[id, path.join(worktree, 'tasks', id)]]);
+            const plan = planTelemetryFold(main, [id], () => path.join(main, 'tasks', id), carried);
+            const retained = path.join(worktree, fragment);
+            assert.deepEqual(plan.retained, [retained]);
+            const reports: string[][] = [];
+            foldTelemetryFragments(main, [id], () => path.join(main, 'tasks', id), carried,
+                paths => reports.push([...paths]));
+            assert.deepEqual(reports, [[retained]]);
+            assert.equal(readRel(worktree, fragment), difference === 'content' ? content.replace('1s', '4s') : content);
+            assert.equal(fs.statSync(retained).mode & 0o777, difference === 'mode' ? 0o755 : 0o644);
+            assert.equal(fs.existsSync(path.join(main, fragment)), false);
+        }
     });
 });

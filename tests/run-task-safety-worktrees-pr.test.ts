@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { classifyMergeOutcome, commitQaArtifacts, enableFullSend, findPullRequestTemplate, formatCompleteStateBanner, formatExistingPRMessage, resolveCanonPrBody, resolveQaPrBody } from '../src/orchestrator/main.js';
 import { resolveWorkspaceDirs } from '../src/orchestrator/worktree.js';
+import * as shipFixtures from './run-task-ship-helpers.js';
 import {
     WORKTREE_ROOT,
     TSX_LOADER,
@@ -202,15 +203,18 @@ void test('bundle runs with an intact leader worktree and refuses after the lead
     });
 });
 
-void test('entry detection skips dry-run and ship, and never prunes at entry', () => {
+void test('dry-run and ship skip the missing-worktree entry guard and never prune', () => {
     for (const args of [['--dry-run'], ['--ship']] as const) {
         withTempDir(`run-task-entry-scope-${args[0].slice(2)}-`, dir => {
             const taskId = `entry-scope-${args[0].slice(2)}`;
             const harness = makeFakeRunHarness(dir, taskId, makeCompleteStatus(taskId, ''));
             const result = runFakeMain(harness, taskId, args);
-            assert.doesNotMatch(fs.existsSync(harness.gitLogPath) ? fs.readFileSync(harness.gitLogPath, 'utf8') : '', /worktree list --porcelain/);
-            assert.doesNotMatch(fs.existsSync(harness.gitLogPath) ? fs.readFileSync(harness.gitLogPath, 'utf8') : '', /worktree prune/);
-            assert.equal(result.status === null, false);
+            const log = fs.existsSync(harness.gitLogPath) ? fs.readFileSync(harness.gitLogPath, 'utf8') : '';
+            assert.doesNotMatch(log, /worktree list --porcelain$/m);
+            assert.doesNotMatch(log, /worktree prune/);
+            if (args[0] === '--ship') assert.match(log, /worktree list --porcelain -z$/m);
+            else assert.doesNotMatch(log, /worktree list/);
+            assert.notEqual(result.status, null);
         });
     }
 });
@@ -2677,5 +2681,30 @@ void test('commitHumanReviewFiles commits telemetry files without managed-doc ad
         const gitLog = fs.readFileSync(harness.gitLogPath, 'utf8');
         assert.match(gitLog, /^add -A -- docs\/lessons-learned\.md$/m);
         assert.match(gitLog, /^commit /m);
+    });
+});
+
+void test('AC-14: full-send tail leaves a worktree status that ships without another push', () => {
+    shipFixtures.withTempDir('ship-full-send-worktree-', dir => {
+        const taskId = 'task-a';
+        const f = shipFixtures.prepareWorktreeShipFixture(dir, [taskId], {
+            initialFiles: { '.canon/config.json': '{"codex":{}}\n' },
+            // Full-send produces the PR head, then the fixture simulates its merge.
+            prepareMerge: false,
+        });
+        const stateFile = path.join(dir, 'full-send-pr');
+        const env = { ...f.env, FAKE_GH_STATE_FILE: stateFile, FAKE_GH_OPEN_PR_NUMBER: '', FAKE_GH_PR_STATE: '' };
+        const run = shipFixtures.runCanon(f.localDir, [taskId, '--full-send', '--force'], f.fakeTools, env);
+        assert.equal(run.status, 0, run.stderr);
+        assert.match(run.stdout, /PR: https:\/\/github.com\/example\/repo\/pull\/101/);
+        const statusPath = `tasks/${taskId}/status.json`;
+        assert.match(shipFixtures.readRel(f.worktreeDir, statusPath), /"human_review": \{\s+"status": "done"/);
+        assert.match(shipFixtures.gitRawIn(f.worktreeDir, 'status', '--porcelain', '--', statusPath), /^ M /);
+        const tip = shipFixtures.gitIn(f.worktreeDir, 'rev-parse', 'HEAD');
+        assert.doesNotMatch(shipFixtures.gitRawIn(f.worktreeDir, 'show', `HEAD:${statusPath}`), /"human_review": \{\s+"status": "done"/);
+        shipFixtures.squashShipBranch(dir, f.originDir, f.branch);
+        const result = shipFixtures.runCanon(f.localDir, [taskId, '--ship'], f.fakeTools, { ...env, FAKE_GH_HEAD_REF_OID: tip });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(shipFixtures.gitRawIn(f.localDir, 'show', `main:tasks/_archive/${taskId}/status.json`), /"human_review": \{\s+"status": "done"/);
     });
 });

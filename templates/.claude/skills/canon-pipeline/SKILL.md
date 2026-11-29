@@ -89,18 +89,23 @@ After the PR is marked ready and approved — do **not** merge it manually:
 canon run <task-id> --ship              # merge the PR (squash by default), pull base, tear down worktree, archive, clean up branches
 ```
 
-`--ship` merges with the configured method (`ship.merge_method`, squash by default), deletes the remote task branch, then pulls/fast-forwards the base branch, proves the merge (forge-proof gate) before deleting any local task branch, tears down the worktree, and archives `tasks/<id>/`. If the PR was already merged externally, `--ship` detects that and picks up at cleanup — and `canon task post-merge-sync` exists as a recovery helper if the local base has diverged after an external squash or rebase merge, not as a standard pre-ship step.
+`--ship` merges with the configured method (`ship.merge_method`, squash by default), deletes the remote task branch, then pulls/fast-forwards the base branch, proves the merge (forge-proof gate) before deleting any local task branch, tears down the worktree, and archives `tasks/<id>/`. When the PR already merged and a live worktree remains, `--ship` accepts an equal base and fast-forwards a strictly behind base. An ahead-only base may add canon scaffold or telemetry commits if its tip preserves the shipped task folders. The archive push publishes the admitted commits. If the base is both ahead and behind, run `git rebase --autostash origin/<base>` in the main checkout, then retry `--ship`.
+
+When `--ship` merges an open PR, it carries resolved manual checks and other worktree task-folder edits into the archive without a commit or push. For an open PR, commit and push uncommitted code outside the task folder or revert it. After a merge outside `--ship`, resolve checks in the main checkout's task folder. Ship archives that copy and warns about omitted worktree edits.
 
 If the task targeted a release branch (`base_branch` in `status.json`), `--ship` merges and archives there — not main.
 
-`--ship` requires the task to be at `human_review` (or `complete`). If it refuses with "task is at: code_review" (or similar), the squash or rebase merge captured a pre-progression `status.json`. Advance the phases manually — artifacts are on disk, so this is paperwork. Use the verdict actually checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) — the phase gate rejects a verdict that doesn't match the artifact:
+`--ship` requires `human_review` or `complete`. An external squash or rebase can land an earlier phase in `status.json`. Use the verdict checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) when closing code review. Before closing QA, check that `tasks/<task-id>/done.md` has a parseable `## Follow-ups` section with `None.` or a valid table.
+
+After a merge outside `--ship` with a live worktree, ship reads the main checkout's task folder. Run these commands with the main checkout's absolute tasks path, the task ID, and its verdict.
 
 ```bash
-canon task phase <task-id> code_review done <verdict-from-review.md>
-# Before marking qa done, make sure done.md has a parseable ## Follow-ups section (None. or the table).
-canon task phase <task-id> qa done
-canon run <task-id> --ship
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
+canon run example-task --ship
 ```
+
+Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
 
 After `--ship`, write the rows in the **Post-ship follow-ups** block in the post-ship docs commit on the base branch. Put each row in the **Untracked follow-ups** block to the human for a decision. A `Follow-ups … not listed` warning means the section is missing or unparseable; inspect the archived `done.md` by hand.
 
@@ -183,12 +188,13 @@ When the pipeline gets stuck — auto-block on a review loop, phase mismatch, `-
 
 ## Pre-flight checklist before `--pr` or `--ship`
 
-1. Working tree clean inside the worktree (no uncommitted source).
-2. All ACs marked Met in `handoff.md` AC Coverage table.
-3. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
-4. `done.md` exists (qa phase wrote it).
-5. Follow-ups are decided (no `untracked` rows) or deliberately left for `--ship` to surface.
-6. `review.md` shows `approved` or `approved_with_nits`.
+1. Before `--pr`, commit or revert code edits outside the shipped task folders.
+2. Before `--ship` with an open PR, commit and push code edits outside the shipped task folders, or revert them. If ship reports main-checkout edits or obstructions in a folder it is carrying, move the edits into the worktree or revert them and move obstructing ignored files out of the way.
+3. All ACs marked Met in `handoff.md` AC Coverage table.
+4. Validation Outcomes table has no Fail rows except clearly-labeled unrelated-flake rows.
+5. `done.md` exists (qa phase wrote it).
+6. Follow-ups are decided (no `untracked` rows) or deliberately left for `--ship` to surface.
+7. `review.md` shows `approved` or `approved_with_nits`.
 
 If any are missing post-pipeline, manually advance or fix before `--pr` / `--ship`.
 

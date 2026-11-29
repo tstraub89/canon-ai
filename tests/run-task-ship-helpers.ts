@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { after, before } from 'node:test';
 import { METRICS_SKELETON } from '../src/orchestrator/metrics.js';
 import { CANON_LOG_HEADERS } from '../src/orchestrator/quality-log.js';
 
@@ -76,6 +77,10 @@ export function setupFakeTools(scriptDir: string): void {
         'const u=new URL(endpoint,"https://x.invalid"),q=u.searchParams;let path=decodeURIComponent(u.pathname);if(path.startsWith("/repos/{owner}/{repo}"))path=path.slice("/repos/{owner}/{repo}".length);const stateFile=e.FAKE_GH_STATE_FILE||"";',
         'let state={};try{if(stateFile&&fs.existsSync(stateFile))state=Object.fromEntries(fs.readFileSync(stateFile,"utf8").trim().split("|").map((v,i)=>["number url base head status".split(" ")[i],v]));}catch{}',
         'const fail=(s)=>{process.stderr.write(s+"\\n");process.exit(1)},out=(s)=>process.stdout.write(s+"\\n"),truth=(name)=>e[name]==="1";',
+        'const failureFile=e.FAKE_GH_FAIL_MERGED_READ && stateFile+".failed-"+e.FAKE_GH_FAIL_MERGED_READ;',
+        'const failOnce=(kind)=>{if(e.FAKE_GH_FAIL_MERGED_READ===kind&&failureFile&&!fs.existsSync(failureFile)){fs.writeFileSync(failureFile,"failed");fail("simulated 502");}};',
+        'if(path==="/pulls"&&q.get("state")==="closed")failOnce("listing");',
+        'if(/^\\/pulls\\/\\d+$/.test(path)&&state.status==="MERGED")failOnce("detail");',
         'if(path==="/pulls"&&method==="GET"){const st=q.get("state")||"open";if(st==="open"&&truth("FAKE_GH_PR_LIST_FAIL"))fail("open PR listing failed");if(st==="open"&&truth("FAKE_GH_PR_LIST_MALFORMED")){out("not json");process.exit(0);}let n=st==="open"?(e.FAKE_GH_OPEN_PR_NUMBER||""):(e.FAKE_GH_MERGED_PR_NUMBER||"");let head=e.FAKE_GH_PR_HEAD||q.get("head")?.replace(/^.*?:/,"")||state.head||"";let base=e.FAKE_GH_PR_BASE||state.base||q.get("base")||"";let status=st==="open"?"open":"closed";if(state.status==="OPEN"&&st==="open"){n=state.number;head=state.head;base=state.base;}if(state.status==="MERGED"&&st!=="open"){n=state.number;head=state.head;base=state.base;}if(q.get("base")&&base&&q.get("base")!==base)n="";const item=n?{number:Number(n),state:status,merged_at:st==="closed"?"2026-01-01T00:00:00Z":null,head:{ref:head},base:{ref:base||q.get("base")||"main"}}:null;if(item)out(JSON.stringify(item));process.exit(0);}',
         'if(path==="/pulls"&&method==="POST"){if(truth("FAKE_GH_PR_CREATE_FAIL"))fail(e.FAKE_GH_PR_CREATE_ERROR||"draft PR creation failed");const p=JSON.parse(fs.readFileSync(input,"utf8")),n=e.FAKE_GH_CREATE_NUMBER||"101",url=e.FAKE_GH_CREATE_URL||`https://github.com/example/repo/pull/${n}`;if(e.FAKE_GH_CREATE_PAYLOAD)fs.copyFileSync(input,e.FAKE_GH_CREATE_PAYLOAD);if(stateFile)fs.writeFileSync(stateFile,`${n}|${url}|${p.base}|${p.head}|OPEN\\n`);out(JSON.stringify({number:Number(n),html_url:url}));process.exit(0);}',
         'if((path===""||path==="/")&&method==="GET"){if(truth("FAKE_GH_REPO_VIEW_FAIL"))fail("repository settings unavailable");if(truth("FAKE_GH_REPO_VIEW_MALFORMED")){out("not json");process.exit(0);}const m=","+(e.FAKE_GH_ALLOWED_METHODS||"squash,rebase,merge")+",";out(JSON.stringify({allow_squash_merge:m.includes(",squash,"),allow_rebase_merge:m.includes(",rebase,"),allow_merge_commit:m.includes(",merge,")}));process.exit(0);}',
@@ -120,9 +125,26 @@ export function setupGitArchiveFailure(scriptDir: string, realGit: string, mode:
     ]);
 }
 
-export function runCanon(cwd: string, args: readonly string[], fakeTools: string, env: Record<string, string> = {}): RunResult {
+function canonTestEnvironment(cwd: string, fakeTools: string, env: Record<string, string>) {
     const telemetryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-metrics-'));
-    const telemetryFile = path.join(telemetryDir, 'pipeline-invocations.md');
+    return {
+        telemetryDir,
+        options: {
+            cwd,
+            env: {
+                ...process.env,
+                PATH: `${fakeTools}${path.delimiter}${process.env.PATH ?? ''}`,
+                CANON_METRICS_FILE_OVERRIDE: path.join(telemetryDir, 'pipeline-invocations.md'),
+                CANON_NO_DETACH: '1',
+                ...env,
+            },
+            encoding: 'utf8' as const,
+        },
+    };
+}
+
+export function runCanon(cwd: string, args: readonly string[], fakeTools: string, env: Record<string, string> = {}): RunResult {
+    const { options, telemetryDir } = canonTestEnvironment(cwd, fakeTools, env);
     const script = [
         `import(${JSON.stringify(MAIN_HREF)})`,
         '  .then(async m => {',
@@ -131,30 +153,29 @@ export function runCanon(cwd: string, args: readonly string[], fakeTools: string
         '  })',
         '  .catch(error => { console.error(error); process.exit(1); });',
     ].join('\n');
-    const result = spawnSync(process.execPath, [
-        '--import',
-        MD_LOADER,
-        '--import',
-        TSX_LOADER,
-        '-e',
-        script,
-    ], {
-        cwd,
-        env: {
-            ...process.env,
-            PATH: `${fakeTools}${path.delimiter}${process.env.PATH ?? ''}`,
-            CANON_METRICS_FILE_OVERRIDE: telemetryFile,
-            CANON_NO_DETACH: '1',
-            ...env,
-        },
-        encoding: 'utf8',
-    });
-    fs.rmSync(telemetryDir, { recursive: true, force: true });
-    return {
-        status: result.status,
-        stdout: result.stdout ?? '',
-        stderr: result.stderr ?? '',
-    };
+    const argv = ['--import', MD_LOADER, '--import', TSX_LOADER, '-e', script];
+    try {
+        const result = spawnSync(process.execPath, argv, options);
+        return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    } finally {
+        fs.rmSync(telemetryDir, { recursive: true, force: true });
+    }
+}
+
+async function runCanonAsync(
+    entry: string, cwd: string, args: readonly string[], fakeTools: string, env: Record<string, string> = {},
+): Promise<RunResult> {
+    const { options, telemetryDir } = canonTestEnvironment(cwd, fakeTools, env);
+    try {
+        return await new Promise<RunResult>(resolve => {
+            execFile(process.execPath, [entry, ...args], options, (error, stdout, stderr) => {
+                const status = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+                resolve({ status, stdout, stderr });
+            });
+        });
+    } finally {
+        fs.rmSync(telemetryDir, { recursive: true, force: true });
+    }
 }
 
 export function makeStatus(taskId: string, branch: string, provider?: unknown): Record<string, unknown> {
@@ -467,7 +488,7 @@ export function writeRel(repoDir: string, relPath: string, content: string): voi
 
 export function assertNoPrMergeInvoked(logPath: string): void {
     const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-    assert.doesNotMatch(log, /pr merge/);
+    assert.doesNotMatch(log, /pulls\/\d+\/merge\b/);
 }
 
 export function makeTmpDir(dir: string): string {
@@ -496,4 +517,157 @@ export function telemetryFragments(taskId: string): Record<string, string> {
         [`tasks/${taskId}/quality-log.md`]: qualityDoc(taskId, 'approved', `see tasks/${taskId}/done.md`),
         [`tasks/${taskId}/lessons.md`]: `### Lesson for ${taskId}\n\nSee tasks/${taskId}/notes.md.\n`,
     };
+}
+
+export function squashShipBranch(dir: string, originDir: string, branch: string, edit?: (clone: string) => void): void {
+    const clone = path.join(dir, 'merge-clone');
+    execFileSync('git', ['clone', '-b', 'main', originDir, clone], { stdio: 'ignore' });
+    gitIn(clone, 'config', 'user.email', 'test@example.com');
+    gitIn(clone, 'config', 'user.name', 'Test User');
+    gitIn(clone, 'merge', '--squash', `origin/${branch}`);
+    if (edit) {
+        edit(clone);
+        gitIn(clone, 'add', '-A');
+    }
+    gitIn(clone, 'commit', '-m', 'simulate squash merge');
+    gitIn(clone, 'push', 'origin', 'main');
+}
+
+export function prepareWorktreeShipFixture(
+    dir: string,
+    ids: readonly string[],
+    options: {
+        pending?: boolean;
+        prepareMerge?: boolean;
+        mergedChanges?: (clone: string) => void;
+        merged?: boolean;
+        syncBase?: boolean;
+        initialFiles?: Record<string, string>;
+        scaffoldFiles?: Record<string, string>;
+        taskFiles?: Record<string, string>;
+        beforeMerge?: (fixture: { localDir: string; originDir: string; worktreeDir: string; branch: string }) => string | void;
+    } = {},
+) {
+    const { localDir, originDir } = makeGitFixture(dir, options.initialFiles);
+    const branch = `task/${ids[0]}`;
+    for (const id of ids) {
+        const scaffold = makeHumanReviewStatus(id, '');
+        scaffold.worktree = true;
+        scaffold.status = 'spec';
+        scaffold.phases = { spec: { status: 'done', agent: 'claude' } };
+        writeTaskFiles(localDir, id, scaffold);
+    }
+    for (const [file, content] of Object.entries(options.scaffoldFiles ?? {})) writeRel(localDir, file, content);
+    gitIn(localDir, 'add', 'tasks');
+    gitIn(localDir, 'commit', '-m', 'scaffold tasks');
+    gitIn(localDir, 'push', 'origin', 'main');
+    const worktreesRoot = path.join(dir, 'worktrees');
+    const worktreeDir = path.join(worktreesRoot, ids[0]);
+    gitIn(localDir, 'worktree', 'add', worktreeDir, '-b', branch);
+    for (const id of ids) {
+        const status = { ...makeHumanReviewStatus(id, branch), worktree: true };
+        writeTaskFiles(worktreeDir, id, status);
+        const handoff = `tasks/${id}/handoff.md`;
+        if (options.pending) writeRel(worktreeDir, handoff, readRel(worktreeDir, handoff).replace('| lint | Pass | ok |', '| manual check | human_pending | browser |'));
+        writeRel(worktreeDir, `tasks/${id}/done.md`, '# Done\n\n## Follow-ups\n\nNone.\n');
+    }
+    for (const [file, content] of Object.entries(options.taskFiles ?? {})) writeRel(worktreeDir, file, content);
+    gitIn(worktreeDir, 'add', '.');
+    gitIn(worktreeDir, 'commit', '-m', 'finish QA');
+    gitIn(worktreeDir, 'push', '-u', 'origin', branch);
+    const tip = gitIn(worktreeDir, 'rev-parse', 'HEAD');
+    const prHead = options.beforeMerge?.({ localDir, originDir, worktreeDir, branch }) ?? tip;
+    if (options.prepareMerge !== false) {
+        if (options.beforeMerge || options.mergedChanges) squashShipBranch(dir, originDir, branch, options.mergedChanges);
+        else {
+            // The fixture's base is unchanged, so a squash has exactly the
+            // task tip's tree and one parent on main. Construct it on origin.
+            const baseTip = gitIn(originDir, '-c', 'user.email=test@example.com', '-c', 'user.name=Test User',
+                'commit-tree', `${tip}^{tree}`, '-p', 'refs/heads/main', '-m', 'simulate squash merge');
+            gitIn(originDir, 'update-ref', 'refs/heads/main', baseTip);
+        }
+    }
+    if (options.merged) gitIn(originDir, 'update-ref', '-d', `refs/heads/${branch}`);
+    if (options.syncBase ?? options.merged) gitIn(localDir, 'pull', '--ff-only', 'origin', 'main');
+
+    const fakeTools = path.join(dir, 'fake-tools');
+    setupFakeTools(fakeTools);
+    const log = path.join(dir, 'gh.log');
+    const forgeState = path.join(dir, 'forge-state');
+    fs.writeFileSync(forgeState, `42|https://github.com/example/repo/pull/42|main|${branch}|${options.merged ? 'MERGED' : 'OPEN'}\n`);
+    const env = {
+        FAKE_GH_STATE_FILE: forgeState,
+        CANON_WORKTREES_ROOT: worktreesRoot,
+        FAKE_GH_OPEN_PR_NUMBER: '',
+        FAKE_GH_MERGED_PR_NUMBER: '',
+        FAKE_GH_PR_HEAD: branch,
+        FAKE_GH_PR_BASE: 'main',
+        FAKE_GH_PR_STATE: '',
+        FAKE_GH_HEAD_REF_OID: prHead,
+        FAKE_GH_LOG: log,
+    };
+    return { taskId: ids[0], localDir, originDir, worktreeDir, branch, tip, fakeTools, env, log };
+}
+
+type Fixture = ReturnType<typeof prepareWorktreeShipFixture>;
+
+export function commitLocalShipBase(f: Fixture, subject: string, files: Record<string, string>,
+    rename?: readonly [string, string]): string {
+    for (const [file, content] of Object.entries(files)) writeRel(f.localDir, file, content);
+    if (rename) {
+        fs.mkdirSync(path.dirname(path.join(f.localDir, rename[1])), { recursive: true });
+        gitIn(f.localDir, 'mv', ...rename);
+    }
+    gitIn(f.localDir, 'add', '-A');
+    gitIn(f.localDir, 'commit', '-m', subject);
+    return gitIn(f.localDir, 'rev-parse', 'HEAD');
+}
+
+export function checkoutState(cwd: string): string[] {
+    return [gitIn(cwd, 'branch', '--show-current'), gitRawIn(cwd, 'status', '--porcelain=v1', '-uall'), gitRawIn(cwd, 'ls-files', '-s')];
+}
+
+export function assertWorktreeShipRefused(f: Fixture, before: string[], result: RunResult, reason: RegExp): void {
+    assert.match(result.stderr, reason, `exit ${result.status}\n${result.stdout}\n${result.stderr}`);
+    assert.notEqual(result.status, 0);
+    assertNoPrMergeInvoked(f.log);
+    assert.deepEqual(checkoutState(f.localDir), before);
+    assert.ok(fs.existsSync(f.worktreeDir));
+    assert.ok(branchExists(f.localDir, f.branch));
+    assert.ok(!fs.existsSync(path.join(f.localDir, 'tasks', '_archive', f.taskId)));
+}
+
+export async function withShipTempDir(prefix: string, run: (dir: string) => Promise<void>): Promise<void> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    try {
+        await run(dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+export function writeWorktreeShipGitShim(f: Fixture, condition: string, action: string): void {
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeExecutable(f.fakeTools, 'git', [`if ${condition}; then ${action}; fi`, `exec "${realGit}" "$@"`]);
+}
+
+export function useWorktreeShipTestRunner() {
+    let bundleDir: string;
+    before(async () => {
+        const { build } = await import('tsup');
+        bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-bundle-'));
+        fs.writeFileSync(path.join(bundleDir, 'package.json'), '{"type":"module"}');
+        await build({
+            config: path.join(WORKTREE_ROOT, 'tsup.config.ts'),
+            outDir: bundleDir,
+            entry: { 'orchestrator/run-task': path.join(WORKTREE_ROOT, 'src/orchestrator/run-task.ts') },
+            clean: false,
+            silent: true,
+        });
+    });
+    after(() => {
+        if (bundleDir) fs.rmSync(bundleDir, { recursive: true, force: true });
+    });
+    return (cwd: string, args: readonly string[], fakeTools: string, env?: Record<string, string>) =>
+        runCanonAsync(path.join(bundleDir, 'orchestrator/run-task.js'), cwd, args, fakeTools, env);
 }

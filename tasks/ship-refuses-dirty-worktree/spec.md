@@ -244,3 +244,404 @@ No end-to-end surface: canon-ai has no E2E suite.
 - [x] (Bug/flake fixes) *Problem* states the confirmed mechanism (deterministic, traced); AC-1, AC-2, AC-6, AC-7, AC-10 and AC-17 (i)–(iv) are red-first
 - [x] (Refactors) N/A
 - [x] *Judgment Calls* lists every judgment call with its strongest alternative and Decided by
+
+
+## Amendment
+
+**Supersedes.** This amendment replaces the base spec's Revision Notes, Decision, Judgment Calls, Non-Goals, Acceptance Criteria, Design (Affected Files, Implementation Notes, Interaction Dependencies), Validation Required, Docs Impact, Known Risks and Human Test Plan in full. The base Problem section stands. Where any base section disagrees with this one, this one wins.
+
+**Why.** Code review rounds 1–3 kept finding git and filesystem edge cases in the hand-written carry. The human chose a git-native carry instead. Two reviews of that design (a pre-flight `/canon-spec-review` and the reroute's amendment review) then found that every attempt to *carry* worktree edits after a PR merged outside `--ship` hit a new timing or state problem:
+- a stale local base;
+- the gate's skip rule and the archived `status.json` coming from the worktree;
+- recovery paths that dead-ended.
+
+The human then chose the narrower shape below. Worktree task edits are carried only when `--ship` itself merges an open PR. After an outside merge, the gate, its skip rule and the archive all read the main checkout's merged copy.
+
+### Decision
+
+`--ship` archives what its gate read.
+- **Open PR:** `--ship` first refuses if the worktree holds uncommitted code the merge would not include, or is not at the PR branch's tip. It then merges and carries the worktree's uncommitted task-folder edits into the archive with a git-generated patch.
+- **PR already merged:** nothing is carried. The gate and the archive both use the main checkout's merged copy, and uncommitted worktree task edits are listed in a warning as not archived.
+
+**Terms.**
+- *Live worktree*, *task folder*, *code path*, *branch* (`readShipBranchName`) and the *open / merged / other* PR states keep the base definitions.
+- A verified `node_modules` symlink (`exemptNodeModulesPath`) and a `.env*` symlink into the main checkout (as `ensureWorktree` creates) are exempt from every list.
+- *W* is the tree id of `tasks/<id>/` at the worktree's `HEAD`.
+- *M* is the tree id of `tasks/<id>/` at the main checkout's `HEAD` after `mergeOpenPRsAndPull`.
+- The *carry patch* is the task folder's uncommitted changes, built with git (D3).
+- A *carry candidate* is an open-PR task with a live worktree and a non-empty carry patch.
+
+**D1. Usable worktree `status.json` (all states).** For each live worktree, before anything else reads it, `--ship` refuses when `tasks/<id>/status.json` is any of:
+- missing;
+- unparseable;
+- rejected by `validateStatus`;
+- missing a `phases` object, or has a `phases` that is `null` or not an object;
+- has any `phases` entry that is not an object with a known phase-status string.
+
+The message names the file and shows no stack trace. It says "restore it from git" for an uncommitted change, and "fix the file and commit it" for a committed invalid file.
+
+**D2. Open PR: refuse code paths and a worktree off the tip.** For a live worktree, `--ship` refuses before the gate, before `assertTaskBranchPushed`, before any merge request, and before any change to a local branch, a working tree or the main checkout, when either of these holds:
+- **It has code paths.** The refusal lists them and says to commit and push them to the PR branch, or revert them.
+  - Code paths come from porcelain status (staged and unstaged), plus every real-index entry flagged `assume-unchanged` whose file is absent from disk or differs from its index entry in content, file type or mode.
+  - `skip-worktree` entries count only when the file is present and differs the same way; an absent `skip-worktree` file is a sparse-checkout omission. An entry with both flags (`ls-files -v` reports `s`) follows the `skip-worktree` rule.
+  - An untracked embedded repository is a code path, named with "remove or ignore it".
+- **It is not at the PR branch's tip:** it does not have the branch checked out, or, after a fetch, `origin/<branch>` has commits its `HEAD` lacks. The refusal gives the checkout or pull command.
+
+Only the PR lookups, a fetch, and D3's read-only patch build run earlier. One refusal reports every problem.
+
+**D3. The carry patch (open PR, built before the gate).**
+1. Build a temporary index (`GIT_INDEX_FILE`) from the worktree's `HEAD`.
+2. Stage `tasks/<id>/` into it from the working tree with `git add -A`. Skip `skip-worktree` paths that are absent from disk.
+3. Write a tree and diff it against `HEAD` with plumbing that ignores user diff configuration: `git diff-tree -p --binary --full-index --no-renames`, with `--no-ext-diff`, `--no-textconv` and `--no-color` where they apply.
+
+The worktree's real index, refs and files are not changed. An embedded repository (gitlink) inside `tasks/<id>/` refuses `--ship`, naming it.
+
+**D4. Merged state: gate and archive the merged copy.** For a task in the merged state with a live worktree:
+1. `--ship` runs its existing base checkout and sync with origin (`assertLocalBaseInSyncWithOrigin`, which fast-forwards a behind base) **before the gate**, and requires a positive result: the fetch and the behind count must both succeed, and the local base must then equal `origin/<base>`. Otherwise `--ship` refuses before the gate, teardown or any archive change, naming the failed step. The gate therefore sees the merged copy that will be archived.
+
+   **Mixed bundles.** An invocation whose tasks are not all in the same PR state (some merged, some open) refuses before any merge request or mutation and says to ship them separately.
+2. The gate's phase and skip rule, the gate's artifacts (`handoff.md`, `done.md`), and the `status.json` the archive loop writes then all come from the main checkout's `tasks/<id>/`, not the worktree's. That is what `readShipStatus` and the gate's tasks root resolve to for this path.
+3. Nothing is carried.
+4. `--ship` warns, listing as not archived each path in the worktree's carry patch (D3's build) whose worktree copy differs from the main checkout's copy (content or mode, or present on one side only). Paths that already match the main checkout, as after an interrupted carry (D8), are not listed. Uncommitted code paths in the worktree are warned about too, as not part of the merged PR.
+
+This path never refuses on its own account. The gate still refuses on a pending check in the merged copy, with D10's hint. A failing sync or base checkout stops as it does today.
+
+**D5. Main-checkout task-folder changes for carry candidates (open PR).** Before the gate, `--ship` refuses on any uncommitted, non-gitignored change, staged or unstaged, under a candidate's `tasks/<id>/` in the main checkout. The refusal lists the paths and says to move each edit into the worktree's task folder or revert it in the main checkout. All candidates are checked before refusing, so one refusal lists every conflict.
+
+**D6. Applying the carry (open PR).** After `mergeOpenPRsAndPull` and its existing safety nets, and before `runPostMergeHook`, `--ship` checks each candidate's M against W.
+- **Any M ≠ W** (the base changed the task folder during the merge, which is rare): nothing is carried. `--ship` stops before the hook, the follow-ups listing, the fold, teardown or any archive change, and restores preserved shared-doc dirt. The message says:
+  - the PR is merged;
+  - the base changed this task's folder during the merge;
+  - the worktree's uncommitted task-folder edits are therefore not carried;
+  - a re-run of `--ship` takes the merged path (D4), where those edits are not archived.
+- **Otherwise:** `--ship` applies every carry patch in one `git apply --whitespace=nowarn` invocation, after a matching `--check`. If the apply fails after the check passed (for example a write error), `--ship` restores every path the patches touch in the main checkout to `HEAD` (tracked paths checked out from `HEAD`, paths the patches added removed), then stops as for M ≠ W. If that restore also fails, the stop message says the main checkout's `tasks/<id>/` may be partially updated and gives the restore command to run before re-running `--ship`. `runPostMergeHook`, the follow-ups listing, `foldTelemetryFragments` and the archive commit then read the carried files.
+
+**D7. Fragments fold once.** For a carried task, the fold removes the worktree's copy of a fragment only when its content and mode equal the main checkout's folded copy, inside the fold's existing all-or-nothing step. Rollback restores each removed copy's content, mode and symlink identity. A differing worktree fragment is left in place, and `--ship` warns, naming it.
+
+**D8. Failures and re-runs.** Every failure between the first post-merge step and the archive commit restores what `classifyAndPreserveSharedDocDirt` set aside, whether or not anything was carried. That includes the D6 stop and a merge-proof failure.
+
+A failure after the carry and before the fold leaves the carried files uncommitted in the main checkout. The re-run is in the merged state, so D4 gates and archives the main checkout's copy, carried files included, and nothing needs to recognize the earlier carry.
+
+Failures after the fold keep today's manual-recovery contract (`docs/pipeline-orchestrator.md` §"Failure after the telemetry fold").
+
+**D9. Probe failures.** These are listed by state and by where each probe runs.
+- **Open PR, before the merge.** These probes refuse with no merge request, naming the probe:
+  - worktree list;
+  - `git status` (either checkout);
+  - `ls-files -v`;
+  - the task-branch fetch, branch read and behind count;
+  - D3's `read-tree` / `add` / `write-tree` / `diff-tree`;
+  - unparseable output from any of them.
+- **Open PR, after the merge.** These stop as D6 does, with preserved state restored:
+  - tree-id lookup of M or W;
+  - `git apply --check`;
+  - `git apply`.
+- **Merged state.** D4's patch build is used only for the warning. If it fails, the warning says the worktree's state could not be read, and `--ship` proceeds. A failing base fetch, behind count or fast-forward refuses before the gate (D4).
+- **Other state:** unchanged.
+
+**D10. The `--ship` gate hint.** When the gate refuses inside `--ship` for a task with a live worktree, the output adds one line. The line names where to resolve the `handoff.md` row, or where to add an `Acknowledged:` waiver to `done.md`, and says to re-run `--ship`, with no commit or push needed:
+- open PR: the worktree's task folder;
+- merged state: the main checkout's task folder.
+
+Otherwise the gate's output is unchanged. The shared `checkPhaseGate` text is unchanged.
+
+**D11. `assertNoPrMergeInvoked` actually detects a merge request.**
+
+**D12. Wrong-phase recovery after a merge outside `--ship`.** D4 reads the merged `status.json` from the main checkout, but `canon task phase` writes the live worktree's copy. The documented recovery for this case runs the phase commands against the main checkout's task folder (`CANON_TASKS_DIR_OVERRIDE=<main checkout>/tasks canon task phase …`), then `canon run <id> --ship`. If the override does not route `canon task phase` there, make the smallest change to `src/task/index.ts` that does, and list it in the handoff.
+
+### Accepted edge cases
+
+The human asked for normal use to work and accepted that rare edge cases may slip through. These are out of scope; reviewers should not block on them or on new cases of the same kind:
+
+- case-only renames on case-insensitive filesystems;
+- resource exhaustion or concurrent edits to either checkout while `--ship` runs, beyond D6's restore;
+- index states not named in D2 or D3 (for example an `assume-unchanged` entry with a staged change);
+- adopter git configuration beyond the diff and whitespace settings D3 and D6 pin.
+
+A finding in one of these classes is a nit. A finding that breaks a normal flow in the Human Test Plan, or silently loses an edit in a flow the Decision names, still blocks.
+
+### Judgment Calls
+
+| Call | Chosen | Strongest alternative | Why | Decided by |
+|---|---|---|---|---|
+| Uncommitted task-folder edits with an open PR | Carry them into the archive | Require a push to the PR | Task files reach the base through the archive commit; a push reruns CI and the PR bot | `Human` |
+| Uncommitted code edits with an open PR | Refuse and list them; no auto-commit | Commit automatically | Code goes through the PR | `Human` |
+| PR merged outside `--ship` | Gate and archive the main checkout's merged copy after syncing the base; warn about uncommitted worktree edits; no carry | Carry on equal trees and gate the merged copy otherwise (rejected draft) | Every carry design for this state hit a new timing or state problem in review; reading one copy for gate, skip rule and archive keeps them equal | `Human` |
+| Worktree behind origin or off-branch, open PR | Refuse with the pull or checkout command | Gate against the PR head | Keeps the gate reading the PR tip | `Human` |
+| Carry mechanism | Git-generated patch from a temporary index | Hand-written comparison and mirror | Every review round found cases git already handles | `Human` |
+| Main-checkout task-folder dirt for a carry candidate | Refuse on any staged or unstaged change | Exact-tree comparison to recognize an earlier carry | An earlier carry is only ever re-run in the merged state (D8), so the open state never needs to recognize one; porcelain sees staged changes | `Author` |
+| Patch and apply commands | Plumbing `diff-tree` with diff config disabled; `--whitespace=nowarn` | Porcelain `git diff`, default `git apply` | User config would corrupt or rewrite the carry | `Author` |
+| Code-path detection | Porcelain plus flagged-entry checks from `ls-files -v` (absent `assume-unchanged` counts; absent `skip-worktree` does not) | Whole-worktree temporary index | Same coverage without rehashing the tree; only `skip-worktree` marks sparse omissions | `Author` |
+| Open-state post-merge mismatch | Stop with nothing carried; the re-run takes the merged path | Carry anyway | Only happens when the base touched the task folder during the merge | `Author` |
+| Merged-state probe failure | Warn and proceed (the patch build is only for the warning) | Refuse | Nothing is carried in that state, so a failed read loses nothing the gate accepted | `Author` |
+| Case-only renames on case-insensitive filesystems | Documented limitation | Read staged renames from the real index | Git does not record an on-disk case-only rename without `git mv` | `Author` |
+| Where the gate hint points | The folder the gate read | Always the worktree | In the merged state the gate reads the main checkout | `Author` |
+| Scope | Only live worktrees; the *other* state unchanged | Check `worktree: false` / orphaned tasks | Nothing is torn down there | `Author` |
+| Edge-case policy | Accept rare edge cases (Accepted edge cases) | Keep hardening until review finds nothing | About a dozen review rounds kept finding new rare cases; the human wants the normal flows shipped | `Human` |
+| Mixed-state bundles | Refuse and ask to ship separately | Gate the merged task again after the open task's merge | Rare, and splitting the invocation is easy | `Author` |
+| Merged-state base sync failure | Refuse before the gate | Warn and proceed, as the helper does today | The gate must read the copy that is archived | `Author` |
+
+### Non-Goals
+
+- No auto-commit, auto-push or `git stash` by `--ship`.
+- No carry in the merged state (AC-5).
+- No change in the *other* PR state, apart from D1 (AC-12).
+- No change to the full-send tail, `canon watch`, or the canon-stamp refresh (AC-14).
+- No change to the shared `checkPhaseGate` text (AC-11).
+- No check or carry for `worktree: false`, orphaned-worktree, or `CANON_TASKS_DIR_OVERRIDE` tasks (AC-15).
+- No change to the merge request (no SHA pin), the merge method, the forge-proof gate, `assertOriginTaskBranchAbsent`, `assertTaskBranchPushed`, or which worktree `teardownWorktree` removes (AC-19).
+- No automatic retry after the fold (AC-17 (c)).
+- No support for case-only renames on case-insensitive filesystems.
+
+### Acceptance Criteria
+
+Fixtures use a real worktree registered with `git worktree add` and a bare origin, unless an AC says otherwise.
+- *Open PR* and *merged PR* are what the fake forge reports.
+- *No merge request* means the fake `gh` log has no line matching `pulls/<n>/merge`.
+- *Main checkout unchanged* means its current branch, `git status --porcelain` output and `git ls-files -s` output are identical before and after the run. *Worktree unchanged* means the same for the worktree.
+- *Fails on pre-fix code* means the test fails on base commit `a66e74e`, unless the AC names another baseline.
+
+- [ ] AC-1 (red-first): open PR, a committed `handoff.md` with a `human_pending` row, and an uncommitted worktree edit changing it to `Pass`. `--ship` exits 0, merges with no task-branch push, and the archived `handoff.md` contains `Pass`. Fails on pre-fix code.
+- [ ] AC-2: carry details, open PR, one table-driven test. Each row ships, with the stated archive result:
+  - an untracked file;
+  - a deleted committed file (absent from the archive);
+  - a rename (new name only);
+  - a mode-only change;
+  - a symlink;
+  - a binary file;
+  - a file with a staged edit and a different unstaged edit (the working copy is archived);
+  - an `assume-unchanged` task file with an edit (the edit is archived);
+  - an unchanged CRLF file under `text eol=crlf` beside a `handoff.md` edit (no spurious change);
+  - names with a space, a trailing space, and non-ASCII characters;
+  - a markdown line ending in two spaces, under `apply.whitespace=fix` (the spaces are kept);
+  - a valid `status.json` edit (archived with `human_review` `done`).
+
+  A gitignored runtime file (`tasks/<id>/.pr-number`) is neither archived nor deleted. A sparse-checkout fixture whose `skip-worktree` task path is absent from disk ships, and the archive keeps that path.
+- [ ] AC-3: post-merge readers see the carry. A configured post-merge hook that records the main checkout's `handoff.md` sees the carried copy. A changed `done.md` `## Follow-ups` table drives the follow-ups listing. An uncommitted quality-log fragment is folded.
+- [ ] AC-4: open state, the base changed the task folder during the merge. A squash merge, where the base already had a commit to `tasks/<id>/done.md`, makes M ≠ W. `--ship` stops after the merge with D6's message, and:
+  - the main checkout's `tasks/<id>/` equals the merged state, with no uncommitted changes;
+  - the worktree is unchanged;
+  - the post-merge hook did not run, and nothing was folded;
+  - preserved shared-doc dirt is restored.
+
+  A re-run takes D4's path.
+- [ ] AC-5 (red-first): the merged state, using the local base still **behind** origin after the forge merge. The merged copy adds a new `human_pending` row to `handoff.md` and changes a field in `status.json`. The worktree flips a different row to `Pass` and marks `human_review` done in its own `status.json`.
+  - (a) `--ship` fast-forwards the base before the gate. It warns, listing the worktree's `handoff.md` and `status.json` as not archived. The gate (not skipped) refuses on the merged copy's pending row, with D10's main-checkout hint.
+  - (b) After the row is resolved in the main checkout's `handoff.md` and `--ship` is re-run, it ships. The archive holds the merged copy plus that edit. The archived `status.json` keeps the merged field change, with `human_review` `done` set by the archive loop, and contains no worktree-only field.
+
+  Fails on pre-fix code, which gates the worktree's copy and archives the merged pending row.
+- [ ] AC-6 (red-first): code paths, open PR. Each of these, alone, refuses and lists the path:
+  - a modified file outside `tasks/`;
+  - an untracked file outside `tasks/`;
+  - a file under another task's folder;
+  - an `assume-unchanged` tracked file, edited;
+  - an `assume-unchanged` tracked file, deleted;
+  - an `assume-unchanged` tracked file whose executable bit changed;
+  - a `skip-worktree` tracked file, present and edited;
+  - an untracked embedded repository (named).
+
+  Each case sends no merge request, makes no task-branch push, and leaves the worktree and the main checkout unchanged. A verified `node_modules` symlink and a `.env` symlink into the main checkout do not refuse. An absent `skip-worktree` file does not refuse either, including one with both flags. Fails on pre-fix code.
+- [ ] AC-7 (red-first): worktree off the tip, open PR. Each case refuses with the stated command, sends no merge request, and leaves both checkouts unchanged; each fails on pre-fix code:
+  - (a) `HEAD` behind `origin/<branch>`;
+  - (b) a detached `HEAD` on an older commit;
+  - (c) another branch checked out;
+  - (d) (c) plus a code path, reported together in one refusal.
+
+  The same fixture with the worktree on the branch and equal to origin ships successfully.
+- [ ] AC-8: main-checkout task-folder changes, open PR.
+  - (a) An unstaged edit refuses before the gate, with no merge request.
+  - (b) A staged edit whose working bytes equal `HEAD` refuses.
+  - (c) A gitignored runtime file does not refuse.
+  - (d) A task with a clean worktree task folder (not a carry candidate) has its main-checkout dirt archived, as today.
+  - (e) Two conflicting candidates are listed in one refusal.
+- [ ] AC-9: re-run after an interrupted carry. A run forced to fail at merge proof after D6 applied the carry restores preserved shared-doc dirt. The re-run, now in the merged state, ships and archives the carried edits, and D4's warning lists none of them (they match the main checkout). A forced `git apply` failure after a successful `--check` (a fake `git` that writes one file, then exits non-zero) restores the main checkout's touched paths to `HEAD` and stops as D6 says; the re-run takes D4's path, and no partial carry is archived.
+- [ ] AC-21: (a) merged state with the forge reachable and the base behind-count probe failing refuses before the gate, with no teardown or archive change; (b) one invocation with one merged task and one open-PR task refuses before any merge request, saying to ship them separately; (c) wrong-phase recovery after an external squash: following D12's commands with the worktree still live, the next `--ship` passes the phase guard and archives the repaired phases.
+- [ ] AC-10 (red-first): D1, in the open and merged states. Each of these refuses before any merge request, naming the file, with no stack trace:
+  - `status.json` deleted in the worktree, while the main checkout holds a scaffold copy;
+  - invalid JSON (uncommitted);
+  - invalid JSON (committed);
+  - a `phases` map that is missing, `null`, or not an object;
+  - every phase entry valid and done except `human_review`, which is the string `"done"`.
+
+  The last fixture fails on pre-fix code by throwing after teardown; the others fail by crashing or with the phase-guard message.
+- [ ] AC-11: the gate hint.
+  - Open PR: the hint names the worktree's task folder and `handoff.md`, and does not contain `--push`.
+  - Merged state: the hint names the main checkout's task folder.
+  - A `worktree: false` task, and `canon task phase <id> human_review done`, print the gate text without the line.
+- [ ] AC-12: the *other* state is unchanged. With an uncommitted task-folder edit and a code path, the output for each of `gh` unavailable and no PR found is identical to pre-fix output on the same fixture. A failed open-PR lookup refuses, as today.
+- [ ] AC-13 (red-first; baseline is the task branch's implementation before this amendment, commit `ff5a369` plus its review iterations): D7, asserted at the fold boundary. Calling `planTelemetryFold`/`applyTelemetryFold` with a carried task whose worktree fragment differs from the main checkout's leaves the worktree copy in place and reports it, so the warning is emitted. A fold-removal failure (mocked unlink) rolls back the shared logs and restores every removed copy's content, mode and symlink identity; the fixture includes an executable fragment.
+- [ ] AC-14: canon's own writes do not block `--ship`. After a full-send tail, and after a plain `canon run` that refreshed the stamp, `--ship` with an open PR proceeds and archives the uncommitted `status.json`. These pass unchanged:
+  - `tests/watch.test.ts`;
+  - `tests/run-task-canon-snapshot.test.ts`;
+  - `main full-send tail fails closed when draft PR creation fails`.
+- [ ] AC-15: existing `--ship` tests for `worktree: false`, orphaned-worktree and `CANON_TASKS_DIR_OVERRIDE` fixtures pass unchanged.
+- [ ] AC-16: bundles. Two tasks sharing one worktree, each with a `handoff.md` edit and an open PR, ship and archive both edits. Adding one code path refuses once, listing it.
+- [ ] AC-17: failures.
+  - (a) A merge failure leaves both checkouts unchanged.
+  - (b) A failure forced at merge proof restores preserved shared-doc dirt, both with and without a carry applied.
+  - (c) A failure forced at the first archive rename exits with the existing post-fold hint, and the folded logs remain. The existing forced-rename regression in `tests/run-task-ship-docs-fold.test.ts` passes unchanged.
+- [ ] AC-18: probe failures, per D9's list. Each probe is failed by a fake `git` placed earlier on `PATH`.
+  - Pre-merge open-PR probes refuse with no merge request, naming the probe.
+  - Post-merge open-PR probes stop with preserved state restored, and no hook, fold or archive change.
+  - A merged-state patch-build failure warns and proceeds.
+  - An embedded repository inside `tasks/<id>/` refuses with an open PR, naming it.
+- [ ] AC-19: `assertNoPrMergeInvoked` fails on a log containing a REST merge request (a direct test of the helper), and every existing caller passes. AC-1's merge-request line in `FAKE_GH_LOG` equals the pre-fix line for the same fixture.
+- [ ] AC-20: docs and help.
+  - **`docs/pipeline-orchestrator.md`.** §"Shipping & Post-Merge Reconciliation" describes:
+    - the open-PR carry;
+    - the open-PR refusals;
+    - the D6 stop;
+    - the merged-state rule (gate and archive the merged copy, a warning, no carry);
+    - that the *other* state is unchanged.
+
+    It removes the per-path and same-copy text. The ordered `--ship` steps list the refusals, the carry, and the merged-state base sync before the gate.
+  - **Help.** The `--ship` flag-table row and the help text in `src/orchestrator/cli.ts` mention the carry and the refusals.
+  - **canon-pipeline skill.**
+    - `SKILL.md`'s ship section says task-folder edits need no commit or push **while the PR is open and `--ship` merges it**. It also says that after a merge outside `--ship`, they are not archived and checks are resolved in the main checkout's task folder.
+    - Both copies of the wrong-phase recovery (`SKILL.md`, `recovery.md`) say the same, and give D12's commands for the merged-outside-`--ship` case.
+    - The checklist line covers code outside the task folder.
+  - **Mirrors.** `templates/` mirrors are regenerated, and `npm run sync-templates:check` passes.
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `src/orchestrator/main.ts` | Replace the hand-written same-copy comparison, per-path conflict check, obstruction handling, mirror and their messages with D1–D10. D4 also moves the merged-state base checkout and sync before the gate and points the gate, skip rule and archived status at the main checkout. Keep the worktree registry read with its existing non-`-z` fallback |
+| `src/orchestrator/telemetry-fold.ts` | D7: remove a worktree fragment only when equal; mode- and symlink-preserving rollback |
+| `src/orchestrator/cli.ts` | `--ship` help text (AC-20) |
+| `src/task/index.ts` | Only if D12's `CANON_TASKS_DIR_OVERRIDE` route needs a change for `canon task phase` |
+| `dist/orchestrator/run-task.js`, `dist/cli/index.js` | Rebuilt by `npm run build` |
+| `tests/run-task-ship-worktree-state.test.ts` | Replace the mirror and same-copy tests with AC-1 to AC-13, AC-16 to AC-19, AC-21; split into a second file if it exceeds a minute (`docs/patterns.md` §"Slow Test Discipline") |
+| `tests/run-task-ship-worktree-state-2.test.ts` | New, only if the split is needed |
+| `tests/run-task-ship-helpers.ts` | Fixture support: a merged forge with the base behind, a base commit to the task folder, flagged index entries, sparse checkout |
+| `tests/run-task-ship-docs-fold.test.ts` | AC-13 fold rows beside the existing rollback test |
+| `tests/run-task-safety-worktrees-pr.test.ts` | AC-14: full-send, then `--ship` |
+| `tests/run-task-safety-helpers.ts` | Only if the full-send fixture needs a real worktree for AC-14 |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | AC-20 (mirror regenerated by `npm run sync-templates`) |
+| `.claude/skills/canon-pipeline/SKILL.md`, `templates/.claude/skills/canon-pipeline/SKILL.md` | AC-20 (mirror regenerated) |
+| `.claude/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | AC-20 (mirror regenerated) |
+
+### Implementation Notes (non-binding)
+
+- Temporary index files live under the worktree's git dir or `os.tmpdir()` and are removed on every exit path. Pass `GIT_INDEX_FILE` only to the commands that need it.
+- Tree ids: `git rev-parse <commit>:tasks/<id>`. A missing folder is an explicit "absent" value, and absent on both sides is equal.
+- D4 needs `readShipStatus` and the gate's tasks root to resolve to the main checkout for merged-state tasks. Resolve the PR state first, then choose the status source. The phase guard and gate-skip check then read that source.
+- Messages that list paths decode porcelain with `-z`. Don't parse `git apply` stderr for paths.
+
+### Validation Required
+
+- [x] `npm run lint`
+- [x] `npm run type-check`
+- [x] `npm test` — full suite
+- [x] `npm run build` — committed `dist/` must match
+- [x] `npm run sync-templates:check`
+- [x] `npm run docs-refs-check`
+
+### Docs Impact
+
+- `docs/pipeline-orchestrator.md` (edited under AC-20) and its mirror.
+- `docs/product-context.md` Flow 2 step 5.
+- `docs/decisions.md` §"Worktree-canonical task state from implement onward": QA records the one-shot ship carry and the merged-state main-checkout gate as a follow-up.
+- `docs/patterns.md` §"Operator git surgery before first QA can still discard uncommitted pipeline state".
+
+### Known Risks
+
+- **After a merge outside `--ship`, worktree task edits are not archived.** The warning names them, and the gate reads the merged copy, so a pending check stops the run and the hint points at the main checkout. This trades the earlier carry ambition for one copy that gate and archive both read.
+- **The merged-state base sync now runs before the gate.** A sync that dies (a diverged base) dies earlier than today, with the same message.
+- **The open-state D6 stop** leaves a merged PR with nothing archived. It is rare: the base must have changed the task folder during the merge. A re-run finishes through D4.
+- **Case-only renames** on case-insensitive filesystems are not carried.
+- **Ordering.** Any open-PR refusal placed after a mutation would leave partial state. AC-6 to AC-8 assert both checkouts are unchanged.
+- **Failures after the fold** keep today's manual recovery.
+
+### Human Test Plan
+
+1. With a task's pull request open and a manual check pending, run the check, mark it passed in the worktree's task folder without committing, and run ship. Expected: it merges without a push, and the archived task shows the check passed.
+2. Merge a task's pull request on GitHub while its check is still pending in the pull request, after marking it passed only in the worktree. Run ship. Expected: ship warns that your worktree edits won't be archived and stops on the pending check, telling you to resolve it in the main checkout's task folder. After you do, ship finishes and the archive shows the check passed.
+3. With a pull request open, change a source file in the worktree and run ship. Expected: it stops before merging and tells you to commit and push it or revert it.
+4. With a pull request open, push to the task branch from elsewhere and run ship. Expected: it stops and tells you to pull. After you pull, ship works.
+5. Run a full-send task to its draft pull request, approve it, and run ship. Expected: it merges without an extra push.
+
+## Amendment Round 2
+
+**Scope.** This round changes only what is listed here. The first `## Amendment` stands everywhere else and still supersedes the base sections. Where the two disagree, this round wins.
+
+**Why.** Code review round 3 (S2) found that D4.1's exact-equality rule refuses a normal flow. Canon commits each new task's scaffold to the local base (`commitTaskArtifactsToBase`), and those commits stay local until that task's `--pr`. So once a second task has started, cleaning up a PR merged on GitHub meets a base that is ahead of origin and refuses, and on a base that only accepts PRs there is no exit. The human chose to accept an ahead-only base when it holds only canon's own commits. Round 3 also found F1: the ahead-and-behind advice pointed at a command that refuses in exactly that case. And it found F3: the partial-bundle stop message left some tasks out.
+
+### Decision
+
+**D4.1 (replaced).** For a task in the merged state with a live worktree, `--ship` still runs the base checkout and sync with origin (`assertLocalBaseInSyncWithOrigin`, which fast-forwards a behind base) before the gate. The fetch and the behind and ahead counts must all succeed. Otherwise it refuses before the gate, teardown or any archive change, naming the failed step, as before. After the sync:
+- **Equal to `origin/<base>`:** proceed, as before.
+- **Ahead only** (the local base contains `origin/<base>` and has local-only commits): proceed only when both of these hold.
+  - Every local-only commit (`origin/<base>..<base>`) is canon-safe under the classifier `--pr` already uses to push scaffold commits (`classifySafeToPushCommit`: a canon scaffold or telemetry subject, not a merge, touching only `tasks/` and pipeline telemetry files).
+  - The tip comparison `git diff --no-renames --name-only -z origin/<base> <base>` lists no path under any shipped task's `tasks/<id>/`. `--no-renames` reports both sides of a rename, so a file renamed out of the folder counts.
+
+  Otherwise it refuses before the gate, teardown or any archive change. The message lists each commit that is not canon-safe with the classifier's reason, and each shipped-task-folder path. It says to push those commits or rebase them off the base, then re-run `--ship`. A failure of the classifier or the diff refuses the same way, naming the failed step (it joins D9's probe list).
+- **Behind and ahead (diverged):** refuse before the gate, teardown or any archive change. The message says the local base has local-only commits and is missing commits from `origin/<base>`. It tells the operator to run `git rebase --autostash origin/<base>` in the main checkout, then re-run `--ship`. It does not mention `canon task post-merge-sync`. After that rebase the base is ahead only, and the rule above applies.
+- `--allow-divergent-base` does not change these outcomes on this path, and the refusals above don't mention it. The flag keeps its existing meaning elsewhere.
+
+**D4.5 (new): publishing.** The archive commit's existing push of the base (`commitArchiveChanges`) then publishes the admitted canon-safe commits along with the archive. That is the same class of commits `--pr` is already consented to push. The classifier governs only the local-only range that exists when D4.1 admits the base. Commits the post-merge hook (`.canon/hooks/post-merge.sh`) makes later in the run are published by the same push, exactly as they are today on an equal base; that behavior is unchanged. On a base that rejects direct pushes, the archive push fails after teardown, as it already does for every `--ship` on such a base; that is unchanged and out of scope.
+
+**D13. Partial-bundle stop (F3).** When a bundle `--ship` stops after some PRs merged and others did not, the printed re-run commands cover every task in the invocation, in three groups:
+- **Merged:** the tasks merged in this run plus the tasks whose PR was already in the merged state at lookup, in one command.
+- **Still open:** unchanged.
+- **Merge unproven:** every other task (no PR found, or a PR closed without merging) gets its own `canon run <id> --ship` line, so its existing refusals can't stop the merged group's cleanup.
+
+**D14. Restatements.** Every operator-facing copy of the merged-state sync rule says what D4.1 says. That covers stop messages that say the base must match origin exactly, including the post-merge stop guidance in `src/orchestrator/main.ts`, the docs, and the pipeline skill. None of them points at `post-merge-sync` for a diverged base after an external merge.
+
+### Judgment Calls
+
+| Call | Chosen | Strongest alternative | Why | Decided by |
+|---|---|---|---|---|
+| Merged-state base ahead of origin | Accept it when every local-only commit is canon-safe and none touches a shipped task folder | Require exact equality (first Amendment D4.1) | Canon's own scaffold commits make an ahead base normal; the gate still reads the merged copy | `Human` |
+| Which ahead commits to admit | The `--pr` push classifier | Any commit outside the shipped task folders | The archive push publishes whatever it admits; the classifier limits that to commits `--pr` may already push | `Author` |
+| Merged-state base that is diverged | Refuse; advise `git rebase --autostash origin/<base>` | Advise `canon task post-merge-sync` | `post-merge-sync` compares whole trees and refuses when the merged PR's code is missing locally; `--autostash` carries the shared-doc dirt the refusal restores | `Author` |
+
+### Acceptance Criteria
+
+The first Amendment's AC-21 (a)–(c) still holds. AC-21 (b) keeps the live-worktree mixed-bundle refusal. Any existing test that pins the exact-equality refusal for an ahead-only base, or the `post-merge-sync` advice, is updated to these ACs.
+
+- [ ] AC-22 (red-first against this branch's round-3 code): merged state with a live worktree and the PR merged outside `--ship`. The local base holds one canon-safe scaffold commit (scaffold subject) that adds `tasks/other-task/spec.md`.
+  - (a) With the base otherwise containing `origin/<base>`: `--ship` exits 0, the gate reads the main checkout's merged copy, and the task is archived. The scaffold commit is in local history, and after the run `origin/<base>` contains both it and the archive commit (D4.5).
+  - (b) The scaffold commit made before the external merge was pulled (behind and ahead): `--ship` refuses before the gate with the `git rebase --autostash origin/<base>` advice and no mention of `post-merge-sync`. Nothing is torn down or archived. The test runs that command in the main checkout, re-runs `--ship`, and the run exits 0 as in (a).
+  - (c) Each of these refuses before the gate, listing the commit or path, with no teardown, no archive change and no push: (i) the scaffold commit instead changes the shipped task's `tasks/<id>/handoff.md`; (ii) a canon-safe commit renames `tasks/<id>/handoff.md` to `tasks/other-task/handoff.md`; (iii) a local-only commit with an ordinary subject changes `src/example.ts`.
+  - (d) (a) passes with and without `--allow-divergent-base`.
+  - (e) A fake `git` that fails the new `diff` probe refuses before the gate, naming it.
+- [ ] AC-23: D13. Bundle `canon run a b c d --ship`: a and b have open PRs and live worktrees; c's PR was already merged outside `--ship`; d has a pushed branch whose PR was closed without merging. Neither c nor d has a live worktree. The test asserts merge attempts for a and b; a's merge succeeds and b's fails. The stop prints a merged-group command naming a and c, a command for b, and a separate command for d. Following the merged-group command exits 0 and archives a and c. Fails on round-3 code.
+- [ ] AC-24: D14. `docs/pipeline-orchestrator.md`'s flag table and merged-state and base-divergence paragraphs, `.claude/skills/canon-pipeline/SKILL.md`, `.claude/skills/canon-pipeline/recovery.md`, the `--ship` stop messages, and `canon run --help` (`src/orchestrator/cli.ts`, with its pinning assertion updated) describe the ahead-only rule and the diverged `git rebase --autostash` route. None points at `post-merge-sync` for this path. `docs/pipeline-orchestrator.md`'s remote-boundary paragraph distinguishes the separate scaffold push `--ship` does not make from the archive push that now carries admitted canon-safe commits. `docs/decisions.md` §"--pr/--push push canon's own scaffold commits to base (2026-10)" says merged-state `--ship` cleanup publishes admitted canon-safe commits with the archive.
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `src/orchestrator/main.ts` | D4.1 strict branch of `assertLocalBaseInSyncWithOrigin`; D13 in `stopShip`; D14 stop-message text |
+| `src/orchestrator/cli.ts` | AC-24: `--ship` help text for the merged-state sync rule |
+| `src/orchestrator/git.ts` | Only if a helper is needed for the `--no-renames -z` diff or classifier reuse |
+| `dist/orchestrator/run-task.js`, `dist/cli/index.js` | Rebuilt by `npm run build` |
+| `tests/run-task-ship-worktree-state.test.ts`, `tests/run-task-ship-worktree-state-2.test.ts` | AC-22, AC-23; update the old pins |
+| `tests/run-task-ship-helpers.ts` | Fixture support for local-only base commits, if needed |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | AC-24 (mirror regenerated by `npm run sync-templates`) |
+| `.claude/skills/canon-pipeline/SKILL.md`, `templates/.claude/skills/canon-pipeline/SKILL.md` | AC-24 (mirror regenerated) |
+| `.claude/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | AC-24 (mirror regenerated) |
+| `docs/decisions.md` | AC-24: the scaffold-push decision's `--ship` sentence |
+
+`README.md` stays out of scope (QA follow-up S1).
+
+### Validation Required
+
+- [x] `npm run lint`
+- [x] `npm run type-check`
+- [x] `npm test` — full suite
+- [x] `npm run build` — committed `dist/` must match
+- [x] `npm run sync-templates:check`
+- [x] `npm run docs-refs-check`
+
+### Known Risks
+
+- **Merged-state `--ship` now publishes other tasks' scaffold commits** with the archive. At admission they are only ever canon-safe commits, which `--pr` would push anyway. Post-merge hook commits are published as they are today.
+- **A base that rejects direct pushes** still fails at the archive push, as every `--ship` there already does.
+- **The diverged route needs one manual rebase.** If the rebase conflicts, the operator resolves it with plain git. That case falls under the accepted edge cases.
+
+### Human Test Plan
+
+6. Merge a task's PR on GitHub and pull `main`. Then start a second task until its scaffold commit sits on local `main`, unpushed. Run `--ship` for the first task. Expected: it ships without asking you to push or reset `main`, and the second task's scaffold commit is on origin afterwards.
+7. Start a second task first, then merge the first task's PR on GitHub without pulling. Run `--ship`. Expected: it refuses and tells you to run `git rebase --autostash origin/main`. After you do, re-running `--ship` ships.

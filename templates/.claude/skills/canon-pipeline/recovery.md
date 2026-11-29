@@ -12,7 +12,8 @@ Patterns from real production use for when the pipeline gets stuck. Use them as 
 - Affected Files pre-flight block (exit 2)
 - Phase mismatch — pipeline routes to `spec` when you expected `spec_review`
 - `--ship` refuses: wrong phase
-- Local branch diverged from origin after a squash or rebase merge
+- `--ship` refuses: local base diverged after a PR merge
+- Telemetry-only divergence outside task shipping
 - Parallel task PRs conflict on `tasks/<id>/*` at merge time
 - Agent auth 401 mid-pipeline
 
@@ -105,18 +106,27 @@ Fix: raise the cap and resume (see "Auto-block" above for the command). Never re
 
 ## `--ship` refuses: wrong phase
 
-Cause: a squash or rebase merge captured a pre-progression `status.json`.
+`--ship` requires `human_review` or `complete`. An external squash or rebase can land an earlier phase in `status.json`. Use the verdict checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) when closing code review. Before closing QA, check that `tasks/<task-id>/done.md` has a parseable `## Follow-ups` section with `None.` or a valid table.
 
-`canon task phase <task-id> qa done` requires `tasks/<task-id>/done.md` to contain a parseable `## Follow-ups` section (`None.` or a valid table), or the QA gate rejects it.
+After a merge outside `--ship` with a live worktree, ship reads the main checkout's task folder. Run these commands with the main checkout's absolute tasks path, the task ID, and its verdict.
 
-Fix (artifacts are on disk — this is paperwork). Use the verdict actually checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) — the phase gate rejects a verdict argument that doesn't match the artifact:
 ```bash
-canon task phase <task-id> code_review done <verdict-from-review.md>
-canon task phase <task-id> qa done
-canon run <task-id> --ship
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
+CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
+canon run example-task --ship
 ```
 
-## Local branch diverged from origin after a squash or rebase merge
+Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
+
+## `--ship` refuses: local base diverged after a PR merge
+
+With a live worktree, merged cleanup requires the local base to contain `origin/<base>`. It fast-forwards a strictly behind base. An ahead-only base can add canon scaffold or telemetry commits when its tip preserves the shipped task folders.
+
+If the local base has local-only commits and is missing commits from origin, run `git rebase --autostash origin/<base>` in the main checkout, replacing `<base>` with the task's base branch. Resolve any conflicts, then re-run `--ship`. If it refuses on the rebased commits, push those commits or rebase them off the base before retrying.
+
+## Telemetry-only divergence outside task shipping
+
+For a task ship refusal, use the rebase instructions in the preceding section.
 
 Symptom: `git pull --ff-only origin main` fails. Local has pipeline-telemetry commits that the squash or rebase merge absorbed.
 
