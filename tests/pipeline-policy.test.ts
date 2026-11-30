@@ -337,7 +337,7 @@ const CODEX_MODEL_ENV_VARS = [
 function loadPolicyConfigForEnv(overrides: Record<string, string>): PolicyConfig {
     const policyUrl = pathToFileURL(path.join(process.cwd(), 'src/orchestrator/policy.ts')).href;
     const env = { ...process.env };
-    for (const key of [...CLAUDE_MODEL_ENV_VARS, ...CODEX_MODEL_ENV_VARS]) delete env[key];
+    for (const key of [...CLAUDE_MODEL_ENV_VARS, ...CODEX_MODEL_ENV_VARS, 'CLAUDE_BUDGET']) delete env[key];
     Object.assign(env, overrides);
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--eval', [
         `import(${JSON.stringify(policyUrl)})`,
@@ -394,7 +394,15 @@ void test('every blank model environment variable matches its unset baseline and
     }
     assert.equal(loadPolicyConfigForEnv({ CLAUDE_MODEL_QA: ' opus ' }).claudeModelQa, 'opus');
     assert.equal(loadPolicyConfigForEnv({ CODEX_MODEL_MINI: ' m ' }).codexModelMini, 'm');
-    assert.equal(loadPolicyConfigForEnv({ CLAUDE_BUDGET: '' }).claudeBudget, '');
+});
+
+void test('blank CLAUDE_BUDGET counts as unset and falls back to the budget matrix', () => {
+    const baseline = getPipelinePolicy([s('M')], loadPolicyConfigForEnv({})).claude('qa').budget;
+    for (const value of ['', '  ']) {
+        assert.equal(loadPolicyConfigForEnv({ CLAUDE_BUDGET: value }).claudeBudget, null, `CLAUDE_BUDGET=${JSON.stringify(value)}`);
+        assert.equal(getPipelinePolicy([s('M')], loadPolicyConfigForEnv({ CLAUDE_BUDGET: value })).claude('qa').budget, baseline);
+    }
+    assert.equal(loadPolicyConfigForEnv({ CLAUDE_BUDGET: ' 7.50 ' }).claudeBudget, '7.50');
 });
 
 void test('legacy model warnings ignore blank values and retain non-empty warnings', () => {

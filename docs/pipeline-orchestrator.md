@@ -296,7 +296,7 @@ Claude phase budgets scale with task size. `spec`/`plan`/`qa` are single-pass Cl
 | `implement` (Claude mode only) | $10.00 | $15.00 | $25.00 | $40.00 | $60.00 |
 | `code_review` | $5.00 | $10.00 | $15.00 | $20.00 | $40.00 |
 
-`CLAUDE_BUDGET` remains a single flat env-var override: when set, it applies uniformly across every phase and size, exactly as before. See `CLAUDE_BUDGET` in the Environment Variables section below.
+`CLAUDE_BUDGET` remains a single flat env-var override: when set to a non-blank value, it applies uniformly across every phase and size, exactly as before. See `CLAUDE_BUDGET` in the Environment Variables section below.
 
 ## Environment Variables
 
@@ -317,7 +317,7 @@ Claude uses the light model class for XS/S spec, plan, code review, and (in Clau
 | `CLAUDE_MODEL_REVIEW_LARGE` | _(unset)_ | Pins the `code_review` model for XL/delicate only, replacing the model only; effort still comes from the matrix. `_LARGE` means task size, not model class. Does not reach XS–L. |
 | `CLAUDE_MODEL_QA` | _(unset; QA default is `claude-haiku-5-5`)_ | Pins the `qa` model at every size, replacing the model only; effort still comes from the matrix. This is QA's only override besides legacy `CLAUDE_MODEL`. Set it to the model your light cells use (`sonnet` is the built-in light default) to run QA on it; `CLAUDE_MODEL_LIGHT` does not reach QA. |
 | `CLAUDE_MODEL` | _(unset; deprecated)_ | Legacy catch-all model for every Claude phase, including `qa`, only where no phase pin or light/strong variable applies. Phase pin → tier variable (light/strong cells only) → this fallback → default (`sonnet` light, `opus` strong, `claude-haiku-5-5` for `qa`). For QA, this fallback applies when `CLAUDE_MODEL_QA` is unset. |
-| `CLAUDE_BUDGET` | _(phase- and size-aware)_ | Max spend per Claude phase (USD). Unset → resolved from the Claude Budget Matrix above (phase × size). Set → flat cap applied uniformly across every phase and size (e.g. `CLAUDE_BUDGET=15.00` overrides every phase to $15). |
+| `CLAUDE_BUDGET` | _(phase- and size-aware)_ | Max spend per Claude phase (USD). Unset, empty or whitespace-only → resolved from the Claude Budget Matrix above (phase × size). Set → flat cap applied uniformly across every phase and size (e.g. `CLAUDE_BUDGET=15.00` overrides every phase to $15). |
 | `CANON_PROJECT_NAME` | _(reads `package.json` "name" or "your project")_ | Name injected into agent prompts. |
 | `CANON_WORKTREES_ROOT` | .canon/worktrees | Where task worktrees are created. When overridden, the orchestrator warns if the path isn't in `.claude/settings*.json` `additionalDirectories`. |
 | `CANON_PR_BODY` | _(unset)_ | Literal PR body for `--pr`, overriding the normal resolution chain. Supports `$LABEL` and `$TITLE` placeholders. |

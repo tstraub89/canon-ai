@@ -32,7 +32,7 @@ const config = {
     codexModelMini: envModel('CODEX_MODEL_MINI') ?? envModel('CODEX_MODEL_DEFAULT'),
     codexModelFull: envModel('CODEX_MODEL_FULL') ?? envModel('CODEX_MODEL_DELICATE'),
     maxReviewLoops: parseMaxReviewLoops(process.env.MAX_REVIEW_LOOPS),
-    claudeBudget: process.env.CLAUDE_BUDGET ?? null,
+    claudeBudget: process.env.CLAUDE_BUDGET?.trim() || null,
 };
 
 export function policyConfig(): PolicyConfig {
