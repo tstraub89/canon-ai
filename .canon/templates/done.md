@@ -58,7 +58,7 @@ Decisions that still need your input. Work recommended for later goes in the nex
 Work that should happen after this task ships. One row per item, or write `None.` alone in place of the table. Write a literal pipe inside a cell as `\|`.
 
 - Category: `correctness`, `risk`, `spec-gap`, `nit`, `scope`, or `observation`.
-- Tracked: `untracked` (not yet decided), `dropped` (decided not to do), `post-ship` (written on base after the merge as a backlog entry or doc fix), or a reference: a link, an issue reference such as `#42`, or another canon task as `task:<id>`. A bare task id is not a reference.
+- Tracked: `untracked` (not yet decided), `dropped` (decided not to do), `post-ship` (written on base after the merge as a backlog entry or doc fix), or a reference: an `http://` or `https://` URL, a Markdown link of the form `[label](destination)` with no title and no spaces or parentheses in the destination (otherwise use a bare URL, percent-encoding any spaces), a bare issue number such as `#42`, or another canon task as `task:<id>`. Any other text counts as `untracked`; a bare task id is not a reference.
 
 | Category | Follow-up | Tracked |
 |---|---|---|

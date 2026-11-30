@@ -78,7 +78,7 @@ Universal change-type → check-category matrix (project command bindings are in
 | Schema / migration | Migration runner + manual review |
 | Cross-platform | Subset of the above on each platform |
 
-Mark applicable checks with `- [x]` (replace `<...>` with the project's actual commands from `docs/architecture.md` §Validation):
+Mark applicable checks with `- [x]` (replace `<...>` with the project's actual commands from `docs/architecture.md` §Validation). Delete any unchecked placeholder that does not apply (for example `<E2E>` with no end-to-end surface) and record the N/A reason in the spec; the pipeline ignores unchecked rows:
 
 - [ ] `<lint>`
 - [ ] `<type-check>`
@@ -118,7 +118,7 @@ Steps the human should perform to verify the feature works as intended. Written 
 - [ ] Symbols named in ACs actually exist in the codebase (grep-verify before marking spec done)
 - [ ] Known Risks covers failure modes for the trickiest ACs
 - [ ] Human Test Plan uses product language only (no code, no file names)
-- [ ] Validation Required has at least one entry marked `- [x]` (not `- [ ]`). `- [ ]` is a placeholder; the spec author flips required checks to `- [x]` before marking spec done. The orchestrator's code_review pre-flight blocks if no `[x]` items are present.
+- [ ] Validation Required has at least one entry marked `- [x]` (not `- [ ]`). `- [ ]` is a placeholder; the spec author flips required checks to `- [x]` before marking spec done, deletes any placeholder that does not apply, and records the N/A reason in the spec. The orchestrator's code_review pre-flight blocks if no `[x]` items are present.
 - [ ] (Bug/flake fixes; N/A for features/refactors) *Problem* states the confirmed mechanism and how it was confirmed, with evidence matching the mechanism class (runtime-dependent mechanisms need executed confirmation), not merely a plausible cause; *Acceptance Criteria* includes a red-first regression-test AC or an explicit environment-bound and faithful-repro-impractical escape with a deterministic alternative
 - [ ] (Refactors; N/A for features/bug fixes) *Problem* records the correctness audit of each behavior declared preserved, with one outcome each (correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk) stated before any "preserve" AC
 - [ ] *Judgment Calls* lists every judgment call the spec makes, each with its strongest alternative and a Decided by value (`Human` or `Author`), or says `None — <reason>`

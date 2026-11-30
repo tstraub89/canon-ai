@@ -69,7 +69,7 @@ Valid phases: `spec | spec_review | plan | implement | code_review | qa | human_
 
 ### 2b. Decide follow-ups at human review
 
-Before `--pr`, read `tasks/<id>/done.md` → `## Follow-ups`. For each `untracked` row, ask the human to choose one of four options: file it now, write it after merge (`post-ship`), drop it, or fix it in this task with `canon run <id> --reroute` and an amendment. Offer all `nit` rows as one batch. Before filing an item, confirm it is still open in the current tree. File accepted items the project's way (issue tracker, backlog, or its established convention); if no convention is evident, ask the human where to file it. Record each outcome in the row's Tracked cell (`dropped`, `post-ship`, a link, `#<n>`, or `task:<id>`) before `--pr`. A row fixed in this task is no longer a follow-up: remove it from the table and note the fix under Decisions Made. In worktree mode, edit the worktree's copy. Full-send skips this human_review stop, so its follow-ups first appear at `--ship`.
+Before `--pr`, read `tasks/<id>/done.md` → `## Follow-ups`. For each `untracked` row, ask the human to choose one of four options: file it now, write it after merge (`post-ship`), drop it, or fix it in this task with `canon run <id> --reroute` and an amendment. Offer all `nit` rows as one batch. Before filing an item, confirm it is still open in the current tree. File accepted items the project's way (issue tracker, backlog, or its established convention); if no convention is evident, ask the human where to file it. Record each outcome in the row's Tracked cell (`dropped`, `post-ship`, a bare URL, a `[label](url)` link with no title, `#<n>`, or `task:<id>`; any other text stays `untracked`) before `--pr`. A row fixed in this task is no longer a follow-up: remove it from the table and note the fix under Decisions Made. In worktree mode, edit the worktree's copy. Full-send skips this human_review stop, so its follow-ups first appear at `--ship`.
 
 ### 3. Open a draft PR
 
@@ -77,7 +77,7 @@ Before `--pr`, read `tasks/<id>/done.md` → `## Follow-ups`. For each `untracke
 canon run <task-id> --pr
 ```
 
-Pushes the task branch (first pushing canon's own unpushed scaffold commits on `base_branch`, or creating it on origin if missing when every local-only commit is canon-safe or already published) and opens a draft PR through GitHub REST via `gh api` targeting `base_branch` from `status.json`. After it runs, read `tasks/<id>/handoff.md` and verify the auto-generated PR body matches actual scope — rewrite via `gh pr edit <num> --body-file ...` if code-review iterations expanded scope beyond the initial handoff.
+Pushes the task branch (first pushing canon's own unpushed scaffold commits on `base_branch`, or creating it on origin if missing when every local-only commit is canon-safe or already published) and opens a draft PR through GitHub REST via `gh api` targeting `base_branch` from `status.json`. After it runs, read `tasks/<id>/handoff.md` and verify the auto-generated PR body matches actual scope — rewrite via `gh pr edit <num> --body-file ...` (or, where GraphQL is blocked, `gh api -X PATCH repos/<owner>/<repo>/pulls/<num> -F body=@<file>`) if code-review iterations expanded scope beyond the initial handoff.
 
 `--pr` aborts if merging `origin/<base>` conflicts or the branch changes files outside the spec's `### Affected Files` table (after QA, QA-managed docs, telemetry and the tasks' own artifacts are also allowed). Resolve a merge conflict in the branch; for an intentional out-of-scope change, fix the table or amend the spec. Don't reach for `--force`. `--push` pushes without opening a PR.
 
@@ -89,23 +89,13 @@ After the PR is marked ready and approved — do **not** merge it manually:
 canon run <task-id> --ship              # merge the PR (squash by default), pull base, tear down worktree, archive, clean up branches
 ```
 
-`--ship` merges with the configured method (`ship.merge_method`, squash by default), deletes the remote task branch, then pulls/fast-forwards the base branch, proves the merge (forge-proof gate) before deleting any local task branch, tears down the worktree, and archives `tasks/<id>/`. When the PR already merged and a live worktree remains, `--ship` accepts an equal base and fast-forwards a strictly behind base. An ahead-only base may add canon scaffold or telemetry commits if its tip preserves the shipped task folders. The archive push publishes the admitted commits. If the base is both ahead and behind, run `git rebase --autostash origin/<base>` in the main checkout, then retry `--ship`.
+`--ship` merges with the configured method (`ship.merge_method` in the canon config, config.json in the .canon directory: `squash`, `rebase` or `merge`; squash by default), deletes the remote task branch, then pulls/fast-forwards the base branch, proves the merge (forge-proof gate) before deleting any local task branch, tears down the worktree, and archives `tasks/<id>/`. For a merged PR with a diverged local base, see [recovery.md](recovery.md) §"`--ship` refuses: local base diverged after a PR merge".
 
 When `--ship` merges an open PR, it carries resolved manual checks and other worktree task-folder edits into the archive without a commit or push. For an open PR, commit and push uncommitted code outside the task folder or revert it. After a merge outside `--ship`, resolve checks in the main checkout's task folder. Ship archives that copy and warns about omitted worktree edits.
 
 If the task targeted a release branch (`base_branch` in `status.json`), `--ship` merges and archives there — not main.
 
-`--ship` requires `human_review` or `complete`. An external squash or rebase can land an earlier phase in `status.json`. Use the verdict checked in `tasks/<task-id>/review.md` (`approved` or `approved_with_nits`) when closing code review. Before closing QA, check that `tasks/<task-id>/done.md` has a parseable `## Follow-ups` section with `None.` or a valid table.
-
-After a merge outside `--ship` with a live worktree, ship reads the main checkout's task folder. Run these commands with the main checkout's absolute tasks path, the task ID, and its verdict.
-
-```bash
-CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task code_review done approved
-CANON_TASKS_DIR_OVERRIDE=/absolute/main/tasks canon task phase example-task qa done
-canon run example-task --ship
-```
-
-Use the phase commands without the override for open PRs and tasks without a live worktree. When `--ship` merges an open PR, it carries phase edits from the live worktree without a commit or push.
+`--ship` requires `human_review` or `complete`. If it refuses on phase after an external merge, follow [recovery.md](recovery.md) §"`--ship` refuses: wrong phase".
 
 After `--ship`, write the rows in the **Post-ship follow-ups** block in the post-ship docs commit on the base branch. Put each row in the **Untracked follow-ups** block to the human for a decision. A `Follow-ups … not listed` warning means the section is missing or unparseable; inspect the archived `done.md` by hand.
 
@@ -126,7 +116,7 @@ Canon's `--pr` / `--ship` / `base_branch` mechanics are **model-neutral**. The `
 One release branch per version (`release/vX.Y`). Tasks land on the release branch; a merge PR ships the whole release to the default branch.
 
 1. Check out `release/vX.Y` (initialize it per your project's release doc if it doesn't exist yet — this skill does not run initialization commands).
-2. `canon task new <id> "Title"` — auto-detects `base_branch: release/vX.Y`.
+2. `canon task new <id> "Title"` — auto-detects `base_branch: release/vX.Y` from the current checkout; pass `--base release/vX.Y` to set it from elsewhere.
 3. Run the pipeline normally. `--ship` merges the task to `release/vX.Y`.
 4. **Hotfixes during a release cycle**: hotfixes go directly to the default branch. After the hotfix lands, offer: "Release branch `release/vX.Y` will need to absorb this — want me to merge the default branch into it?"
 5. **Finalize**: once all vX.Y tasks are merged, use `/canon-changelog finalize` to stamp the unreleased block with today's date.
@@ -163,7 +153,7 @@ Tasks land on the default branch; no version numbers, no CHANGELOG, no tags.
 
 ### 6. Reroute once implementation has begun
 
-`--reroute` is allowed once implementation has begun: current phase `code_review`, `qa`, or `human_review` (any status or verdict), or `implement` when implement is in progress or blocked, code review is blocked, or code review already ran in the current loop (a review round or a pre-flight rejection). In a bundle, a sibling at implement pending with no current-loop activity is admitted alongside a task that qualifies when both belong to the same non-empty task branch. Name every task of a shared-branch bundle in one reroute; a reroute that names only part of it is refused before any state changes, and the message lists the missing tasks. A task admitted as a sibling still needs its own Amendment section.
+`--reroute` is allowed once implementation has begun. Eligible phases and bundle rules: `docs/pipeline-orchestrator.md` §"Human Reroute". An ineligible task is refused with the reason.
 
 **Deciding to reroute a task is a human decision, not something an agent driving canon infers on its own** — even under `--full-send` or another autonomous mode, get an explicit human decision before invoking `--reroute`.
 

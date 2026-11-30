@@ -19,7 +19,7 @@
 - **Persistence**: filesystem only — `status.json` files and markdown artifacts under `tasks/<id>/`
 - **State machine**: `status.json` per task, with phases as nodes (see `.canon/templates/status.json`)
 - **Concurrency model**: one live orchestrator per task (`guardConcurrentRun()` checks the task's pid file and heartbeat). Tasks that must share a review loop run in `bundle mode` (multiple task IDs to one orchestrator invocation).
-- **Isolation**: optional git worktree per task (status flag `worktree: true`) — keeps the supervising orchestrator's checkout shielded from in-flight implementation edits.
+- **Isolation**: a git worktree per task, on by default (`worktree: true` in `status.json`; `canon task set <id> worktree false` opts out before a branch exists) — keeps the supervising orchestrator's checkout shielded from in-flight implementation edits.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`, plus `docs-refs-check.yml` and `auto-release.yml`); see `## CI` below.
 
 ## High-Level Architecture
@@ -75,7 +75,7 @@ The orchestrator is a long-running TypeScript process. It spawns agent CLIs as s
 5. **Spec review**: the orchestrator spawns the spec reviewer (in mixed mode, `codex exec`) with the spec-review prompt and the spec file. The spec reviewer writes `spec-review.md`. The orchestrator parses the verdict; if `changes_requested`, it increments the iteration count and routes back to spec; the loop-cap block itself now fires at that next `spec` phase entry, before the revision starts, not here (see "Auto-block / review loop" below).
 6. **Plan**: orchestrator spawns Claude with the plan prompt. Claude writes `plan.md`.
 7. **Implement**: the orchestrator spawns the implementer (Codex in mixed mode, Claude in `claude` mode) with the implement prompt + spec + plan. The implementer edits files in the worktree (or main checkout if `worktree: false`) and writes `handoff.md`. The orchestrator runs a hallucination check.
-8. **Auto-commit**: `autoCommitCode()` parses every handoff Changes table → `allHandoffFiles` set. Verifies dirty tree matches handoff (every dirty file is listed; every listed file exists or is already committed, except gitignored build output and the listing task's own artifacts under `tasks/<id>/`). Before staging, the orchestrator runs docs-refs-check and may resume the implement session up to two times to fix broken references in handoff.md. Stages and commits with task-titled message.
+8. **Auto-commit**: `autoCommitCode()` parses every handoff Changes table → `allHandoffFiles` set. Verifies dirty tree matches handoff (every dirty tracked file is listed, and an unlisted untracked file is left out of the commit; the QA-end check rejects it unless the QA-end allowlist admits it; every listed file exists or is already committed, except gitignored build output and the listing task's own artifacts under `tasks/<id>/`). Before staging, the orchestrator runs docs-refs-check and may resume the producing session up to two times to fix broken references in that phase's own artifacts (handoff.md at implement; the same fix-up runs at code_review and qa). Stages and commits with task-titled message.
 9. **Code review**: orchestrator runs the `classifyPreflightBlockers()` pre-flight (no `Fail` rows, AC coverage table populated, baseline Self-Check evidence present and filled, all required validations present). If pass, the orchestrator obtains a cold-Codex diff review (mixed mode), then spawns a Claude foreman that runs an anchored lens (Stage 1 + Stage 2) and a cold-Claude lens, synthesizes all findings, and writes `review.md`. On `changes_requested`, routes back to implement.
 10. **QA**: Claude writes `done.md` (including judgment cells for the task-quality-log row) and distills `notes.md` into the task's `lessons.md` fragment. The qa → done transition upserts the task's `quality-log.md` fragment row from `status.json` plus those judgment cells. Task runs write telemetry fragments; `--ship` folds them into the shared docs.
 11. **Human review**: human tests against `done.md`, marks `phases.human_review.status = "done"`.
@@ -86,7 +86,7 @@ All state is files. There is no in-memory shared state between phases — every 
 
 ### Telemetry
 
-Task runs write telemetry fragments under their task directories: `metrics.md` records session-level agent records, including interactive sessions (duration, tokens when available, resolved effort or `-`; a non-interactive resume that falls back to a fresh subprocess writes one row for both attempts; rows from before the Effort column have no Effort cell), `quality-log.md` holds the qa → done upsert derived from `status.json` and QA's five judgment cells in `done.md`, and `lessons.md` holds QA's distilled notes. Bundle invocation rows live in the first member's metrics fragment and keep the joined task label. `--ship` folds fragments into `docs/pipeline-invocations.md`, `docs/task-quality-log.md`, and `docs/lessons-learned.md` before archiving, then removes them. Metrics remain append-only; quality rows reconcile by task id. Runtime writes warn on failure; a failed fold aborts ship before archive changes. Missing fragments support legacy tasks. `--pr` warns when branches still edit the shared logs, since those edits can conflict across parallel tasks.
+Task runs write telemetry fragments under their task directories: `metrics.md` records session-level agent records, including interactive sessions (duration, tokens when available, resolved effort or `-`; a non-interactive resume that falls back to a fresh subprocess writes one row for both attempts; rows from before the Effort column have no Effort cell; a fragment whose header predates the column gets its header widened at the next write, old rows untouched), `quality-log.md` holds the qa → done upsert derived from `status.json` and QA's five judgment cells in `done.md`, and `lessons.md` holds QA's distilled notes. Bundle invocation rows live in the first member's metrics fragment and keep the joined task label. `--ship` folds fragments into `docs/pipeline-invocations.md`, `docs/task-quality-log.md`, and `docs/lessons-learned.md` before archiving, then removes them. Metrics remain append-only; quality rows reconcile by task id. Runtime writes warn on failure; a failed fold aborts ship before archive changes. Missing fragments support legacy tasks. `--pr` warns when branches still edit the shared logs, since those edits can conflict across parallel tasks.
 
 ## Boundaries & Contracts
 
@@ -121,6 +121,8 @@ When `worktree: true`, the orchestrator creates a git worktree for the task. The
 
 Task-scoped state is worktree-canonical once a task reaches implement: `tasks/<id>/` artifacts and per-task telemetry rows are read from and written to the worktree while the pipeline is active. REPO_ROOT remains canonical for project-level resources such as `scripts/`, `src/`, root agent files, and for pre-implement task state before the worktree exists. Managed docs and the `.canon/config.json` docs-freshness and `ship` settings are read from the active checkout: the worktree for task phases, QA-end and human-review commits, and the main checkout only for `--ship`. Make docs-freshness/ship config or managed-doc edits for an in-flight task in its worktree. The `codex` section is the exception: it is read only from the main checkout at startup and each Codex resolution; plain `--ship` skips it. A worktree's Codex section is neither validated nor applied.
 
+`--ship` carries task-folder edits made in the worktree into the archive without a commit to the PR. While the PR is open it first refuses uncommitted code outside the task folder, a worktree that is not at the PR branch tip, and main-checkout edits that would conflict with the carry (details in `docs/pipeline-orchestrator.md` §"Shipping & Post-Merge Reconciliation").
+
 ## Validation
 
 The bindings below say what each category means concretely for canon-ai. The universal change-type → check-category matrix (which *categories* apply to which change types) is inlined in `implement.md` and in `.canon/templates/spec.md` "Validation Required".
@@ -144,7 +146,7 @@ The bindings below say what each category means concretely for canon-ai. The uni
 
 CI is configured via `.github/workflows/ci.yml`.
 
-**Triggers**: every pull request (no branch or path filter, so each PR reports the required checks), plus pushes to `main`. Push runs use path filters that opt out of doc/task paths, then re-include root operator docs (`AGENTS.md`, `CLAUDE.md`) and canon-owned docs that should still run validation (`docs/pipeline-orchestrator.md`).
+**Triggers**: every pull request (no branch or path filter, so each PR reports the required checks), plus pushes to `main`. Push runs use path filters that opt out of doc/task paths, then re-include root operator docs (`AGENTS.md`, `CLAUDE.md`), canon-owned docs that should still run validation (`docs/pipeline-orchestrator.md`), and `tasks/_templates/**`.
 
 **Jobs**: `checks` runs on Node 24.x only, the oldest supported version, so accidental 26-only usage fails there. Six test jobs run in parallel across Node 24.x and 26.x:
 
@@ -153,7 +155,7 @@ CI is configured via `.github/workflows/ci.yml`.
 
 Adopters can opt into the docs refs gate by adding `- run: npm run docs-refs-check` to their own GitHub Actions workflow file. canon does not ship `.github/workflows/` files to adopter repos, but `canon upgrade` does ship `scripts/docs-refs-check.mjs`, the adopter-owned `scripts/docs-refs-config.mjs` scaffold, and the npm script entry that invokes the checker.
 
-**Other workflows**: `.github/workflows/docs-refs-check.yml` runs `npm run docs-refs-check` on every PR that touches `AGENTS.md`, `CLAUDE.md`, `docs/**`, `tasks/**` or `.github/**/*.md`, whatever the base branch. `.github/workflows/auto-release.yml` cuts the tag, GitHub release and npm publish on push to `main` (see `docs/release-process.md`).
+**Other workflows**: `.github/workflows/docs-refs-check.yml` runs `npm run docs-refs-check` on every PR that touches `AGENTS.md`, `CLAUDE.md`, `docs/**`, `tasks/**` (except `tasks/_templates/**`) or `.github/**/*.md`, whatever the base branch. `.github/workflows/auto-release.yml` cuts the tag, GitHub release and npm publish on push to `main` (see `docs/release-process.md`).
 
 **Concurrency**: runs on the same `github.ref` cancel in-flight runs when a new push lands.
 

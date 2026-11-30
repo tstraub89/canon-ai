@@ -46,7 +46,7 @@ If `docs/decisions.md` has a "Versioning and release policy" entry, use it for a
 
 ### When sources are absent
 
-**No `docs/decisions.md §"Versioning and release policy"`**: proceed using the existing CHANGELOG's own style for format, `docs/decisions.md §"Versioning and release policy"` for propose-only behavior discipline when present (canon general rules: agents don't auto-bump; QA proposes entry only; version bump is a separate commit; no major surprises), and audience inferred from the existing CHANGELOG. After finishing, include a one-time note in the response: "(Tip: add a `## Versioning and release policy` section to `docs/decisions.md` for richer audience and scope guidance.)" Do not block.
+**No `docs/decisions.md §"Versioning and release policy"`**: follow the existing CHANGELOG's own style for format and infer the audience from it. Apply canon's propose-only discipline (agents don't auto-bump; QA proposes entry only; version bump is a separate commit; no major surprises). After finishing, include a one-time note in the response: "(Tip: add a `## Versioning and release policy` section to `docs/decisions.md` for richer audience and scope guidance.)" Do not block.
 
 **No existing `CHANGELOG.md` format to match**: if `docs/decisions.md §"Versioning and release policy"` specifies a format, use that. Otherwise propose Keep a Changelog as the starting point. Surface the proposed default to the human and ask for confirmation before creating or rewriting the file.
 

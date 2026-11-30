@@ -61,7 +61,7 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | Pre-flight gate before code review (validation outcomes, AC coverage, baseline Self-Check presence/fill) | `src/orchestrator/validation.ts` | |
 | Handoff Changes-table parser | `src/orchestrator/validation.ts` | Extracts comma-separated backtick-path / markdown-link tokens per cell |
 | Spec Affected Files parser | `src/orchestrator/validation.ts` | `scanSpecManifest` in `src/orchestrator/markdown-table.ts` shares fence/comment exclusion with `lintSpecManifest` and `lintSpecManifestForTasks`; lint gates spec done and plan/implement entry. `parseAffectedFilesFromSpec(taskId)` reads `### Affected Files` H3 tables from both `## Design` and `## Amendment` / `## Amendment Round N` H2 sections; feeds `buildAffectedFilesAllowlist()` for `verifyBaseDrift` (`--push`/`--pr`) and `buildAdmittedAllowlist()` for the `code_review` pre-flight (`src/orchestrator/phases/code-review.ts`) and full-send scope check |
-| Base-drift + base-divergence gates (`--push`/`--pr`/`--ship`) | `src/orchestrator/validation.ts`, `src/orchestrator/git.ts`, `src/orchestrator/main.ts` (`commitHumanReviewFiles`) | `verifyBaseDivergence` and `verifyBaseDrift` gate each push; at `--pr`/`--push`, `commitHumanReviewFiles` first pushes canon's scaffold commits (`probeOriginBranch`/`getLocalOnlyBaseCommits` handle a missing remote base); `--ship` on a merged PR with a live worktree uses the strict `assertLocalBaseInSyncWithOrigin` path, which admits an ahead-only base only when every local-only commit passes `classifySafeToPushCommit` and none touches a shipped task folder |
+| Base-drift + base-divergence gates (`--push`/`--pr`/`--ship`) | `src/orchestrator/validation.ts`, `src/orchestrator/git.ts`, `src/orchestrator/main.ts` (`commitHumanReviewFiles`) | `verifyBaseDivergence` and `verifyBaseDrift` gate each push; at `--pr`/`--push`, `commitHumanReviewFiles` first pushes canon's scaffold commits (`probeOriginBranch`/`getLocalOnlyBaseCommits` handle a missing remote base); `--ship` on a merged PR with a live worktree uses the strict `assertLocalBaseInSyncWithOrigin` path, which admits an ahead-only base only when every local-only commit passes `classifySafeToPushCommit` and the net diff from origin to the local base leaves every shipped task folder unchanged; `checkUnarchivedShipEdits` / `checkShipAdditions` in `main.ts` build and gate the worktree carry |
 
 ## Internal Orchestrator Modules
 
@@ -82,12 +82,13 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | Task quality log | `src/orchestrator/quality-log.ts` | Fail-soft QA row writer plus exported `CANON_LOG_HEADERS` / `locateLogTable` detection helpers used by `canon doctor` |
 | Canon snapshot | `src/orchestrator/canon-snapshot.ts` | Records and compares the canon-ai git snapshot governing a run; used for provenance stamping |
 | Markdown table parser | `src/orchestrator/markdown-table.ts` | Parses markdown tables including escaped-pipe cells; used by handoff and spec parsers |
+| Header-only table merge | `src/lib/markdown-table.ts` | `mergeHeaderOnly`; used by `canon upgrade` and `metrics.ts` to widen pre-Effort metrics headers |
 | done.md Follow-ups parser | `src/orchestrator/followups.ts` | Parses and classifies `## Follow-ups`; used by the QA phase gate and `--ship` listing |
 | Prompt rendering | `src/orchestrator/prompts/render.ts` | Mustache rendering with LLM-safe escape-disable; consumed by `src/orchestrator/prompts/index.ts` |
 | Prompt startup constants | `src/orchestrator/prompts/helpers.ts` | Startup and headless strings, `implementationStartup(provider)`, `PHASE_ARTIFACT_COMPLETION`, `toResumePrompt()`, `makePromptArgSafe()` (NUL-byte escaping for prompt args) |
 | Agent stream handler | `src/orchestrator/agents/stream.ts` | Child process stdout/stderr muxer with stall detection and graceful kill; shared by `claude.ts` and `codex.ts` |
 | Scaffold destination safety | `src/lib/scaffold-paths.ts` | Rejects symlinks in init/upgrade destination paths before writes, including dangling links and parent directories |
-| Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort) |
+| Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort); widens stale headers on the next row write |
 | Telemetry fold on ship | `src/orchestrator/telemetry-fold.ts` | Folds fragments into `docs/pipeline-invocations.md`, `docs/task-quality-log.md` and `docs/lessons-learned.md` |
 | Review archive | `src/orchestrator/review-archive.ts` | Archives prior `review.md` and cold-Codex runs before re-scaffold |
 | Review loop cap | `src/orchestrator/review-loop.ts` | Loop-count result (`evaluateSpecReviewLoop`, `evaluateCodeReviewLoop`) used by `autoBlockPhase()` |
@@ -187,6 +188,7 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | Codex sandbox baseline | `src/orchestrator/agents/codex.ts` | Workspace-write sandbox applies to fresh and resumed exec; cold review (`codex exec review`) has no sandbox override |
 | Custom canon hooks (placeholder) | `.canon/hooks/README.md` | |
 | Git ignores | `.gitignore` | |
+| Canon-block stripper | `tools/strip-canon-block.mjs` | canon-ai-local helper that removes the `canon:start/end` block from root CLAUDE.md/AGENTS.md; `tests/strip-canon-block.test.ts` |
 | Contributor git-hooks setup | `scripts/install-git-hooks.mjs` | One-time `npm run hooks` wrapper for contributors; skips gracefully when no `.git/` is present |
 | Build dist/ path normalizer | `scripts/normalize-dist-paths.mjs` | Post-build step that normalizes worktree symlink path comments in `dist/` |
 
@@ -220,7 +222,7 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 > `.canon/templates/<file>.md` → orchestrator parser if structured (e.g., `parseHandoffFiles()` in `src/orchestrator/validation.ts`) → per-phase prompt templates in `src/orchestrator/prompts/templates/`
 
 **Add a CLI flag / `CliArgs` field**:
-> `src/orchestrator/types.ts` (the `CliArgs` type) → `src/orchestrator/cli.ts` (parser + usage text) → `tests/run-task-cli.test.ts` (asserts the full parsed-object shape) — all three. Omitting `types.ts` blocks type-check; omitting the test fails the parser-shape snapshot.
+> `src/orchestrator/types.ts` (the `CliArgs` type) → `src/orchestrator/cli.ts` (parser + usage text) → `tests/run-task-cli.test.ts` (asserts the full parsed-object shape) → `tests/completion.golden.json` (regenerate; `RUN_ARGS` flows into `src/cli/registry.ts`) → `tests/cli-args.test.ts` — all of these. Omitting `types.ts` blocks type-check; omitting the test fails the parser-shape snapshot.
 
 **Promote a lesson into canon**:
 > `tasks/<id>/notes.md` (raw) → task `lessons.md` fragment (distilled during QA) → `docs/lessons-learned.md` (folded by `--ship`) → eventually `docs/patterns.md` Known Pitfalls or `docs/decisions.md` if it becomes a rule. The final hop (promotion + pruning the buffer) is a **human-run sweep**, never automated by QA — QA only appends to its task fragment; task runs never write the shared logs.
@@ -230,6 +232,4 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | What | Where | Notes |
 |---|---|---|
 | Shared project overview | `AGENTS.md` | Auto-loaded by Claude and Codex; reusable rules are delivered JIT via skills/prompts |
-| Claude Code entry file | `CLAUDE.md` | Imports AGENTS.md; operator norms |
-| Agent permissions | `.claude/settings.json` | Allowlisted commands |
 | Task artifacts | `tasks/` | Per-task specs, plans, reviews |

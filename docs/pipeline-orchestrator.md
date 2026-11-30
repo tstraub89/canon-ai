@@ -8,7 +8,7 @@ Canon's phase prompts, skills, and templates deliver reusable roles, implementat
 
 ## Operator
 
-The operator (product-context calls this the Conversational Claude session) is the session a human drives canon from — writes specs conversationally for fast-tier tasks, invokes `canon run`, monitors pipeline progress, decides next moves.
+The operator (product-context defines it as the human running canon, usually through a Conversational Claude session) is whoever drives canon: writes specs conversationally for fast-tier tasks, invokes `canon run`, monitors pipeline progress, decides next moves.
 
 Canon is designed for **Claude Code (or a human shell) as operator**. Pipeline-phase agents (the Claude sessions, plus the Codex sessions in mixed mode, spawned by the orchestrator for `spec_review` / `plan` / `implement` / `code_review` / `qa`) are independent sessions and never invoke the pipeline themselves.
 
@@ -69,7 +69,7 @@ If this project registers canon's guard hook, Claude Code also refuses a piped `
 
 ### `canon doctor`
 
-Point-in-time health check. Reports environment and setup checks, config checks (including docs freshness and Codex config), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. Does not block.
+Point-in-time health check. Reports environment and setup checks, config checks (including docs freshness and Codex config), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. On Linux, when Codex is required, it also warns if `network_access = true` is missing under `[sandbox_workspace_write]` in `~/.codex/config.toml`; without it, headless Codex implement runs can fail with EPERM when validation spawns Node subprocesses. The setting also enables network access for those runs. Does not block.
 
 Every orchestrator exit writes a final `■ orchestrator exit code=<N> [reason=<reason>] at <timestamp>` line to `.canon-run.log`. A log that ends without this line means the process was killed un-catchably (SIGKILL/OOM) — its absence is itself a diagnostic signal.
 
@@ -105,7 +105,7 @@ Multiple IDs = bundle mode (see below).
 | `--pr` | — | Push + create a draft PR at `human_review`, first pushing canon's own scaffold commits to base (see the remote-boundary gates below); prefers QA-drafted `tasks/<id>/pr-body.md` for single-task PRs, with a soft fallback. |
 | `--reroute` | — | Reset a task once implementation has begun (eligibility rules: see Human Reroute). Full-tier tasks re-enter at `spec_review`; fast-tier tasks re-enter at `implement`. |
 | `--ship` | — | Merge an open PR with the configured method (`ship.merge_method`, default `squash`), carry worktree task-folder edits, archive the task, and clean up its branch and worktree. For open PRs, refuses uncommitted code, stale or off-branch worktrees, and main-checkout edits or obstructions that would interfere with a carry. After an external merge, syncs the base and gates and archives the main checkout's task folder. Prints Post-ship and Untracked follow-ups. |
-| `--allow-divergent-base` | — | At `--push`, `--pr`, and `--ship`, bypass the commit-divergence block when local `<base>` has commits absent from `origin/<base>`. If the PR already merged and a live worktree remains, `--ship` fast-forwards a strictly behind base. It admits an ahead-only base when all local-only commits are canon scaffold or telemetry commits and the local tip preserves the shipped task folders. For an ahead-and-behind base, run `git rebase --autostash origin/<base>` in the main checkout. The flag does not change these cleanup rules. At `--pr`/`--push`, a rejected scaffold push warns and continues when the remote base exists. The base-drift gate has its own `--force` override. |
+| `--allow-divergent-base` | — | At `--push`, `--pr`, and `--ship`, bypass the commit-divergence block when local `<base>` has commits absent from `origin/<base>`. Merged-PR cleanup has its own base rules; see "PR already merged" under Shipping & Post-Merge Reconciliation. At `--pr`/`--push`, a rejected scaffold push warns and continues when the remote base exists. The base-drift gate has its own `--force` override. |
 | `--dry-run` | — | Print the planned phases, agents, model, and effort without spawning an LLM. |
 | `--full-send` | — | Pre-clear the human spec gate and auto-open the draft PR at `human_review` — no interrupts. Uses the same scaffold base push as `--pr`/`--push` (see the remote-boundary gates below). On a `delicate` task, requires `--force`. Mutually exclusive with `--reroute` in one invocation. |
 | `--force` | — | Bypass operator-confirmation gates after you've verified the situation: reroute amendment-heading pre-flight, spec manifest pre-flight before plan/implement, base-drift gate (merge conflicts and out-of-scope task files), the docs-refs check at `--pr`/`--push`, the dirty main-checkout guard before first worktree creation, and `--full-send` on delicate. It does **not** bypass the forge-proof merge gate, diff-computation failures, or merge-conflict probe failures. |
@@ -260,7 +260,7 @@ Only the **main checkout's** file is read, committed or not: once at startup (in
 
 Wrong object types, empty/non-string models, invalid efforts, and unknown size keys are hard errors naming the key and value (and allowed set where applicable). Allowed efforts are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Other unknown keys under `codex` or `codex.models` warn at most once per process. A malformed edit mid-run stops the next Codex call; Claude, sizing and loop-cap lookups do not read or validate this section. `canon doctor` reports it as a separate **Codex config** check. In `claude` mode it is validated at startup but has no effect on agents. Plain `--ship` spawns no agent and does not read or validate the section; `--ship --dry-run` still validates because it resolves agent configs.
 
-Invocation telemetry has a trailing **Effort** column: resolved session effort, rejected effort when recorded before spawn, and `-` for Claude sub-agents where canon passes no effort. `canon upgrade` updates the header without rewriting old nine-cell rows; their blank Effort means unknown. New rows folded before upgrade carry a tenth cell that the old header does not yet show.
+Invocation telemetry has a trailing **Effort** column: resolved session effort, rejected effort when recorded before spawn, and `-` for Claude sub-agents where canon passes no effort. canon widens a task's own `metrics.md` header the next time it records a row, and `canon upgrade` widens the shared `docs/pipeline-invocations.md` header. Neither rewrites old nine-cell rows; their blank Effort means unknown. New rows folded into the shared log before upgrade carry a tenth cell that its old header does not yet show.
 
 ## Provider Selection
 
@@ -328,6 +328,7 @@ Claude uses the light model class for XS/S spec, plan, code review, and (in Clau
 | `CANON_UPSTREAM_REPO` | _(canon's own upstream repo)_ | Overrides the upstream repo slug that `canon update` installs from and that task snapshots record. |
 | `CANON_STOP_WAIT_MS` | `30000` | How long `canon stop` waits for a launching run's first heartbeat before deciding whether to signal. |
 | `CANON_SKIP_PHASE_GATE` | _(unset)_ | Any non-empty value bypasses every artifact check that `canon task phase <id> <phase> done` runs, including the spec Affected Files lint and the qa Follow-ups check, and the same checks in evidence recovery (not the plan/implement pre-flights; those take `--force`). |
+| `CANON_TASKS_DIR_OVERRIDE` | _(unset)_ | Points task-state reads and writes at another tasks directory, bypassing worktree routing and the missing-worktree entry check. Use it with the main checkout's absolute tasks path to close phases there after a merge outside `--ship` with a live worktree. |
 | `CANON_PATTERNS_MD_PATH` | `docs/patterns.md` | Overrides the patterns doc used to select pitfalls and Trigger Table sections for implement prompts; lessons and linked pitfall docs still resolve from the docs root. |
 
 Codex model overrides:
@@ -511,7 +512,7 @@ Role keys win on read; when absent, canon falls back to the old keys: author ←
 
 Agent invocations stream NDJSON events live rather than blocking on subprocess completion. The orchestrator spawns Claude (`--output-format stream-json --verbose`) or Codex (`--json`), parses each event as it arrives, and renders a one-line tick (`→ Read tasks/X/spec.md`, `← turn completed`) for live progress visibility.
 
-**Stall detection.** Every parsed event resets an idle timer. If the timer fires (no stdout/stderr data for the configured window), the orchestrator escalates: SIGTERM the child, then SIGKILL after a 3-second grace if it doesn't exit. The child is treated as failed regardless of exit code when the watchdog fires.
+**Stall detection.** Every stdout line or stderr chunk resets an idle timer. If the timer fires (no output for the configured window), the orchestrator escalates: SIGTERM to the child's process group, then SIGKILL after a 3-second grace if it doesn't exit. The child is treated as failed regardless of exit code when the watchdog fires.
 
 **Configuration.** `PIPELINE_STALL_TIMEOUT_MS` env var (default 10 minutes — long enough for normal agent reasoning bursts, short enough that a wedged process doesn't sit forever). Override per invocation when running heavier tasks:
 
@@ -554,12 +555,6 @@ The append-don't-rewrite convention is enforced both in the prompts and via a co
 The Stage 1 AC table is redone on round 2+. Earlier AC tables were snapshots of earlier code states; a revision can fix a cited finding while regressing an unrelated AC. Every AC appears every round. ACs whose relevant code paths did not change may be marked `Met (unchanged from round N-1)` with a one-line evidence pointer rather than re-derived evidence. Implement-revision prompts are composable: after a code-review loop they point at the new `## Round N-1` of `review.md`.
 
 **Round-3+ tightening.** When the round number reaches 3, the foreman prompt tightens synthesis only: lenses still report everything, but `optional cleanup/nit` and wording-only findings are dropped from the verdict, so only `correctness bug` and `spec gap` drive it. The review template carries the same "tightening, not exploring" note. Without this, round-by-round wording-quibble creep eats the loop budget.
-
-**Anchor markers.** Slim implement prompts open with a literal `[ITERATION N — ...]` token; the code-review foreman prompt states `This is Round N` up front. On a resumed session, the model can otherwise drift back to thinking it's finishing the prior round. The marker is a cheap anchor.
-
-**Session-neutral by design.** Slim prompts must work whether the session resumed cleanly or fell back to fresh (stale resume). The way to ensure both: name every file the agent might need (`review.md §Round N`, `handoff.md §Iteration N`, the diff). A resumed session can skip the re-reads; a cold-start fallback re-reads the named files. No special-cased dispatch logic.
-
-**Implementation note.** When a slim prompt instructs "do not re-read spec.md unless a finding requires it" *and* the session is unexpectedly fresh, the agent will dutifully skip the re-read and miss critical context. Always phrase the read instruction conditionally — "if your context is cold, re-read X" — rather than absolutely.
 
 ## Human Reroute
 
@@ -611,7 +606,7 @@ Canon performs its PR operations through GitHub REST using `gh api`.
 
 - **Open PR.** Ship requires the worktree to be on the task branch at the origin tip, with no uncommitted code outside the shipped task folders. Commit and push code changes to the PR or revert them. When the worktree task folder has edits to carry, ship also refuses staged and unstaged edits to that task folder in the main checkout, including edits hidden by `assume-unchanged` or `skip-worktree`. Move those edits into the worktree or revert them in the main checkout. Move ignored files out of the way if they block a path the carry adds. Ship can reuse an ignored main-checkout file that matches the addition in Git content and mode. Resolve pending checks in the worktree's `handoff.md` or add an `Acknowledged:` waiver to its `done.md`. Ship reads that copy and applies a Git-generated patch after merging. The task-folder edits reach the archive without a commit or push to the PR branch.
 - **Carry stops after a merge.** If updating the local base fails, the base changed a task folder during the merge, or the patch fails, ship stops before the hook, fold, teardown, or archive. The PR is already merged and the worktree edits were not carried. Re-run `--ship` to take the merged path below, which checks the local base before cleanup. If ship reports a partially updated task folder in the main checkout, follow its restore instructions before retrying.
-- **PR already merged.** This applies after an external merge or an earlier ship attempt that merged the PR. With a live worktree, ship checks the base before the phase and gate. It fast-forwards a base that is only behind and accepts an equal base. An ahead-only base can add canon scaffold or telemetry commits when its tip preserves all shipped task folders. If the base is ahead and behind, run `git rebase --autostash origin/<base>` in the main checkout, then re-run ship. `--allow-divergent-base` does not change this check. Resolve pending checks in the main checkout's `handoff.md` or add an `Acknowledged:` waiver to its `done.md`. The archive uses the main checkout's task folder, including edits already there from an interrupted carry. Ship carries nothing from the worktree and warns about worktree edits omitted from the archive and code omitted from the merged PR.
+- **PR already merged.** This applies after an external merge or an earlier ship attempt that merged the PR. With a live worktree, ship checks the base before the phase and gate. It fast-forwards a base that is only behind and accepts an equal base. An ahead-only base can add canon scaffold or telemetry commits when its tip preserves all shipped task folders. If the base is ahead and behind, run `git rebase --autostash origin/<base>` in the main checkout, then re-run ship. If it refuses on the rebased commits, push them or rebase them off the base before retrying. `--allow-divergent-base` does not change this check. Resolve pending checks in the main checkout's `handoff.md` or add an `Acknowledged:` waiver to its `done.md`. The archive uses the main checkout's task folder, including edits already there from an interrupted carry. Ship carries nothing from the worktree and warns about worktree edits omitted from the archive and code omitted from the merged PR.
 - **Neither open nor proven merged.** The existing cleanup and merge-proof checks apply. Ship checks the live worktree's status file first.
 
 Ship open and externally merged tasks in separate invocations when the bundle has a live worktree for an externally merged task. Case-only renames are unsupported on case-insensitive filesystems.
@@ -639,7 +634,7 @@ Ship open and externally merged tasks in separate invocations when the bundle ha
 
 **Base fast-forward**: when no PR was merged in the current run and the local base is strictly behind `origin/<base>`, `--ship` fast-forwards with `git pull --ff-only`. For a proven external merge with a live worktree, this runs before the phase guard and gate. The forge-proof deletion gate still runs afterward.
 
-**Base divergence guard.** Before merging an open PR, `--ship` checks for commits on local `<baseBranch>` that are absent from `origin/<baseBranch>`. `--allow-divergent-base` bypasses this check. For an already merged PR with a live worktree, ship accepts an equal base and fast-forwards a strictly behind base. An ahead-only base can add only canon scaffold or telemetry commits and its tip must preserve all shipped task folders. Push or rebase rejected commits off the base before retrying. If the base is both ahead and behind, run `git rebase --autostash origin/<base>` in the main checkout and re-run ship. The flag does not change this merged-state rule.
+**Base divergence guard.** Before merging an open PR, `--ship` checks for commits on local `<baseBranch>` that are absent from `origin/<baseBranch>`. `--allow-divergent-base` bypasses this check. The merged-PR rule is under "PR already merged" above.
 
 ## Customizing Canon for Your Project
 
