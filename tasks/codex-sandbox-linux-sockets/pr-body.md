@@ -23,8 +23,8 @@ changes that don't show up in tests, follow-up tasks already filed, risk
 callouts, manual verification steps run. Optional.
 -->
 
-- **Known issue, not fixed on this branch:** a multiline string that closes with extra quotes (for example `foo""""`) closes early in the parser, so the text after it is read as settings. A config with `network_access = true` inside such a string passes while network access stays off. The repro is a `"""` or `'''` string whose last content line ends in four quotes, followed by a `[sandbox_workspace_write]` table with `network_access = true`. It needs a regression test and a fix before this merges.
-- The full `npm test` suite passed on the final head on Linux (2,472 passed, 0 failed, 1 skipped), with lint, type-check, `sync-templates:check`, and docs-refs passing. `dist/cli/index.js` is rebuilt to match a fresh build; no other `dist/` file changes.
+- QA flagged a multiline string that closes with extra quotes (for example `foo""""`) as a possible false pass. Checked against Python's `tomllib`, this is not a defect. TOML counts up to two quotes before the closing delimiter as content, so the string ends on that line in TOML too. Lines after it are real config, and the parser agrees with TOML on which line closes the string. QA's repro config, with a trailing `"""`, is invalid TOML that `tomllib` rejects.
+- The full `npm test` suite passed on the final head on Linux (2,473 passed, 0 failed, 0 skipped), with lint, type-check, `sync-templates:check`, and docs-refs passing. `dist/cli/index.js` is rebuilt to match a fresh build; no other `dist/` file changes.
 - The Linux-only mixed-mode doctor test skips on other platforms. The Claude-mode doctor test runs everywhere.
 - The socket failure did not reproduce in the environment where this was implemented, so the warning is based on the repro in the issue, not on a failure I saw here. The spawn-based tests still fail inside a default-config Linux Codex sandbox (#196). They are not changed by this PR.
 - Judgment calls I made without explicit sign-off:
