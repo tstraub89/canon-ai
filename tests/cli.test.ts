@@ -1846,7 +1846,7 @@ void test('guardHookNotice reports an unregistered or partially registered hook'
     });
 });
 
-// ── parseCodexProjectTrust ──────────────────────────────────────────────────
+// ── Codex sandbox network check ─────────────────────────────────────────────
 
 void test('package scripts do not invoke the tsx CLI binary', () => {
     const packageJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as { scripts: Record<string, string> };
@@ -1887,20 +1887,22 @@ void test('checkCodexSandboxNetwork warns unless the Linux setting is literal tr
             '[projects."/x"]\nsandbox_workspace_write.network_access = true',
             '[sandbox_workspace_write]\nnetwork_access = "true"',
         ];
-        for (const [index, contents] of warnContents.entries()) {
-            const configPath = path.join(dir, `config-${index}.toml`);
-            fs.writeFileSync(configPath, contents);
-            const result = checkCodexSandboxNetwork('linux', configPath);
-            assert.equal(result?.status, 'warn', `expected warning for ${JSON.stringify(contents)}`);
+        const assertWarningDetail = (result: ReturnType<typeof checkCodexSandboxNetwork>): void => {
+            assert.equal(result?.status, 'warn');
             for (const expected of ['network_access = true', '[sandbox_workspace_write]', 'EPERM', 'also enables network access']) {
                 assert.ok(result?.detail?.includes(expected), `warning omitted ${expected}`);
             }
+        };
+        for (const [index, contents] of warnContents.entries()) {
+            const configPath = path.join(dir, `config-${index}.toml`);
+            fs.writeFileSync(configPath, contents);
+            assertWarningDetail(checkCodexSandboxNetwork('linux', configPath));
         }
         const missing = checkCodexSandboxNetwork('linux', path.join(dir, 'missing.toml'));
-        assert.equal(missing?.status, 'warn');
+        assertWarningDetail(missing);
         const directoryPath = path.join(dir, 'config-dir');
         fs.mkdirSync(directoryPath);
-        assert.equal(checkCodexSandboxNetwork('linux', directoryPath)?.status, 'warn');
+        assertWarningDetail(checkCodexSandboxNetwork('linux', directoryPath));
     });
 });
 
@@ -1908,7 +1910,9 @@ void test('checkCodexSandboxNetwork is absent off Linux', () => {
     for (const platform of ['darwin', 'win32']) assert.equal(checkCodexSandboxNetwork(platform, '/does/not/matter'), null);
 });
 
-void test('doctor provider gating hides Codex sandbox check in Claude mode and warns in mixed mode on Linux', { skip: process.platform !== 'linux' }, () => {
+// ── parseCodexProjectTrust ──────────────────────────────────────────────────
+
+void test('doctor provider gating hides Codex sandbox check in Claude mode on every platform', () => {
     withTempDir(dir => {
         const binDir = path.join(dir, 'bin');
         const homeDir = path.join(dir, 'home');
@@ -1918,7 +1922,20 @@ void test('doctor provider gating hides Codex sandbox check in Claude mode and w
         writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
         const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
         const claude = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'claude' } });
+        assert.equal(claude.status, 0, claude.stderr);
         assert.doesNotMatch(claude.stdout, /codex sandbox network/);
+    });
+});
+
+void test('doctor mixed provider warns about Codex sandbox network on Linux', { skip: process.platform !== 'linux' }, () => {
+    withTempDir(dir => {
+        const binDir = path.join(dir, 'bin');
+        const homeDir = path.join(dir, 'home');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(homeDir);
+        writeExecutable(binDir, 'claude', ['echo "2.1.72 (Claude Code)"']);
+        writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
+        const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
         const mixed = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'mixed' } });
         assert.equal(mixed.status, 0, mixed.stderr);
         assert.match(mixed.stdout, /!.*codex sandbox network \(Linux\)/);

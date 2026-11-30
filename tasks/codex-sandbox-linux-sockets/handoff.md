@@ -83,3 +83,49 @@ Warn mixed-provider Linux users when the Codex workspace-write sandbox config do
 - [x] All spec ACs met (see AC Coverage table above)
 - [x] All applicable validation checks pass
 - [x] All deviations from plan documented with rationale
+
+## Iteration 2 — addressing review round 1
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `.canon/README.md`, `templates/.canon/README.md` | Kept the original sandbox sentence and its “appropriate for implement checks” continuation together; moved the Linux consequence and cold-review exception after the completed paragraph. |
+| `tests/cli.test.ts` | Split the all-platform Claude-mode doctor test from the Linux-only mixed-mode test; assert the warning detail substrings for missing and unreadable config too; moved the sandbox checks under their own section heading. |
+| `src/cli/commands/doctor.ts`, `dist/cli/index.js` | Store the nullable platform check in a local before registering it. |
+| `tasks/codex-sandbox-linux-sockets/handoff.md` | Appended this review-response record. |
+
+### Findings addressed
+
+- _correctness bug:_ The sandbox README continuation no longer describes the cold-review lens as the checks appropriate to an implement sandbox; the original sentence is intact before the added Linux explanation in `.canon/README.md` and its synchronized template.
+- _correctness bug:_ The `CANON_PROVIDER=claude` doctor leg now runs on every platform; only the mixed-mode Linux leg is skipped off Linux.
+- _optional cleanup/nit:_ Missing and unreadable config tests assert `network_access = true`, `[sandbox_workspace_write]`, `EPERM`, and `also enables network access` in the warning detail.
+- _optional cleanup/nit:_ Replaced the inline singleton-array filter with a `codexSandboxNetwork` local.
+- _optional cleanup/nit:_ Moved the tests under a `Codex sandbox network check` section heading.
+
+### AC deltas
+
+- AC-2: warning detail substrings are now also pinned for missing and unreadable config paths.
+- AC-4: Claude-mode omission is tested on every platform; the mixed-provider warning test remains Linux-only.
+- AC-8: restored the original `.canon/README.md` sentence relationship, then appended the Linux and cold-review wording.
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | `tests/cli.test.ts`: the all-platform Claude test asserts status 0 and no sandbox row, so removing the provider gate fails it; the mixed Linux test asserts status 0 and the warning row; the missing/unreadable cases assert both `warn` and all four required detail fragments. Existing parser tests assert literal-true scope and platform behavior. The AC-6 package-script guard’s pre-change failure remains recorded in baseline Red-First Evidence. `tests/sync-canon-templates.test.ts` invokes the actual script with `process.execPath --import tsx` and asserts the hook stages the mirrored file; it passed in this iteration. |
+| Restatement sweep | Re-ran searches for `workspace-write sandbox`, `network_access`, `sandbox_workspace_write`, `codex project trust`, `tsx scripts/sync-canon-templates`, `sync-templates:check`, `Codex sandbox baseline`, and `codex exec review`. Both `.canon/README.md` surfaces now preserve the sentence and exception. Other hits in the affected README, codebase map, pipeline docs, architecture docs, scripts, and doctor source remain aligned. `src/orchestrator/agents/codex.ts` is unchanged; `docs/decisions.md` and `docs/patterns.md` remain unchanged per spec Decision §3. |
+| Sibling parity | Rechecked provider modes and platforms: Claude-mode end-to-end omission is unconditional; mixed-mode Linux warning is skipped only off Linux; unit tests inject `linux`, `darwin`, and `win32`. The table and dotted parser forms remain covered. Both template copies are regenerated from their roots. |
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run lint` | Pass | |
+| `npm run type-check` | Pass | |
+| `npm run build` | Pass | Rebuilt `dist/cli/index.js`; no other `dist/` file changed. |
+| `npm run sync-templates:check` | Pass | `All canon-managed files in sync`. |
+| `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='package scripts do not invoke\|Codex sandbox network\|doctor provider gating hides' tests/cli.test.ts` | Pass | Four selected tests passed, including both provider legs. |
+| `node --test --import ./tests/md-loader-register.mjs --import tsx tests/sync-canon-templates.test.ts` | Pass | 20 passed, 0 failed. |
+| `npm run docs-refs-check` | Pass | `All refs OK` after this iteration’s handoff update. |
+| `git diff --check` | Pass | |

@@ -2523,9 +2523,10 @@ function doctorCmd(args2) {
     checkSkills(cwd),
     checkQualityLog(cwd)
   ];
+  const codexSandboxNetwork = requiredAgents.has("codex") ? checkCodexSandboxNetwork() : null;
   const configChecks = [
     ...requiredAgents.has("codex") ? [checkCodexProjectTrust(cwd)] : [],
-    ...requiredAgents.has("codex") ? [checkCodexSandboxNetwork()].filter((check) => check !== null) : [],
+    ...codexSandboxNetwork ? [codexSandboxNetwork] : [],
     checkRecommendedPermissions(cwd),
     checkGuardHook(cwd),
     checkLocalSettingsGitignored(cwd),
