@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [3.24.0] — 2026-11-30
+
 ### Added
 
 - **`canon doctor` warns when Codex's sandbox can't use Unix sockets on Linux.** For mixed-provider projects on Linux (WSL included), doctor warns if `~/.codex/config.toml` doesn't set `network_access = true` under `[sandbox_workspace_write]`. Without that setting, Node subprocess output and tools such as the `tsx` CLI fail inside canon's headless Codex runs. The warning names the fix and notes that it also gives those runs network access. Doctor's exit code does not change.
