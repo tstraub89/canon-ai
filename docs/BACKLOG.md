@@ -358,6 +358,11 @@
 
 ## 🛠️ Tooling & Dev Experience
 
+- [ ] **Check whether `canon doctor`'s Node version matches the Node that Codex's commands run on** *(filed 2026-11-30, from setting up a Linux container for #196. Unconfirmed; investigate before speccing.)*
+  - **What**: `checkNodeVersion` reads the doctor process's own `process.version`. Codex runs its validation commands in a login shell, and a login shell can put a different Node first on `PATH`: a profile script, a version manager, or an image that ships an older Node in `/etc/profile.d`. One container needed a setup step for exactly this, because the login shell picked Node 22 while the operator's shell had 24. An adopter could pass doctor on a supported Node, then have `implement` run `npm test` on an unsupported one.
+  - **Before building**: confirm canon misbehaves. Reproduce with a login-shell `PATH` that puts an older Node first, and see what `implement` actually runs. If it reproduces, a candidate check runs `bash -lc 'node --version'` (or the shell Codex uses) and warns when the major differs from doctor's own. Keep it a warning; Claude-mode sessions don't use a login shell the same way.
+  - **Effort**: `S` if confirmed.
+
 - [ ] **`canon doctor` size budget for the permanent docs** *(filed 2026-11-21, post-ship from `canon-prune-skill`; deliberately deferred there.)*
   - **What**: a doctor warning when a permanent doc outgrows a budget, as the trigger signal for `/canon-prune` (like the ~15-entry signal for `/canon-sweep`).
   - **Before building**: set thresholds from real prune runs, not a guess. Measure what loads and when, not raw file size: agent files load every session, while pitfall docs are injected under a 24 KiB cap. The first run on canon-ai cut about 80 net lines.
