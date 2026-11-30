@@ -2191,6 +2191,36 @@ function parseCodexProjectTrust(tomlContent) {
   }
   return result;
 }
+function parseCodexSandboxNetworkAccess(tomlContent) {
+  let inSandboxWorkspaceWrite = false;
+  let seenHeader = false;
+  for (const line of tomlContent.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[")) {
+      seenHeader = true;
+      inSandboxWorkspaceWrite = /^\[sandbox_workspace_write\]\s*(?:#.*)?$/.test(trimmed);
+      continue;
+    }
+    if (!seenHeader && /^sandbox_workspace_write\.network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+    if (inSandboxWorkspaceWrite && /^network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+  }
+  return false;
+}
+function checkCodexSandboxNetwork(platform = process.platform, configPath = join(homedir(), ".codex", "config.toml")) {
+  if (platform !== "linux") return null;
+  const label = "codex sandbox network (Linux)";
+  let enabled = false;
+  try {
+    enabled = parseCodexSandboxNetworkAccess(readFileSync(configPath, "utf8"));
+  } catch {
+  }
+  if (enabled) return { label, status: "pass", detail: `network_access = true in ${configPath}` };
+  return {
+    label,
+    status: "warn",
+    detail: "In canon's headless Codex runs on Linux, Node subprocesses' piped output and Unix sockets (such as the tsx CLI's IPC pipe) fail with EPERM, so validation that spawns them can fail inside implement. Fix: set network_access = true under [sandbox_workspace_write] in ~/.codex/config.toml. That setting also enables network access for those runs."
+  };
+}
 function safeRealpathOrSelf(target) {
   try {
     return realpathSync(target);
@@ -2495,6 +2525,7 @@ function doctorCmd(args2) {
   ];
   const configChecks = [
     ...requiredAgents.has("codex") ? [checkCodexProjectTrust(cwd)] : [],
+    ...requiredAgents.has("codex") ? [checkCodexSandboxNetwork()].filter((check) => check !== null) : [],
     checkRecommendedPermissions(cwd),
     checkGuardHook(cwd),
     checkLocalSettingsGitignored(cwd),

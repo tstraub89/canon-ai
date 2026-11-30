@@ -19,8 +19,8 @@
     "postbuild": "node scripts/normalize-dist-paths.mjs",
     "hooks": "node scripts/install-git-hooks.mjs",
     "test": "node --test --import ./tests/md-loader-register.mjs --import tsx tests/*.test.ts",
-    "sync-templates": "tsx scripts/sync-canon-templates.mjs",
-    "sync-templates:check": "tsx scripts/sync-canon-templates.mjs --check",
+    "sync-templates": "node --import tsx scripts/sync-canon-templates.mjs",
+    "sync-templates:check": "node --import tsx scripts/sync-canon-templates.mjs --check",
     "type-check": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint --type-aware --deny-warnings src tests scripts .claude/hooks templates",
     "docs-refs-check": "node scripts/docs-refs-check.mjs"

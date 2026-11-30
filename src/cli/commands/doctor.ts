@@ -494,6 +494,39 @@ export function parseCodexProjectTrust(tomlContent: string): Map<string, string>
     return result;
 }
 
+/** Loose parse of sandbox_workspace_write.network_access; accepts only literal true. */
+export function parseCodexSandboxNetworkAccess(tomlContent: string): boolean {
+    let inSandboxWorkspaceWrite = false;
+    let seenHeader = false;
+    for (const line of tomlContent.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('[')) {
+            seenHeader = true;
+            inSandboxWorkspaceWrite = /^\[sandbox_workspace_write\]\s*(?:#.*)?$/.test(trimmed);
+            continue;
+        }
+        if (!seenHeader && /^sandbox_workspace_write\.network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+        if (inSandboxWorkspaceWrite && /^network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+    }
+    return false;
+}
+
+export function checkCodexSandboxNetwork(
+    platform: string = process.platform,
+    configPath: string = join(homedir(), '.codex', 'config.toml'),
+): Check | null {
+    if (platform !== 'linux') return null;
+    const label = 'codex sandbox network (Linux)';
+    let enabled = false;
+    try { enabled = parseCodexSandboxNetworkAccess(readFileSync(configPath, 'utf8')); } catch { /* missing/unreadable config warns */ }
+    if (enabled) return { label, status: 'pass', detail: `network_access = true in ${configPath}` };
+    return {
+        label,
+        status: 'warn',
+        detail: "In canon's headless Codex runs on Linux, Node subprocesses' piped output and Unix sockets (such as the tsx CLI's IPC pipe) fail with EPERM, so validation that spawns them can fail inside implement. Fix: set network_access = true under [sandbox_workspace_write] in ~/.codex/config.toml. That setting also enables network access for those runs.",
+    };
+}
+
 function safeRealpathOrSelf(target: string): string {
     try { return realpathSync(target); } catch { return target; }
 }
@@ -889,6 +922,7 @@ export function doctorCmd(args: string[]): void {
 
     const configChecks: Check[] = [
         ...(requiredAgents.has('codex') ? [checkCodexProjectTrust(cwd)] : []),
+        ...(requiredAgents.has('codex') ? [checkCodexSandboxNetwork()].filter((check): check is Check => check !== null) : []),
         checkRecommendedPermissions(cwd),
         checkGuardHook(cwd),
         checkLocalSettingsGitignored(cwd),
