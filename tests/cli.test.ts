@@ -1868,6 +1868,12 @@ void test('checkCodexSandboxNetwork passes for supported true forms and commente
             '[sandbox_workspace_write]\nnetwork_access = true',
             'sandbox_workspace_write.network_access = true',
             '[projects."/before"]\ntrust_level = "trusted"\n[sandbox_workspace_write] # setting\nnetwork_access = true # enabled\n[projects."/after"]\ntrust_level = "trusted"',
+            "x = '''\nignored\n'''\n[sandbox_workspace_write]\nnetwork_access = true",
+            'x = """\nignored\n"""\n[sandbox_workspace_write]\nnetwork_access = true',
+            'x = """abc"""\n[sandbox_workspace_write]\nnetwork_access = true',
+            "x = '''abc'''\n[sandbox_workspace_write]\nnetwork_access = true",
+            "x = '''\nignored\n'''  # done\n[sandbox_workspace_write]\nnetwork_access = true",
+            "# comment mentions ''' but does not open a string\n[sandbox_workspace_write]\nnetwork_access = true",
         ];
         for (const [index, contents] of configs.entries()) {
             const configPath = path.join(dir, `pass-${index}.toml`);
@@ -1886,6 +1892,10 @@ void test('checkCodexSandboxNetwork warns unless the Linux setting is literal tr
             '[sandbox_workspace_write.other]\nnetwork_access = true',
             '[projects."/x"]\nsandbox_workspace_write.network_access = true',
             '[sandbox_workspace_write]\nnetwork_access = "true"',
+            "developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true\n'''",
+            'developer_instructions = """\n[sandbox_workspace_write]\nnetwork_access = true\n"""',
+            'x = """\nsandbox_workspace_write.network_access = true\n"""',
+            "developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true",
         ];
         const assertWarningDetail = (result: ReturnType<typeof checkCodexSandboxNetwork>): void => {
             assert.equal(result?.status, 'warn');
@@ -1904,6 +1914,13 @@ void test('checkCodexSandboxNetwork warns unless the Linux setting is literal tr
         fs.mkdirSync(directoryPath);
         assertWarningDetail(checkCodexSandboxNetwork('linux', directoryPath));
     });
+});
+
+void test('sandbox network parser ignores settings inside multiline strings', () => {
+    assert.equal(parseCodexSandboxNetworkAccess("developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true\n'''"), false);
+    assert.equal(parseCodexSandboxNetworkAccess('developer_instructions = """\n[sandbox_workspace_write]\nnetwork_access = true\n"""'), false);
+    assert.equal(parseCodexSandboxNetworkAccess('x = """\nsandbox_workspace_write.network_access = true\n"""'), false);
+    assert.equal(parseCodexSandboxNetworkAccess("x = '''\nignored\n'''\n[sandbox_workspace_write]\nnetwork_access = true"), true);
 });
 
 void test('checkCodexSandboxNetwork is absent off Linux', () => {

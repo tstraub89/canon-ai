@@ -20,3 +20,7 @@
 | 2026-11-30T01:24:57.151Z | codex-sandbox-linux-sockets | code_review | claude:code-review-cold | claude-sonnet-5-5 | 1 | 8.8s | 87262 | ok | - |
 | 2026-11-30T01:24:57.154Z | codex-sandbox-linux-sockets | code_review | claude:code-review-anchored | claude-sonnet-5-5 | 1 | 17.8s | 273193 | ok | - |
 | 2026-11-30T01:26:23.032Z | codex-sandbox-linux-sockets | qa | claude | claude-haiku-5-5 | 0 | 85.4s | 991328 | ok | medium |
+| 2026-11-30T03:12:27.366Z | codex-sandbox-linux-sockets | spec_review | codex | gpt-6-luna | 0 | 74.9s | 223534 | ok | high |
+| 2026-11-30T03:13:55.374Z | codex-sandbox-linux-sockets | spec_review | codex | gpt-6-luna | 1 | 50.2s | 498584 | ok | high |
+| 2026-11-30T03:14:39.936Z | codex-sandbox-linux-sockets | plan | claude | sonnet | 0 | 44.5s | 509245 | ok | medium |
+| 2026-11-30T03:22:38.497Z | codex-sandbox-linux-sockets | implement | codex | gpt-6-luna | 0 | 477.2s | 14420292 | ok | high |

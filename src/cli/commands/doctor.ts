@@ -498,7 +498,13 @@ export function parseCodexProjectTrust(tomlContent: string): Map<string, string>
 export function parseCodexSandboxNetworkAccess(tomlContent: string): boolean {
     let inSandboxWorkspaceWrite = false;
     let seenHeader = false;
+    let multiline: "'''" | '"""' | null = null;
     for (const line of tomlContent.split('\n')) {
+        if (multiline) {
+            if (findTomlMultilineClose(line, 0, multiline) < 0) continue;
+            multiline = null;
+            continue;
+        }
         const trimmed = line.trim();
         if (trimmed.startsWith('[')) {
             seenHeader = true;
@@ -507,8 +513,50 @@ export function parseCodexSandboxNetworkAccess(tomlContent: string): boolean {
         }
         if (!seenHeader && /^sandbox_workspace_write\.network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
         if (inSandboxWorkspaceWrite && /^network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+        multiline = findTomlMultilineOpening(line);
     }
     return false;
+}
+
+type TomlMultilineDelimiter = "'''" | '"""';
+
+function findTomlMultilineClose(line: string, start: number, delimiter: TomlMultilineDelimiter): number {
+    for (let index = start; index <= line.length - delimiter.length; index++) {
+        if (delimiter === '"""' && line[index] === '\\') {
+            index++;
+            continue;
+        }
+        if (line.startsWith(delimiter, index)) return index;
+    }
+    return -1;
+}
+
+function findTomlMultilineOpening(line: string): TomlMultilineDelimiter | null {
+    for (let index = 0; index < line.length;) {
+        if (line[index] === '#') return null;
+        const delimiter: TomlMultilineDelimiter | null = line.startsWith("'''", index)
+            ? "'''"
+            : line.startsWith('"""', index) ? '"""' : null;
+        if (delimiter) {
+            const close = findTomlMultilineClose(line, index + delimiter.length, delimiter);
+            if (close < 0) return delimiter;
+            index = close + delimiter.length;
+            continue;
+        }
+
+        const quote = line[index];
+        if (quote === '"' || quote === "'") {
+            index++;
+            while (index < line.length && line[index] !== quote) {
+                if (quote === '"' && line[index] === '\\') index++;
+                index++;
+            }
+            if (index < line.length) index++;
+            continue;
+        }
+        index++;
+    }
+    return null;
 }
 
 export function checkCodexSandboxNetwork(

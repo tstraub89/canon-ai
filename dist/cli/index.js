@@ -2194,7 +2194,13 @@ function parseCodexProjectTrust(tomlContent) {
 function parseCodexSandboxNetworkAccess(tomlContent) {
   let inSandboxWorkspaceWrite = false;
   let seenHeader = false;
+  let multiline = null;
   for (const line of tomlContent.split("\n")) {
+    if (multiline) {
+      if (findTomlMultilineClose(line, 0, multiline) < 0) continue;
+      multiline = null;
+      continue;
+    }
     const trimmed = line.trim();
     if (trimmed.startsWith("[")) {
       seenHeader = true;
@@ -2203,8 +2209,43 @@ function parseCodexSandboxNetworkAccess(tomlContent) {
     }
     if (!seenHeader && /^sandbox_workspace_write\.network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
     if (inSandboxWorkspaceWrite && /^network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+    multiline = findTomlMultilineOpening(line);
   }
   return false;
+}
+function findTomlMultilineClose(line, start, delimiter) {
+  for (let index = start; index <= line.length - delimiter.length; index++) {
+    if (delimiter === '"""' && line[index] === "\\") {
+      index++;
+      continue;
+    }
+    if (line.startsWith(delimiter, index)) return index;
+  }
+  return -1;
+}
+function findTomlMultilineOpening(line) {
+  for (let index = 0; index < line.length; ) {
+    if (line[index] === "#") return null;
+    const delimiter = line.startsWith("'''", index) ? "'''" : line.startsWith('"""', index) ? '"""' : null;
+    if (delimiter) {
+      const close = findTomlMultilineClose(line, index + delimiter.length, delimiter);
+      if (close < 0) return delimiter;
+      index = close + delimiter.length;
+      continue;
+    }
+    const quote = line[index];
+    if (quote === '"' || quote === "'") {
+      index++;
+      while (index < line.length && line[index] !== quote) {
+        if (quote === '"' && line[index] === "\\") index++;
+        index++;
+      }
+      if (index < line.length) index++;
+      continue;
+    }
+    index++;
+  }
+  return null;
 }
 function checkCodexSandboxNetwork(platform = process.platform, configPath = join(homedir(), ".codex", "config.toml")) {
   if (platform !== "linux") return null;

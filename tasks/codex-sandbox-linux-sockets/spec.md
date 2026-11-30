@@ -24,6 +24,13 @@ The repro was run in the spec author's session; the issue comment records the sa
 
 Separately, `.canon/README.md` says mixed-mode headless Codex runs use the workspace-write sandbox without naming the cold-review lens as an exception, and so does its `templates/` mirror. The cold-review lens is `runColdCodexReview`: `codex exec review` with no sandbox override, so it follows the operator's own Codex config. The root README's Trust model bullet already names it. `docs/codebase-map.md`'s "Codex sandbox baseline" row has the same omission.
 
+**Amendment: multiline-string false pass, confirmed by executed trace.** `parseCodexSandboxNetworkAccess` in `src/cli/commands/doctor.ts` scans `config.toml` one line at a time and keeps no state for multiline strings. Two inputs were run through it on the task branch (`node --import tsx`, head `849c8f3`). Both return `true`, though neither enables network access in TOML:
+
+- `developer_instructions = '''` / `[sandbox_workspace_write]` / `network_access = true` / `'''`. Line 2 starts with `[`, so the parser enters the table. Line 3 then matches the in-table `network_access = true` pattern.
+- `developer_instructions = """` / `sandbox_workspace_write.network_access = true` / `"""`. No line starts with `[`, so no header has been seen. Line 2 matches the top-level dotted pattern.
+
+The mechanism is deterministic: these inputs take the same path on every run. AC-10's warn tests over these inputs fail on the current parser and form the red-first regression test.
+
 ## Decision
 
 Document the Linux behavior and warn about it in `canon doctor`. canon does not change the sandbox it hands Codex.
@@ -180,3 +187,37 @@ E2E: N/A. canon-ai has no end-to-end surface (`docs/architecture.md` §Validatio
 - [x] (Bug/flake fixes) *Problem* states the confirmed mechanism with executed confirmation; the environment-bound escape with deterministic alternatives is named
 - [x] (Refactors) N/A
 - [x] *Judgment Calls* lists every judgment call with its strongest alternative and Decided by
+
+## Amendment
+
+PR review found a false pass. The sandbox-network parser matches line by line, so text inside a TOML multiline string counts as real config. This valid config makes doctor pass while network access stays off:
+
+```toml
+developer_instructions = '''
+[sandbox_workspace_write]
+network_access = true
+'''
+```
+
+TOML treats those lines as string contents. A false pass is the failure Known Risks names as worse, so the parser must ignore the contents of multiline strings.
+
+- [ ] AC-10: The sandbox-network parser ignores every line inside a TOML multiline literal string (`'''`) or multiline basic string (`"""`), whether the string opens on a key line (`key = '''`) or after other text, until the matching closing delimiter. Unit tests in `tests/cli.test.ts` check that the check returns `warn`, with the AC-2 detail substrings, in each of these cases:
+  - a `'''` string containing `[sandbox_workspace_write]` followed by `network_access = true`;
+  - the same inside a `"""` string;
+  - a multiline string containing the dotted line `sandbox_workspace_write.network_access = true`, with no header anywhere before it.
+- [ ] AC-11: Real settings that appear after a multiline string has closed are still recognized. Unit tests check that the check returns `pass` in each of these cases:
+  - a closed `'''` multiline value followed by a real `[sandbox_workspace_write]` table with `network_access = true`;
+  - a single-line triple-quoted value such as `x = """abc"""` or `x = '''abc'''` (which opens and closes on one line) followed by the real table.
+
+  The AC-1 and AC-2 cases still give the same results.
+- [ ] AC-12: The `codex project trust` parser (`parseCodexProjectTrust`) is unchanged; its existing tests pass unmodified. Its own multiline-string blind spot is out of scope, like the rest of that check (see Non-Goals).
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `src/cli/commands/doctor.ts` | `parseCodexSandboxNetworkAccess` skips lines inside multiline strings (`'''` and `"""`) |
+| `tests/cli.test.ts` | Unit tests for AC-10 and AC-11 |
+| `dist/cli/index.js` | Rebuilt bundle |
+
+Known risk for this amendment: the parser only needs to track multiline strings well enough to rule out false passes; it does not need to handle every TOML escape edge (for example an escaped `\"""` inside a basic string). If it misjudges where a string ends, it can produce a false-positive warning, which is harmless.

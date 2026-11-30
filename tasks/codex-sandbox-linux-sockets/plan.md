@@ -141,3 +141,60 @@ Files: `dist/cli/index.js`
 ## Rollback Plan
 
 Revert the commit. No data or schema changes; the doctor check is read-only and warn-only. Reverting restores `tsx` CLI script invocations.
+
+## Reroute Plan
+
+### Round Scope
+
+Feasibility check (searched the worktree at head `849c8f3`, not recalled):
+- **Exists:** `parseCodexSandboxNetworkAccess` (`src/cli/commands/doctor.ts:498`), `checkCodexSandboxNetwork` (`:514`), its `doctorCmd` call site (`:923`), and the tests at `tests/cli.test.ts:1858-1911` all exist. The existing parser keeps `inSandboxWorkspaceWrite` and `seenHeader` and has no multiline-string state.
+- **Real path:** `doctorCmd` → `checkCodexSandboxNetwork()` → `readFileSync` → `parseCodexSandboxNetworkAccess(content)`. The parser is the only code on the path that needs to change. `parseCodexProjectTrust` (`:~466`) is a separate function on a separate path and stays untouched (AC-12).
+- **Callers:** `parseCodexSandboxNetworkAccess` is called only by `checkCodexSandboxNetwork` (grep over `src`, `tests`); its return contract (`boolean`) does not change. `checkCodexSandboxNetwork` is unchanged and its callers (`doctorCmd`, the unit tests) are unaffected.
+- **Tests that can fail:** the three AC-10 inputs (`'''` holding `[sandbox_workspace_write]` + `network_access = true`; the `"""` equivalent; a multiline string holding the dotted line with no header before it) take the current parser to `true`, so the `warn` assertions fail before the change. They are run red first (Step 1).
+- **Predicates:** boundary cases the new state check must handle: a delimiter that opens and closes on one line (`x = """abc"""`, `x = '''abc'''`), a delimiter on a `#` comment line or after a trailing `#`, a delimiter inside a single-line `"..."` or `'...'` string, an unterminated string at EOF (treated as still inside, so everything after it is ignored; false-positive warning only), a closing delimiter followed by trailing text on the closing line, CRLF input (`trim()` already handles it), and the other delimiter appearing inside a string (`'''` containing `"""`, which does not close it).
+- **Scope:** only `src/cli/commands/doctor.ts`, `tests/cli.test.ts`, `dist/cli/index.js`, all in the amendment's Affected Files. No docs change; no `templates/` mirror is touched, so `sync-templates:check` is unaffected.
+- **Async/stateful:** N/A. The parser is a pure synchronous function; the new state is local to one call.
+- **Prior findings:** `review-prior-1.md` has no unresolved blocking findings. Its two Round 1 code-bugs (README sentence break, AC-4 skip scope) were verified fixed in Round 2, and the remaining items are optional nits (out of scope). Steps 1-7 of the original plan are implemented and not re-planned; AC-1 to AC-9 stay as they are and must still pass.
+
+This round covers AC-10, AC-11 and AC-12.
+
+### Step R1: Red-first tests for AC-10 and AC-11
+
+File: `tests/cli.test.ts`, next to the existing `checkCodexSandboxNetwork` tests (~line 1880-1911).
+
+1. In the table-driven warn test (`checkCodexSandboxNetwork warns unless …`), add rows for AC-10 so they reuse `assertWarningDetail` (the four substrings):
+   - `"developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true\n'''"`;
+   - the same with `"""` delimiters;
+   - `'x = """\nsandbox_workspace_write.network_access = true\n"""'` (dotted line, no header before it).
+   Add one more row: an unterminated `'''` string at EOF holding the table and `true` (warn).
+2. In the pass test, add AC-11 rows:
+   - `"x = '''\nignored\n'''\n[sandbox_workspace_write]\nnetwork_access = true"` and the `"""` form;
+   - single-line `'x = """abc"""\n[sandbox_workspace_write]\nnetwork_access = true'` and `x = '''abc'''`.
+   Add a row where a string-closing line carries trailing text (`'''  # done`) followed by the real table, and one where a `#` comment mentions `'''` before the real table (the comment must not open a string).
+3. Add direct `parseCodexSandboxNetworkAccess` asserts for the three AC-10 inputs (`false`) and one AC-11 input (`true`).
+4. Run `node --import tsx --test tests/cli.test.ts` (filter by test name) **before** editing the parser and record that the AC-10 rows fail and the AC-11 rows pass on the current parser. Record that red run in the handoff.
+
+### Step R2: Track multiline strings in the parser
+
+File: `src/cli/commands/doctor.ts`, `parseCodexSandboxNetworkAccess` only. Keep the exported signature and the existing header/dotted/in-table regexes.
+
+- Add local state `let multiline: "'''" | '"""' | null = null`.
+- Per line:
+  1. If `multiline` is set: find the closing delimiter (for `"""`, skip a backslash-escaped character; `'''` has no escapes). If not found, `continue` (the line is string content). If found, set `multiline = null` and `continue` (the remainder of the closing line is only comment/whitespace in valid TOML, so it is not evaluated).
+  2. Otherwise, run the existing header / dotted / in-table checks on the trimmed line exactly as today.
+  3. Then scan the line, left to right, to update `multiline`: stop at a `#` outside a string; skip a single-line `"..."` string (honoring backslash escapes) and a `'...'` string; on `'''` or `"""` outside a string, look for the same delimiter later on the line, resume after it if found, otherwise set `multiline` to it and stop scanning.
+- Put the scan in a small non-exported helper (for example `scanMultilineState(line, delimiter)`) so the parser stays readable; keep it free of I/O. Do not touch `parseCodexProjectTrust` or `checkCodexSandboxNetwork`.
+- Known limit, matching the amendment's risk note: not every escape edge is handled (for example `\"""` inside a basic string); a misjudged end only yields a false-positive warning, never a false pass for the cases in AC-10.
+
+### Step R3: Prove the tests can fail, then validate
+
+1. Re-run the Step R1 tests against the new parser: all pass.
+2. Mutation check: temporarily make step R2.1 `continue` without ever matching a delimiter (or remove the multiline branch) and confirm the AC-10 rows go red again; restore it. Confirm that making the closing-delimiter branch never reset `multiline` turns the AC-11 pass rows red.
+3. Confirm AC-12: `git diff -- src/cli/commands/doctor.ts` shows no change in `parseCodexProjectTrust`, and its existing tests pass unmodified.
+4. Confirm AC-7: `git grep -n -E 'network_access|sandbox_workspace_write' -- src` still matches only `src/cli/commands/doctor.ts`.
+5. Run `npm run lint`, `npm run type-check`, `npm run build`, and the `tests/cli.test.ts` file. Inside a default-config Linux Codex sandbox, the spawn-based tests fail with `EPERM` for the Problem's reason; record that, not a code defect, and note that the unit rows are the ones that matter for AC-10/AC-11. `npm run sync-templates:check` and `npm run docs-refs-check` should be unaffected; run them.
+6. `git status` should show `dist/` changes only in `dist/cli/index.js` (AC-9).
+
+### Step R4: Handoff
+
+Update `tasks/codex-sandbox-linux-sockets/handoff.md`: add AC-10, AC-11, AC-12 rows to AC Coverage, the red-first run from R1, and the three files in the Changes table (`src/cli/commands/doctor.ts`, `tests/cli.test.ts`, `dist/cli/index.js`; they are already listed, so extend their rows rather than duplicating them).
