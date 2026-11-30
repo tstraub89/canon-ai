@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`canon doctor` warns when Codex's sandbox can't use Unix sockets on Linux.** For mixed-provider projects on Linux (WSL included), doctor warns if `~/.codex/config.toml` doesn't set `network_access = true` under `[sandbox_workspace_write]`. Without that setting, Node subprocess output and tools such as the `tsx` CLI fail inside canon's headless Codex runs. The warning names the fix and notes that it also gives those runs network access. Doctor's exit code does not change.
+
+### Changed
+
+- **`--ship` stops before merging when the merge would not include what it gates.** It refuses uncommitted code outside the task folder, a worktree that is behind or off the PR branch, an unusable `status.json`, main-checkout task-folder edits that conflict with the worktree, and an uncommitted file-mode change on a shared telemetry or config doc (a `chmod` alone used to slip through and get committed with the archive). Each refusal names the paths and the command to run next.
+- **`--ship` gates the merged copy when a PR was merged outside `--ship`.** It syncs the base first, reads the merged task folder, and warns about worktree task edits it won't archive in that state.
+- **`--ship` cleans up merged PRs when the base is ahead of origin only by canon's own commits.** The archive push publishes those commits. A diverged base is refused with a `git rebase --autostash origin/<base>` instruction.
+- **Partial bundle stops print a retry command for each group** (merged, still open, unproven), so one task's refusal no longer blocks cleanup of the others.
+
+### Fixed
+
+- **`--ship` archives the task-file edits you make in the worktree.** A check you resolve in the worktree, such as a pending manual check marked passed, now reaches the archive without a commit or push to the PR. Before this, `--ship` could merge the PR with the old row and then delete your edit at teardown.
+- **Blank model and budget variables are ignored.** An exported `CLAUDE_MODEL`, a per-phase `CLAUDE_MODEL_*`, `CODEX_MODEL_MINI`, `CODEX_MODEL_FULL` or `CLAUDE_BUDGET` that was empty or only spaces used to reach the agent as an empty value. canon now treats it as unset and falls through to the next setting: `.canon/config.json` for Codex models, the phase-and-size budget matrix for `CLAUDE_BUDGET`. Surrounding spaces are trimmed.
+- **Per-task `metrics.md` tables widen a stale header.** Tables created before the Effort column existed showed new rows with an unlabeled extra column. Recording a row now updates the header and leaves existing rows unchanged.
+
 ## [3.23.1] — 2026-11-25
 
 ### Fixed
