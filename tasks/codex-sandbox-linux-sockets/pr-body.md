@@ -22,7 +22,7 @@ changes that don't show up in tests, follow-up tasks already filed, risk
 callouts, manual verification steps run. Optional.
 -->
 
-- The full `npm test` run passed (2,470 passed, 0 failed, 1 skipped) before the last round of test edits. The last round re-ran the doctor provider-gating and Codex sandbox network tests and the sync-template tests, and both passed. Please run the full suite on the final head.
+- The full `npm test` suite passed on the final head on Linux (2,472 passed, 0 failed, 0 skipped), with lint, type-check, `sync-templates:check`, and a fresh build that leaves `dist/` unchanged.
 - The Linux-only mixed-mode doctor test skips on other platforms. The Claude-mode doctor test runs everywhere.
 - The socket failure did not reproduce in the environment where this was implemented, so the warning is based on the repro in the issue, not on a failure I saw here. The spawn-based tests still fail inside a default-config Linux Codex sandbox (#196). They are not changed by this PR.
 - Judgment calls I made without explicit sign-off:
