@@ -217,8 +217,13 @@
   - **C2 (correctness, accepted as an edge case at ship)**: `checkShipAdditions` in `src/orchestrator/main.ts` treats a clean, tracked main-checkout file as an obstruction or a reusable ignored copy. Case: the PR deletes a task file and the worktree recreates it uncommitted. Different bytes refuse with "revert it" advice that can't work; equal bytes merge and then stop without the carry. Fix: limit the obstruction and reuse check to untracked paths. Add red-first rows for both cases. Also raised by the Codex PR bot.
   - **R1 (normal-flow friction, predates #207)**: with a PR open and another task's scaffold commit unpushed on the local base, `verifyBaseDivergence` refuses `--ship` unless `--allow-divergent-base` is passed. The merged-cleanup path now admits canon-safe ahead commits (classifier `classifySafeToPushCommit`); the open-PR path should probably admit them the same way.
   - **R5 (risk)**: an unresolved conflict entry (`UU`) under a shipped task folder is carried with its conflict markers. Refuse index stages 1–3 under shipped folders before the merge.
-  - **Docs (post-ship)**: `README.md`'s shipping summary and `--ship` flag row still describe the old behavior. `docs/decisions.md` §"Worktree-canonical task state from implement onward" should record the one-shot carry and the merged-state main-checkout gate.
+  - **Docs (post-ship)**: the README part was fixed in the pre-3.24.0 docs audit. `docs/decisions.md` §"Worktree-canonical task state from implement onward" should record the one-shot carry and the merged-state main-checkout gate.
   - **Effort**: `S` for C1, C2 and the docs; `S`–`M` for R1, since it changes the base-divergence contract.
+
+- [ ] **Align two operator hints with their parsers** *(filed 2026-11-30 from the pre-3.24.0 docs audit; the docs side was fixed there, these need `src/` changes)*
+  - **QA prompt follow-up forms**: the Follow-ups instructions in `src/orchestrator/prompts/templates/qa.md` say any URL or Markdown link counts as tracked. `classifyTracked()` in `src/orchestrator/followups.ts` accepts only `dropped`, `post-ship`, a bare http(s) URL with no whitespace, a bare `#<digits>`, a `[label](destination)` link with no title and no spaces or parentheses in the destination, or `task:<id>`. Anything else is `untracked`, so `--ship` lists an already-filed item as open. Align the prompt with the forms the `done.md` template and the canon-pipeline skill now list; check `tests/run-task-prompts.test.ts` for pinned text.
+  - **`--ship` unusable-`status.json` hint**: `readLiveShipStatus()` in `src/orchestrator/main.ts` suggests `git checkout HEAD -- <path>` whenever the worktree copy is dirty, including when it was never committed, where that command fails. Detect the untracked case and say to repair or recreate the file. Add a row to the ship worktree-state tests.
+  - **Effort**: `S`.
 
 ## 📦 Distribution & Portability
 
