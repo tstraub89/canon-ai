@@ -1,7 +1,7 @@
 {
   "id": "codex-sandbox-linux-sockets",
   "title": "Warn about Codex's Linux sandbox blocking Node subprocess output",
-  "status": "code_review",
+  "status": "human_review",
   "created": "2026-11-29",
   "updated": "2026-11-30",
   "branch": "task/codex-sandbox-linux-sockets",
@@ -47,18 +47,18 @@
       "reroute_count": 1
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 2,
+      "iterations_total": 3,
       "changes_requested_total": 1,
       "auto_block_count": 0,
       "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -69,7 +69,8 @@
   "escalations": [],
   "sessions": {
     "implementer": "01a229fa-e175-7573-aa18-703305cad5c8",
-    "spec_reviewer": "01a22a6f-6f8e-7623-bdb1-8848ca31c155"
+    "spec_reviewer": "01a22a6f-6f8e-7623-bdb1-8848ca31c155",
+    "reviewer": "f1c413b2-496e-4f2d-9fb9-8e2eb27f6dbc"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -77,6 +78,7 @@
   "provider": "mixed",
   "session_backends": {
     "implementer": "codex",
-    "spec_reviewer": "codex"
+    "spec_reviewer": "codex",
+    "reviewer": "claude"
   }
 }

@@ -1,134 +1,88 @@
 # Code Review: codex-sandbox-linux-sockets
 
-> Reviewer: Claude | Spec: `tasks/codex-sandbox-linux-sockets/spec.md`
->
-> **Per-round sections.** This file is cumulative across review rounds. The Stage 1 / Stage 2 structure below covers Round 1 (initial review). On re-review, append a new `## Round N` section near the bottom rather than rewriting earlier rounds — the implementer reads only the latest round's section to know what to address.
+> Reviewer: Claude (foreman) | Spec: `tasks/codex-sandbox-linux-sockets/spec.md`
 
-Code review is synthesized by a foreman from its lenses: an anchored Claude lens that applies the Stage 1 / Stage 2 charter below and a cold-Claude lens that reads only the diff. In mixed mode a third, cold-Codex lens, pre-obtained by the orchestrator as an unanchored diff review from a different model family, joins them; Claude mode has the anchored and cold-Claude lenses only. The foreman writes this single consolidated artifact and verdict.
+Synthesized from the anchored Claude lens, the cold-Claude lens, and the injected cold-Codex findings.
 
-The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change.
-
-**Scope:** Full — base `<baseBranch>` — reason: Round 1 (initial review)
+**Scope:** Full — base `main` — reason: Round 1 (initial review)
 
 ## Stage 1 — Spec Compliance (gate)
 
 ### Validation Gate
 
-Did the implementer's `handoff.md` pass all applicable checks?
-
-- [ ] Validation Outcomes table has no `Fail` results
-- [ ] All checks required by the spec's "Validation Required" section were run
-- [ ] No required checks were skipped without justification
-- [ ] Red-first evidence recorded for each red-first AC (Red-First Evidence row against pre-fix code, a [wrong-premise] Blocker, or the environment-bound escape's outcome)
-- [ ] Self-Check evidence in the effective record is not contradicted by the diff
+- [x] Validation Outcomes table has no `Fail` results
+- [x] All checks required by the spec's "Validation Required" section were run (per handoff; not re-run by this review)
+- [x] No required checks were skipped without justification
+- [x] Red-first evidence recorded for each red-first AC (AC-6 and AC-10)
+- [x] Self-Check evidence in the effective record is not contradicted by the diff
 
 ### Acceptance Criteria Check
 
-Cross-reference **every** AC from the spec. Missing an AC from this table is itself a Stage 1 failure.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Pass / Fail / Partial | ... |
-| AC-2: ... | Pass / Fail / Partial | ... |
+| AC-1 | Pass | Table, dotted, surrounding tables, and comment forms covered in `tests/cli.test.ts`. |
+| AC-2 | Pass | All seven warn cases asserted with the four required detail substrings. |
+| AC-3 | Pass | `darwin` and `win32` return null. |
+| AC-4 | Pass | Claude-mode test runs on every platform; the mixed-mode leg skips only off Linux. Not run by this review. |
+| AC-5 | Pass | Both scripts and both test harness paths use `node --import tsx`. |
+| AC-6 | Pass | Structural test present; red run recorded; no `node_modules/.bin/tsx` hits in `tests` or `scripts`. |
+| AC-7 | Pass | `network_access` and `sandbox_workspace_write` appear in `src` only in `src/cli/commands/doctor.ts`; `src/orchestrator/agents/codex.ts` is unchanged. |
+| AC-8 | Pass | All listed restatements updated; both managed mirrors identical. |
+| AC-9 | Pass | Only `dist/cli/index.js` changed under `dist/`. Not rebuilt by this review. |
+| AC-10 | Pass | Multiline `'''` and `"""` contents and the unterminated case produce warnings. |
+| AC-11 | Pass | Settings after closed or single-line multiline values pass. |
+| AC-12 | Pass | `parseCodexProjectTrust` has no diff. |
 
 ### Dropped Sections Check
 
-- [ ] Non-goals respected (no out-of-scope work)
-- [ ] Known Risks addressed or documented as accepted
-- [ ] Human Test Plan is satisfiable by the implementation
+- [x] Non-goals respected (no out-of-scope work)
+- [x] Known Risks addressed or documented as accepted
+- [x] Human Test Plan is satisfiable by the implementation
 
 ### Stage 1 Verdict
 
-- [ ] **Pass** — proceed to Stage 2
-- [ ] **Fail** — skip Stage 2, final verdict below is `Changes requested`
+Pass.
 
-> If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch.
-
-## Stage 2 — Code Quality (only if Stage 1 passed)
+## Stage 2 — Code Quality
 
 ### Summary
 
-One paragraph: overall code quality of the implementation.
+No code-bugs and no spec-gaps survive. The surviving items are loose-parser limits that produce only false-positive warnings, never a false pass. The spec accepts that trade-off for this check.
 
 ### Findings
 
 #### Correctness Bugs
 
-> Items that will cause incorrect behavior if shipped.
-
-(none / list items)
+None.
 
 #### Risk / Guardrails
 
-> Items that could cause problems under certain conditions or violate repo conventions.
-
-(none / list items)
+None.
 
 #### Optional Cleanup / Nit
 
-> Style, naming, or minor improvements. Not blocking.
-
-(none / list items)
+1. **`CODEX_HOME` ignored** — `src/cli/commands/doctor.ts:564`. Flagged by 2 lenses (cold-Codex P2, cold-Claude). The check always reads `~/.codex/config.toml`. A Linux user who sets `CODEX_HOME` and enables the setting there gets a false warning. This holds against the code. It is an explicit spec Non-Goal (`tasks/codex-sandbox-linux-sockets/spec.md` Non-Goals, "Honoring `CODEX_HOME`, Codex `--profile` …") and a Known Risk ("give a false-positive warning … harmless"). The existing trust check behaves the same way, so I rate it a nit and a follow-up, not a code-bug. Severity: nit.
+2. **Array continuation line treated as a table header** — `src/cli/commands/doctor.ts:509`. Flagged by 2 lenses (anchored, cold-Claude). A line such as `["a"],` inside a multi-line array inside `[sandbox_workspace_write]` clears the table scope, so a later `network_access = true` is missed. The result is a false-positive warning only. This is accepted under the loose-parser judgment call. Severity: nit.
+3. **Inline-table, spaced-header, and quoted-header forms not recognized** — `src/cli/commands/doctor.ts:507-512`. Flagged by cold-Claude. False-positive warning only. The spec's "Config forms recognized" judgment call and Non-Goals cover inline tables. The spaced and quoted headers are the same class. Severity: nit.
+4. **Multiline close detection edge cases** — `src/cli/commands/doctor.ts:517-524`. Flagged by anchored. A string ending in extra quotes (`abc""""`) can close early. The failure is a false-positive warning only, and the amendment's Known Risk accepts it. Severity: nit.
+5. **Package-script guard regex is narrow** — `tests/cli.test.ts` ("package scripts do not invoke the tsx CLI binary"). Flagged by cold-Claude. It misses forms such as `env X=1 tsx` and `pnpm exec tsx`. AC-6 defines the matched forms exactly as implemented. Severity: nit.
+6. **Missing CRLF and multiline-array test cases** — `tests/cli.test.ts`. Flagged by anchored. `trim()` already handles CRLF. Severity: nit.
 
 #### Spec Gaps
 
-> Things the implementer had to guess at because the spec was ambiguous, silent, or wrong. If a surviving finding's root cause is the spec rather than the code, the final verdict is `spec_gap`.
-
-(none / list items)
+None.
 
 ### Dismissed Cold Findings
 
-> Cold-lens findings dropped after verification. Use `Dismissed (cold-Claude): <finding> - <reason>` or, in mixed mode, `Dismissed (cold-Codex): <finding> - <reason>`. Include the reason; verified cold findings are not dismissed merely for being off-AC.
-
-(none / list items)
+- Dismissed (cold-Claude): the check does not look at the configured sandbox mode and warns even if runs override it — canon always passes `workspace-write` for headless Codex runs (`src/orchestrator/agents/codex.ts`), and the spec makes this a warn-only check by decision.
+- Dismissed (cold-Claude): noisy output because the check never emits a pass for users who cannot enable network — it does emit `pass` when the setting is true, and the spec's Judgment Calls fix the severity at `warn`.
+- Dismissed (cold-Claude): the doctor gating tests depend on `dist/` being built — the existing doctor end-to-end tests have the same dependency, and the build is part of the required validation (AC-9).
+- Dismissed (cold-Claude): the mixed-mode doctor test is not asserted on non-Linux — on those platforms the check must not appear (AC-3), which the unit tests cover.
+- Dismissed (cold-Claude): the pre-commit hook may still use the tsx binary — it runs `npm run sync-templates -- --stage`, which now resolves to `node --import tsx`. The unverified-sibling note is resolved by `package.json:22`.
 
 ## Final Verdict
 
-- [ ] **Approved** — ship as-is
-- [ ] **Approved with nits** — ship after addressing optional items (or not)
-- [ ] **Changes requested** — must address Stage 1 failures or Stage 2 correctness/risk items before shipping
-- [ ] **Spec gap** - root cause is the spec, not the code; halt for human instead of routing to implement
-
----
-
-<!--
-On re-review, append below this line:
-
-Heading rule for ANY append to this file: only real review rounds may use a
-`## Round N` heading. The verdict parser scopes to the latest `## Round` body —
-an administrative block (pre-flight rejection, halt note, audit stamp) headed
-`## Round …` with no verdict checkbox makes the parser return no verdict and
-breaks routing. Administrative appends use a non-Round heading (e.g.
-`## Pre-Flight Rejection (round N)`) and omit the verdict checkbox entirely.
-
-## Round N — verifying iteration N-1's response to round N-1
-
-**Scope:** Full | Delta — base `<baseBranch or prevSHA>` — reason: <trigger reason, or "delta">
-
-### Stage 1 — Acceptance Criteria Re-Check
-
-Re-fill this table with every AC from spec.md against the latest code. Earlier AC tables were snapshots of earlier iterations, not reusable proof. ACs whose relevant code paths did not change may be marked `Met (unchanged from round N-1)` with a one-line evidence pointer.
-
-| AC | Status | Notes |
-|---|---|---|
-| AC-1: ... | Met / Partial / Not Met | ... |
-| AC-2: ... | Met / Partial / Not Met | ... |
-
-### Verifying Round N-1 findings
-
-- _correctness bug:_ "<one-line summary>" → addressed (file:line; AC-N now Met in table above) ✓ / still open / no longer relevant
-- _risk/guardrail:_ ... → ...
-
-### New findings (only NEW issues introduced by Iteration N's changes)
-
-(none / list)
-
-### Verdict for this round
-
 - [ ] Approved
-- [ ] Approved with nits
+- [x] Approved with nits
 - [ ] Changes requested
 - [ ] Spec gap
-
-> Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
--->
