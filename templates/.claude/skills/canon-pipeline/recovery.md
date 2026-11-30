@@ -131,7 +131,7 @@ If the local base has local-only commits and is missing commits from origin, run
 
 Read the refusal; it names the file or path. Common cases:
 
-- **Unusable `status.json`** (`--ship aborted: <file> is unusable`): follow the recovery the message prints. If the file has uncommitted edits to a committed version, restore it with the `git checkout HEAD -- …` command shown; if it was never committed, repair or recreate it by hand. If it is already invalid in git, fix the copy the message names by hand: commit and push the fix while the PR is open, or fix it in place without committing if the PR already merged.
+- **Unusable `status.json`** (`--ship aborted: <file> is unusable`): follow the recovery the message prints. If the file has uncommitted edits to a committed version, restore it with the `git checkout HEAD -- …` command shown; if `HEAD` has no copy (the message says so), repair or recreate it by hand, or restore a known-good version from an earlier commit. If it is already invalid in git, fix the copy the message names by hand: commit and push the fix while the PR is open, or fix it in place without committing if the PR already merged.
 - **Open PR with uncommitted code outside the task folder:** commit and push it to the PR branch, or revert it.
 - **Worktree off the PR branch or behind it:** run the `git checkout` or `git pull` command the message prints. If the worktree has diverged from `origin/<branch>`, reconcile without dropping local commits and push before retrying.
 - **Main-checkout task-folder edits, or ignored files obstructing a carried folder:** move the edits into the worktree or revert them, and move the obstructing files aside.

@@ -119,7 +119,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
     }
 
     for (const state of ['open', 'merged'] as const) {
-        for (const damage of ['deleted', 'invalid', 'committed invalid', 'missing phases', 'null phases', 'non-object phases', 'string phase entry'] as const) {
+        for (const damage of ['deleted', 'invalid', 'committed invalid', 'missing phases', 'null phases', 'non-object phases', 'string phase entry', 'untracked invalid', 'staged new invalid'] as const) {
             void test(`red-first AC-10: ${state} PR refuses ${damage} status`, async () => {
                 await withShipTempDir('ship-status-', async dir => {
                     const f = prepareWorktreeShipFixture(dir, [id], { merged: state === 'merged', syncBase: state !== 'merged' ? false : damage !== 'deleted' });
@@ -133,11 +133,19 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
                         writeRel(f.worktreeDir, status, JSON.stringify(document));
                     }
                     if (damage === 'committed invalid') gitIn(f.worktreeDir, 'commit', '-am', 'invalid status');
+                    if (damage === 'untracked invalid' || damage === 'staged new invalid') {
+                        gitIn(f.worktreeDir, 'rm', '-q', '--cached', status);
+                        gitIn(f.worktreeDir, 'commit', '-qm', 'untrack status');
+                        writeRel(f.worktreeDir, status, '{bad JSON\n');
+                        if (damage === 'staged new invalid') gitIn(f.worktreeDir, 'add', status);
+                    }
                     const before = checkoutState(f.localDir);
                     const result = await ship(f);
                     assertWorktreeShipRefused(f, before, result, /status\.json[\s\S]*is unusable/);
                     assert.doesNotMatch(result.stderr, /\n\s+at |SyntaxError:/);
-                    assert.match(result.stderr, damage === 'committed invalid' ? /Fix the file and commit it/ : /Restore it from git/);
+                    assert.match(result.stderr, damage === 'committed invalid' ? /Fix the file and commit it/
+                        : damage === 'untracked invalid' || damage === 'staged new invalid' ? /HEAD has no copy[\s\S]*repair or recreate it by hand/ : /Restore it from git/);
+                    if (damage === 'untracked invalid' || damage === 'staged new invalid') assert.doesNotMatch(result.stderr, /checkout HEAD --/);
                 });
             });
         }

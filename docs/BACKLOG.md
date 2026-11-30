@@ -220,11 +220,6 @@
   - **Docs (post-ship)**: the README part was fixed in the pre-3.24.0 docs audit. `docs/decisions.md` §"Worktree-canonical task state from implement onward" should record the one-shot carry and the merged-state main-checkout gate.
   - **Effort**: `S` for C1, C2 and the docs; `S`–`M` for R1, since it changes the base-divergence contract.
 
-- [ ] **Align two operator hints with their parsers** *(filed 2026-11-30 from the pre-3.24.0 docs audit; the docs side was fixed there, these need `src/` changes)*
-  - **QA prompt follow-up forms**: the Follow-ups instructions in `src/orchestrator/prompts/templates/qa.md` say any URL or Markdown link counts as tracked. `classifyTracked()` in `src/orchestrator/followups.ts` accepts only `dropped`, `post-ship`, a bare http(s) URL with no whitespace, a bare `#<digits>`, a `[label](destination)` link with no title and no spaces or parentheses in the destination, or `task:<id>`. Anything else is `untracked`, so `--ship` lists an already-filed item as open. Align the prompt with the forms the `done.md` template and the canon-pipeline skill now list; check `tests/run-task-prompts.test.ts` for pinned text.
-  - **`--ship` unusable-`status.json` hint**: `readLiveShipStatus()` in `src/orchestrator/main.ts` suggests `git checkout HEAD -- <path>` whenever the worktree copy is dirty, including when it was never committed, where that command fails. Detect the untracked case and say to repair or recreate the file. Add a row to the ship worktree-state tests.
-  - **Effort**: `S`.
-
 ## 📦 Distribution & Portability
 
 - [ ] **Stop committing `dist/`** *(added 2026-10-25)*. `dist/` is tracked so that `npm install -g <git-url>` works. npm Trusted Publishing is now the primary install path. Tracking it also has a recurring cost: when `main` advances, a task branch that merges cleanly can still fail CI's "committed `dist/` matches a fresh build" step, because esbuild renumbers identifiers in the merged build (seen on PR #126). Once `dist/` stops being tracked, that whole failure class disappears; the remaining check is CI testing the merged tree.

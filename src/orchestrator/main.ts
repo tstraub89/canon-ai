@@ -2587,11 +2587,14 @@ function readLiveShipStatus(cwd: string, taskId: string): StatusJson {
     try {
         return readValidatedShipStatus(file, taskId);
     } catch (error) {
-        const dirty = splitGit.gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-z', '--', rel);
-        const recovery = dirty.ok && !dirty.stdout
-            ? 'Fix the file and commit it if the PR has not merged. Push the fix if the PR is open. ' +
-                'If the PR already merged, fix the worktree copy in place without committing.'
-            : `Restore it from git (\`git -C ${splitState.shellQuoteArg(cwd)} checkout HEAD -- ${rel}\`).`;
+        const inHead = splitGit.gitSafeAtRaw(cwd, 'cat-file', '-e', `HEAD:${rel}`).ok;
+        const dirty = splitGit.gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', rel);
+        const recovery = !inHead
+            ? 'HEAD has no copy of it to restore: repair or recreate it by hand, or restore a known-good version from an earlier commit if one exists.'
+            : dirty.ok && !dirty.stdout
+                ? 'Fix the file and commit it if the PR has not merged. Push the fix if the PR is open. ' +
+                    'If the PR already merged, fix the worktree copy in place without committing.'
+                : `Restore it from git (\`git -C ${splitState.shellQuoteArg(cwd)} checkout HEAD -- ${rel}\`).`;
         return splitCli.die(`--ship aborted: ${file} is unusable (${shipErrorText(error)}). ${recovery} Then re-run --ship.`);
     }
 }
