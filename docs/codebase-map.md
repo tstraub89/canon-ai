@@ -42,7 +42,7 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | Validation gates and diff checks | `src/orchestrator/validation.ts` | Handoff validation, diff cross-checks, done.md salvage helpers |
 | `canon watch` command | `src/cli/commands/watch.ts` | Blocking observer for detached runs — attach-time + idle classification, `--until`, `--timeout`, `--follow` |
 | `canon stop` command | `src/cli/commands/stop.ts` | Gracefully terminates detached run; SIGTERM → SIGKILL; CASE A–D pid selection |
-| `canon doctor` command | `src/cli/commands/doctor.ts` | Point-in-time health check: active orchestrators, stale heartbeats, worktree state, task-quality-log header, main-checkout `.canon/config.json` `codex` section validity (`checkCodexConfig`), and canon discovery nudge (warns when neither file exists or neither mentions canon) |
+| `canon doctor` command | `src/cli/commands/doctor.ts` | Point-in-time health check: active orchestrators, stale heartbeats, worktree state, task-quality-log header, main-checkout `.canon/config.json` `codex` section validity (`checkCodexConfig`), Linux Codex sandbox network access (`checkCodexSandboxNetwork`), and canon discovery nudge (warns when neither file exists or neither mentions canon) |
 | `canon init` / `canon upgrade` | `src/cli/commands/init.ts`, `src/cli/commands/upgrade.ts` | Scaffold and refresh `CANON_OWNED` files, the `.gitignore` block and npm script entries |
 | Canon runtime `.gitignore` block | `src/lib/canon-block.ts`, `src/cli/commands/init.ts`, `src/cli/commands/upgrade.ts`, `src/cli/commands/doctor.ts` | canon manages a `# canon:start`/`# canon:end` block in `.gitignore`; `canon upgrade` refreshes it. |
 | CLI entrypoint + dispatch | `src/cli/index.ts` | `printHelp()` (command summary only; each command's usage lives with its declaration), top-level `switch` dispatch for all `canon` commands |
@@ -184,7 +184,7 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | TypeScript config (strict, ES2022, NoEmit) | `tsconfig.json` | `src/`, `tests/`, and the remaining `scripts/**/*.d.ts` tooling declaration |
 | Claude permissions, SessionStart and PreToolUse guard registration | `.claude/settings.json` | Auto-shows in-progress tasks at session start; guard registration is opt-in |
 | Claude Code guard hook | `.claude/hooks/canon-guard.mjs` | PreToolUse deny for `status.json` writes, piped `canon run` / `canon watch` and run-log polling, and every `gh pr merge` of a task PR (any strategy); registration snippet `RECOMMENDED_GUARD_HOOKS` in `src/cli/commands/doctor.ts` |
-| Codex sandbox baseline | `src/orchestrator/agents/codex.ts` | Workspace-write sandbox applies to fresh and resumed exec |
+| Codex sandbox baseline | `src/orchestrator/agents/codex.ts` | Workspace-write sandbox applies to fresh and resumed exec; cold review (`codex exec review`) has no sandbox override |
 | Custom canon hooks (placeholder) | `.canon/hooks/README.md` | |
 | Git ignores | `.gitignore` | |
 | Contributor git-hooks setup | `scripts/install-git-hooks.mjs` | One-time `npm run hooks` wrapper for contributors; skips gracefully when no `.git/` is present |

@@ -34,7 +34,12 @@ In mixed mode, headless Codex runs, fresh or resumed, use the workspace-write sa
 (writes confined to the worktree and temp directories; network off unless your Codex config enables it)
 — appropriate for the checks an `implement` phase typically runs (lint,
 type-check, unit tests, build). In `claude` mode these checks run in Claude
-sessions without that sandbox.
+sessions without that sandbox. On Linux, network off also blocks Unix-domain
+sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail
+with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in
+`~/.codex/config.toml` to fix this; that also enables network access. The
+`codex exec review` cold-review lens has no sandbox override and follows your
+own Codex sandbox settings.
 
 ## Project config (config.json)
 

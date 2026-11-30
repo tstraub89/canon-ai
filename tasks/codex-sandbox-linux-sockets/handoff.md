@@ -1,157 +1,90 @@
 # Implementation Handoff: codex-sandbox-linux-sockets
 
-> Author: implementer | Spec: `tasks/codex-sandbox-linux-sockets/spec.md` | Plan: `tasks/codex-sandbox-linux-sockets/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
+> Author: Codex | Spec: `tasks/codex-sandbox-linux-sockets/spec.md` | Plan: `tasks/codex-sandbox-linux-sockets/plan.md`
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
-
-## Canon Governance
-
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
-| Field | Source |
-|---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-Codex CLI applies in mixed mode only.
+| `src/cli/commands/doctor.ts`, `tests/cli.test.ts`, `dist/cli/index.js` | Added the Linux Codex sandbox network check and tests; the parser now ignores TOML multiline-string contents while preserving settings after the closing delimiter; rebuilt the CLI. |
+| `package.json`, `tests/sync-canon-templates.test.ts` | Changed template sync commands and subprocess harness to `node --import tsx`; the git hook still invokes `npm run sync-templates -- --stage`. |
+| `README.md`, `.canon/README.md`, `templates/.canon/README.md` | Documented the Linux socket behavior and fix, provider-specific doctor check, and cold-review exception; synchronized the template pair. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md`, `docs/codebase-map.md`, `docs/architecture.md` | Updated provider-check, sandbox-baseline, and template-sync command restatements; synchronized the managed mirror. |
+| `tasks/codex-sandbox-linux-sockets/done.md`, `tasks/codex-sandbox-linux-sockets/handoff.md`, `tasks/codex-sandbox-linux-sockets/lessons.md`, `tasks/codex-sandbox-linux-sockets/metrics.md`, `tasks/codex-sandbox-linux-sockets/notes.md`, `tasks/codex-sandbox-linux-sockets/plan.md`, `tasks/codex-sandbox-linux-sockets/pr-body.md`, `tasks/codex-sandbox-linux-sockets/quality-log.md`, `tasks/codex-sandbox-linux-sockets/review-cold-codex-run-1.md`, `tasks/codex-sandbox-linux-sockets/review-cold-codex-run-2.md`, `tasks/codex-sandbox-linux-sockets/review-cold-codex.md`, `tasks/codex-sandbox-linux-sockets/review-prior-1.md`, `tasks/codex-sandbox-linux-sockets/review.md`, `tasks/codex-sandbox-linux-sockets/spec-review.md`, `tasks/codex-sandbox-linux-sockets/spec.md`, `tasks/codex-sandbox-linux-sockets/status.json` | Task artifacts committed on the branch or dirty in the worktree. This includes the human amendment and reroute plan, pipeline review/state artifacts, notes, and this handoff. |
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+Warn mixed-provider Linux users when the Codex workspace-write sandbox config does not enable network access, because the same setting controls Unix-domain sockets used by Node subprocess output. Keep sandbox policy with the adopter, and use `node --import tsx` for template-sync execution to avoid the `tsx` CLI IPC socket. The amendment closes a false-pass path where TOML multiline-string contents looked like active settings.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| The warning-row test matches doctor’s rendered `!` marker instead of `⚠`. | End-to-end output showed `!` is the marker `printCheck` emits. | None. |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | `tests/cli.test.ts` calls the check on Linux for table and top-level dotted forms, unrelated tables before and after, and comments on the setting header/value. |
+| AC-2 | Met | Missing, false, wrong-table, wrong dotted scope, string value, missing-file, and unreadable-file cases warn and assert all four required detail fragments. |
+| AC-3 | Met | Injected `darwin` and `win32` platforms return no check. |
+| AC-4 | Met | Built-CLI Claude-mode test runs on every platform and asserts no row; mixed-mode Linux test asserts the warning and exit 0. The mixed-mode leg skips only off Linux. |
+| AC-5 | Met | Both scripts use `node --import tsx`; both script subprocess paths in the test harness do likewise; template sync check and hook test pass. |
+| AC-6 | Met | Package-script guard passes now; its red run against the pre-change script is in Red-First Evidence. No `node_modules/.bin/tsx` references remain under tests/scripts. |
+| AC-7 | Met | Source grep matches only the sandbox-network parser/check in `src/cli/commands/doctor.ts`; `src/orchestrator/agents/codex.ts` and argv-pinning tests are unchanged. |
+| AC-8 | Met | All listed user-facing and operator documentation restatements are updated; both managed template pairs match their source files. |
+| AC-9 | Met | `npm run build` passed; the only `dist/` change is `dist/cli/index.js`. |
+| AC-10 | Met | Triple-single, triple-double, dotted-key, and unterminated string contents do not count as active settings. Warn detail assertions cover each config case. |
+| AC-11 | Met | Settings after closed multiline values pass, including single-line triple-quoted values, trailing close-line comments, and comment lines mentioning a delimiter. |
+| AC-12 | Met | `parseCodexProjectTrust` has no diff; its existing `tests/cli.test.ts` tests passed unmodified in the full CLI test run. |
 
 ## Edge Cases Considered
 
-- ...
+- Only literal `true` in `[sandbox_workspace_write]`, or as a top-level dotted key before any table header, passes.
+- Multiline `'''` and `"""` content is ignored; escaped characters are skipped when locating a basic-string close. An unterminated multiline value remains open through EOF and therefore warns.
+- Delimiters inside single-line quoted strings and comments do not open a multiline value. A string that opens and closes on one line leaves parsing active for later lines.
+- The parser intentionally does not handle every TOML escape edge (for example escaped `\"""`); a misjudged close can only cause a warning, not a false pass for the amendment cases.
+- `parseCodexProjectTrust` retains its prior multiline-string blind spot as specified by AC-12 and the amendment Non-Goals.
+- The current execution environment allowed piped Node subprocess output. The documented `EPERM` failure was not reproduced in this run.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- `[pipeline]` `tasks/codex-sandbox-linux-sockets/status.json` and other task artifacts contain orchestrator/review state changes present before or during reroute; they are recorded in Changes and were not independently rewritten except for `notes.md` and this handoff.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-6 | `node --test --import ./tests/md-loader-register.mjs --import tsx tests/cli.test.ts` | `7b0ba2da0e86ed08485a89f45cf12c220d22e846` | Structural test failed on `sync-templates` (`tsx scripts/sync-canon-templates.mjs`). | Full `npm test` passed after the package-script change. |
+| AC-10 | `node --import tsx --test --test-name-pattern='checkCodexSandboxNetwork\|sandbox network parser' tests/cli.test.ts` | `849c8f3e6d3bb26ec028915b8a380d06171aef68` | New warn and direct-parser tests failed because multiline content returned `pass` / `true`; AC-11 closed-string pass cases passed on the old parser. | Focused parser tests passed after multiline tracking; full `npm test` passed. |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `tests/cli.test.ts`: AC-1/2 tests assert concrete pass/warn values and four warning substrings; AC-3 injects each platform; AC-4 checks doctor output and exit status; AC-6 asserts each package script does not invoke the CLI; AC-10/11 tests assert multiline false-pass rejection and later real-setting recognition. The AC-6 red run is above. The AC-10 red run failed with actual `pass`/`true` on string contents. Mutation checks confirmed removing multiline-open tracking makes AC-10 fail again, and never resetting the close state makes AC-11 pass cases warn. `tests/sync-canon-templates.test.ts` exercises real script and hook subprocesses. |
+| Restatement sweep | Searched `workspace-write sandbox`, `network_access`, `sandbox_workspace_write`, `codex project trust`, `tsx scripts/sync-canon-templates`, `sync-templates:check`, `Codex sandbox baseline`, and `codex exec review`. Updated every required hit in the affected README, `.canon` README and mirror, pipeline docs and mirror, codebase map, architecture, package scripts, tests, and doctor check. `docs/decisions.md` and `docs/patterns.md` remain unchanged per the original spec's Decision §3. |
+| Sibling parity | Checked fresh/resumed Codex sandbox documentation and cold review (no sandbox override); mixed/Claude/invalid provider gating; Linux and non-Linux behavior; table and dotted config forms; basic and literal multiline strings; both sync scripts and both subprocess harness paths. `parseCodexProjectTrust` remains unchanged. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run lint` | Pass | |
+| `npm run type-check` | Pass | |
+| `npm test` | Pass | 2,472 passed, 0 failed, 1 skipped. |
+| `node --test --import ./tests/md-loader-register.mjs --import tsx tests/cli.test.ts` | Pass | 236 passed, 0 failed; includes unchanged trust-parser tests. |
+| `npm run build` | Pass | Only `dist/cli/index.js` changed under `dist/`. |
+| `npm run sync-templates:check` | Pass | `All canon-managed files in sync`. |
+| `npm run docs-refs-check` | Pass | `All refs OK` after this handoff rewrite. |
+| `git grep -n -E 'network_access\|sandbox_workspace_write' -- src` | Pass | Only `src/cli/commands/doctor.ts` matched. |
+| `git grep -n 'node_modules/.bin/tsx' -- tests scripts` | Pass | No matches. |
+| `git diff --name-only -- dist` | Pass | `dist/cli/index.js` only. |
+| `git diff --check` | Pass | |
 
 ## Ready for Review
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
-
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
-
-### Changes
-
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
-| File | What Changed |
-|---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
-
-### Findings addressed
-
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
-
-### AC deltas (if any)
-
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
-
-### Self-Check
-
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
-| Check | Evidence |
-|---|---|
-
-### Re-run validation (only checks that re-ran)
-
-| Check | Result | Notes |
-|---|---|---|
-| `<lint>` | Pass | |
--->
+- [x] All spec ACs met (see AC Coverage table above)
+- [x] All applicable validation checks pass
+- [x] All deviations from plan documented with rationale

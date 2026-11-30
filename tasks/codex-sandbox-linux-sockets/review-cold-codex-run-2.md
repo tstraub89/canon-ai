@@ -1,0 +1,3 @@
+<!-- round=2 reviewed_sha=85f9564a487629cf469dd905166db1ac14cf77d8 scope=delta base=d33bc4733dc49a83ada467b9365a29b4f38fbc15 reason="delta" -->
+
+The changes address the recorded review findings: the README continuation is restored, the Claude-mode doctor test now runs on every platform, and warning details are asserted for missing and unreadable config files. The doctor check registration remains gated on whether Codex is required.

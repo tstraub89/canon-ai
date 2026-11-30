@@ -494,6 +494,87 @@ export function parseCodexProjectTrust(tomlContent: string): Map<string, string>
     return result;
 }
 
+/** Loose parse of sandbox_workspace_write.network_access; accepts only literal true. */
+export function parseCodexSandboxNetworkAccess(tomlContent: string): boolean {
+    let inSandboxWorkspaceWrite = false;
+    let seenHeader = false;
+    let multiline: "'''" | '"""' | null = null;
+    for (const line of tomlContent.split('\n')) {
+        if (multiline) {
+            if (findTomlMultilineClose(line, 0, multiline) < 0) continue;
+            multiline = null;
+            continue;
+        }
+        const trimmed = line.trim();
+        if (trimmed.startsWith('[')) {
+            seenHeader = true;
+            inSandboxWorkspaceWrite = /^\[sandbox_workspace_write\]\s*(?:#.*)?$/.test(trimmed);
+            continue;
+        }
+        if (!seenHeader && /^sandbox_workspace_write\.network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+        if (inSandboxWorkspaceWrite && /^network_access\s*=\s*true\s*(?:#.*)?$/.test(trimmed)) return true;
+        multiline = findTomlMultilineOpening(line);
+    }
+    return false;
+}
+
+type TomlMultilineDelimiter = "'''" | '"""';
+
+function findTomlMultilineClose(line: string, start: number, delimiter: TomlMultilineDelimiter): number {
+    for (let index = start; index <= line.length - delimiter.length; index++) {
+        if (delimiter === '"""' && line[index] === '\\') {
+            index++;
+            continue;
+        }
+        if (line.startsWith(delimiter, index)) return index;
+    }
+    return -1;
+}
+
+function findTomlMultilineOpening(line: string): TomlMultilineDelimiter | null {
+    for (let index = 0; index < line.length;) {
+        if (line[index] === '#') return null;
+        const delimiter: TomlMultilineDelimiter | null = line.startsWith("'''", index)
+            ? "'''"
+            : line.startsWith('"""', index) ? '"""' : null;
+        if (delimiter) {
+            const close = findTomlMultilineClose(line, index + delimiter.length, delimiter);
+            if (close < 0) return delimiter;
+            index = close + delimiter.length;
+            continue;
+        }
+
+        const quote = line[index];
+        if (quote === '"' || quote === "'") {
+            index++;
+            while (index < line.length && line[index] !== quote) {
+                if (quote === '"' && line[index] === '\\') index++;
+                index++;
+            }
+            if (index < line.length) index++;
+            continue;
+        }
+        index++;
+    }
+    return null;
+}
+
+export function checkCodexSandboxNetwork(
+    platform: string = process.platform,
+    configPath: string = join(homedir(), '.codex', 'config.toml'),
+): Check | null {
+    if (platform !== 'linux') return null;
+    const label = 'codex sandbox network (Linux)';
+    let enabled = false;
+    try { enabled = parseCodexSandboxNetworkAccess(readFileSync(configPath, 'utf8')); } catch { /* missing/unreadable config warns */ }
+    if (enabled) return { label, status: 'pass', detail: `network_access = true in ${configPath}` };
+    return {
+        label,
+        status: 'warn',
+        detail: "In canon's headless Codex runs on Linux, Node subprocesses' piped output and Unix sockets (such as the tsx CLI's IPC pipe) fail with EPERM, so validation that spawns them can fail inside implement. Fix: set network_access = true under [sandbox_workspace_write] in ~/.codex/config.toml. That setting also enables network access for those runs.",
+    };
+}
+
 function safeRealpathOrSelf(target: string): string {
     try { return realpathSync(target); } catch { return target; }
 }
@@ -887,8 +968,10 @@ export function doctorCmd(args: string[]): void {
         checkQualityLog(cwd),
     ];
 
+    const codexSandboxNetwork = requiredAgents.has('codex') ? checkCodexSandboxNetwork() : null;
     const configChecks: Check[] = [
         ...(requiredAgents.has('codex') ? [checkCodexProjectTrust(cwd)] : []),
+        ...(codexSandboxNetwork ? [codexSandboxNetwork] : []),
         checkRecommendedPermissions(cwd),
         checkGuardHook(cwd),
         checkLocalSettingsGitignored(cwd),

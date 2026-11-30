@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import * as syncCanonTemplatesRaw from '../scripts/sync-canon-templates.mjs';
 import { CANON_GITIGNORE_BLOCK } from '../src/lib/canon-block.js';
@@ -20,7 +21,7 @@ const syncCanonTemplates = syncCanonTemplatesRaw as unknown as SyncCanonTemplate
 const internalOnlyTemplateBasenames = syncCanonTemplates.INTERNAL_ONLY_TEMPLATE_BASENAMES;
 
 const scriptPath = path.resolve('scripts/sync-canon-templates.mjs');
-const tsxBin = path.resolve(process.platform === 'win32' ? 'node_modules/.bin/tsx.cmd' : 'node_modules/.bin/tsx');
+const tsxLoader = pathToFileURL(path.resolve('node_modules/tsx/dist/loader.mjs')).href;
 
 function withTempDir(run: (root: string) => void): void {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-canon-templates-'));
@@ -62,7 +63,7 @@ function seedCanonFixture(root: string): void {
 }
 
 function runCheckCli(root: string) {
-    return spawnSync(tsxBin, [scriptPath, '--check'], {
+    return spawnSync(process.execPath, ['--import', tsxLoader, scriptPath, '--check'], {
         cwd: root,
         encoding: 'utf8',
     });
@@ -222,7 +223,7 @@ void test('pre-commit hook stages templates changes into the same git commit', (
         fs.writeFileSync(hookPath, [
             '#!/bin/sh',
             'set -eu',
-            `"${tsxBin}" "${scriptPath}" --stage`,
+            `"${process.execPath}" --import "${tsxLoader}" "${scriptPath}" --stage`,
             '',
         ].join('\n'), 'utf8');
         fs.chmodSync(hookPath, 0o755);

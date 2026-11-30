@@ -48,6 +48,8 @@ import {
     formatAge,
     parseClaudeVersion,
     parseCodexProjectTrust,
+    checkCodexSandboxNetwork,
+    parseCodexSandboxNetworkAccess,
     MIN_CLAUDE_VERSION,
     RECOMMENDED_ALLOW,
     RECOMMENDED_GUARD_HOOKS,
@@ -1844,7 +1846,118 @@ void test('guardHookNotice reports an unregistered or partially registered hook'
     });
 });
 
+// ── Codex sandbox network check ─────────────────────────────────────────────
+
+void test('package scripts do not invoke the tsx CLI binary', () => {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+    const tsxCliInvocation = /(^|;|&&|\|\||\||\bnpx\s+|\bnpm\s+exec\s+)\s*tsx\b/;
+    for (const [name, script] of Object.entries(packageJson.scripts)) {
+        assert.doesNotMatch(script, tsxCliInvocation, `package.json script ${name} invokes the tsx CLI`);
+    }
+});
+
+void test('Codex sandbox network parser accepts scoped and top-level dotted true values', () => {
+    assert.equal(parseCodexSandboxNetworkAccess('[sandbox_workspace_write]\nnetwork_access = true'), true);
+    assert.equal(parseCodexSandboxNetworkAccess('sandbox_workspace_write.network_access = true'), true);
+    assert.equal(parseCodexSandboxNetworkAccess('[projects."/before"]\ntrust_level = "trusted"\n[sandbox_workspace_write] # setting\nnetwork_access = true # enabled\n[projects."/after"]\ntrust_level = "trusted"'), true);
+});
+
+void test('checkCodexSandboxNetwork passes for supported true forms and commented TOML tables', () => {
+    withTempDir(dir => {
+        const configs = [
+            '[sandbox_workspace_write]\nnetwork_access = true',
+            'sandbox_workspace_write.network_access = true',
+            '[projects."/before"]\ntrust_level = "trusted"\n[sandbox_workspace_write] # setting\nnetwork_access = true # enabled\n[projects."/after"]\ntrust_level = "trusted"',
+            "x = '''\nignored\n'''\n[sandbox_workspace_write]\nnetwork_access = true",
+            'x = """\nignored\n"""\n[sandbox_workspace_write]\nnetwork_access = true',
+            'x = """abc"""\n[sandbox_workspace_write]\nnetwork_access = true',
+            "x = '''abc'''\n[sandbox_workspace_write]\nnetwork_access = true",
+            "x = '''\nignored\n'''  # done\n[sandbox_workspace_write]\nnetwork_access = true",
+            "# comment mentions ''' but does not open a string\n[sandbox_workspace_write]\nnetwork_access = true",
+        ];
+        for (const [index, contents] of configs.entries()) {
+            const configPath = path.join(dir, `pass-${index}.toml`);
+            fs.writeFileSync(configPath, contents);
+            assert.equal(checkCodexSandboxNetwork('linux', configPath)?.status, 'pass');
+        }
+    });
+});
+
+void test('checkCodexSandboxNetwork warns unless the Linux setting is literal true in the right scope', () => {
+    withTempDir(dir => {
+        const warnContents = [
+            '',
+            '[sandbox_workspace_write]\nnetwork_access = false',
+            '[projects."/x"]\nnetwork_access = true',
+            '[sandbox_workspace_write.other]\nnetwork_access = true',
+            '[projects."/x"]\nsandbox_workspace_write.network_access = true',
+            '[sandbox_workspace_write]\nnetwork_access = "true"',
+            "developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true\n'''",
+            'developer_instructions = """\n[sandbox_workspace_write]\nnetwork_access = true\n"""',
+            'x = """\nsandbox_workspace_write.network_access = true\n"""',
+            "developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true",
+        ];
+        const assertWarningDetail = (result: ReturnType<typeof checkCodexSandboxNetwork>): void => {
+            assert.equal(result?.status, 'warn');
+            for (const expected of ['network_access = true', '[sandbox_workspace_write]', 'EPERM', 'also enables network access']) {
+                assert.ok(result?.detail?.includes(expected), `warning omitted ${expected}`);
+            }
+        };
+        for (const [index, contents] of warnContents.entries()) {
+            const configPath = path.join(dir, `config-${index}.toml`);
+            fs.writeFileSync(configPath, contents);
+            assertWarningDetail(checkCodexSandboxNetwork('linux', configPath));
+        }
+        const missing = checkCodexSandboxNetwork('linux', path.join(dir, 'missing.toml'));
+        assertWarningDetail(missing);
+        const directoryPath = path.join(dir, 'config-dir');
+        fs.mkdirSync(directoryPath);
+        assertWarningDetail(checkCodexSandboxNetwork('linux', directoryPath));
+    });
+});
+
+void test('sandbox network parser ignores settings inside multiline strings', () => {
+    assert.equal(parseCodexSandboxNetworkAccess("developer_instructions = '''\n[sandbox_workspace_write]\nnetwork_access = true\n'''"), false);
+    assert.equal(parseCodexSandboxNetworkAccess('developer_instructions = """\n[sandbox_workspace_write]\nnetwork_access = true\n"""'), false);
+    assert.equal(parseCodexSandboxNetworkAccess('x = """\nsandbox_workspace_write.network_access = true\n"""'), false);
+    assert.equal(parseCodexSandboxNetworkAccess("x = '''\nignored\n'''\n[sandbox_workspace_write]\nnetwork_access = true"), true);
+});
+
+void test('checkCodexSandboxNetwork is absent off Linux', () => {
+    for (const platform of ['darwin', 'win32']) assert.equal(checkCodexSandboxNetwork(platform, '/does/not/matter'), null);
+});
+
 // ── parseCodexProjectTrust ──────────────────────────────────────────────────
+
+void test('doctor provider gating hides Codex sandbox check in Claude mode on every platform', () => {
+    withTempDir(dir => {
+        const binDir = path.join(dir, 'bin');
+        const homeDir = path.join(dir, 'home');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(homeDir);
+        writeExecutable(binDir, 'claude', ['echo "2.1.72 (Claude Code)"']);
+        writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
+        const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        const claude = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'claude' } });
+        assert.equal(claude.status, 0, claude.stderr);
+        assert.doesNotMatch(claude.stdout, /codex sandbox network/);
+    });
+});
+
+void test('doctor mixed provider warns about Codex sandbox network on Linux', { skip: process.platform !== 'linux' }, () => {
+    withTempDir(dir => {
+        const binDir = path.join(dir, 'bin');
+        const homeDir = path.join(dir, 'home');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(homeDir);
+        writeExecutable(binDir, 'claude', ['echo "2.1.72 (Claude Code)"']);
+        writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
+        const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        const mixed = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'mixed' } });
+        assert.equal(mixed.status, 0, mixed.stderr);
+        assert.match(mixed.stdout, /!.*codex sandbox network \(Linux\)/);
+    });
+});
 
 void test('parseCodexProjectTrust: extracts project paths and trust levels', () => {
     const config = [
