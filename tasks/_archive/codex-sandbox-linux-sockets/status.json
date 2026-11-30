@@ -1,7 +1,7 @@
 {
   "id": "codex-sandbox-linux-sockets",
   "title": "Warn about Codex's Linux sandbox blocking Node subprocess output",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-11-29",
   "updated": "2026-11-30",
   "branch": "task/codex-sandbox-linux-sockets",
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },

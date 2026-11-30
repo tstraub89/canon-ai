@@ -163,3 +163,11 @@ A dirt classifier that compares working content with HEAD calls a file clean whe
 *(date 2026-11-29, source: ship-refuses-dirty-worktree)*
 
 The first design for carrying worktree task-folder edits into an archive compared paths by hand: a per-path (mode, blob) comparison, a mirror that copied and deleted files, and a same-copy test for leftovers. Spec review and then code review found a new edge case in nearly every round, including case-only names, obstructions, ignored and sparse paths, CRLF filters, and renames. The redesign built a temporary index from the worktree's `HEAD`, staged the folder with `git add -A`, and applied a `git diff-tree --binary --full-index --no-renames` patch with `git apply --check` first. That removed the whole class of path-comparison bugs instead of adding a per-case guard. Prevention: when a change must move uncommitted state from one checkout to another, look first for a git plumbing command that already produces the diff (`diff-tree`, a temporary `GIT_INDEX_FILE`, `apply --check`) and avoid re-deriving clean, ignore, mode and filter rules in project code. Pin the git config that changes output (`--no-ext-diff`, `--no-textconv`, `--whitespace=nowarn`). Canonical example: the carry patch in `src/orchestrator/main.ts`.
+
+---
+
+### Skip only the leg a platform gate excludes, never the whole test
+
+*(date 2026-11-30, source: codex-sandbox-linux-sockets)*
+
+A doctor test mixed two legs: a Claude-mode check the spec required on every platform, and a mixed-mode check that really needed Linux. The whole test got a `skip` on non-Linux hosts, so the required leg silently stopped running on macOS and Windows. Only the mixed-mode leg was allowed to skip, and code review caught it as a correctness bug. Prevention: when an AC says only one part of a test depends on the platform, split the test so the platform skip covers that part alone, and check that the unconditional part still runs on every platform. Canonical example: the provider-gating tests for the Codex sandbox network check in `tests/cli.test.ts`, which were split in iteration 2.
