@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [3.24.1] — 2026-11-30
+
+### Fixed
+
+- **QA records follow-up references in a form `--ship` recognizes.** The QA prompt used to allow any URL or Markdown link in the Follow-ups Tracked column, so a titled link or a URL with spaces made `--ship` list an already-filed item as still open. It now lists only the accepted forms: a bare `http(s)://` URL, a `[label](url)` link with no title, `#<n>`, or `task:<id>`.
+- **`--ship` gives a working fix for an unusable `status.json` that isn't in the last commit.** When the worktree's `status.json` is untracked or newly staged, `--ship` used to suggest `git checkout HEAD -- …`, which fails there. It now says to repair or recreate the file, or restore it from an earlier commit.
+
 ## [3.24.0] — 2026-11-30
 
 ### Added
