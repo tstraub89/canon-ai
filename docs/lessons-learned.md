@@ -171,3 +171,11 @@ The first design for carrying worktree task-folder edits into an archive compare
 *(date 2026-11-30, source: codex-sandbox-linux-sockets)*
 
 A doctor test mixed two legs: a Claude-mode check the spec required on every platform, and a mixed-mode check that really needed Linux. The whole test got a `skip` on non-Linux hosts, so the required leg silently stopped running on macOS and Windows. Only the mixed-mode leg was allowed to skip, and code review caught it as a correctness bug. Prevention: when an AC says only one part of a test depends on the platform, split the test so the platform skip covers that part alone, and check that the unconditional part still runs on every platform. Canonical example: the provider-gating tests for the Codex sandbox network check in `tests/cli.test.ts`, which were split in iteration 2.
+
+---
+
+### A spec-blind review's diff range must exclude the task's own committed artifacts, not assume they stay uncommitted
+
+*(date 2026-12-02, source: gemini-provider)*
+
+A rule in `docs/patterns.md` said a code_review diff naturally excludes task artifacts, because they stay uncommitted until the QA-end commit. That holds on the first pass only. A `--reroute` after QA leaves the artifacts committed inside the next review range, so a cold reviewer given the raw diff sees the spec and handoff. Four review rounds then found the same leak at new sites: the cold file list, the cold diff command, two cold-Claude retrieval commands, and the injected diffs. Each per-site fix moved the gap. Prevention: when a rule depends on a workflow ordering (here, when a file gets committed), list the paths that can reach the diff under each route, not only the normal one, and put the exclusion in one shared helper that every spec-blind diff surface calls. Grep for each surface (`git diff`, `getScopedDiffInRange`, retrieval commands in templates) before writing the per-site fix. Canonical example: the `:(top,exclude)tasks` pathspec in the cold-Gemini renderer in `src/orchestrator/prompts/index.ts`.

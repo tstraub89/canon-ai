@@ -1,7 +1,7 @@
 {
   "id": "gemini-provider",
   "title": "Add a gemini provider that runs agy (Antigravity CLI)",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-02",
   "updated": "2026-12-02",
   "branch": "task/gemini-provider",
@@ -63,7 +63,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
