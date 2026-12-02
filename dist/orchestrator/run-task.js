@@ -7664,6 +7664,9 @@ async function streamAgy(command, prompt, model, resumeId, cwd, label) {
   return { ...processResult, sessionId, sawResult, resultStatus, response, tokens };
 }
 async function runAgy(prompt, interactive, resumeId, model, effort, metricsContext, cwd = REPO_ROOT, wrapForResume = true, options = {}) {
+  if (interactive && !(options.hasTerminal?.() ?? (process.stdin.isTTY && process.stdout.isTTY))) {
+    die("Interactive agy requires a terminal on stdin and stdout. Re-run from a terminal or omit --interactive for headless mode.");
+  }
   const command = options.agyBinary ?? "agy";
   const safePrompt = makePromptArgSafe(prompt);
   const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;

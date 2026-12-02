@@ -1,5 +1,5 @@
 import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
-import { info, warn } from '../cli.js';
+import { die, info, warn } from '../cli.js';
 import { REPO_ROOT } from '../env.js';
 import { runCommandOrDie } from '../git.js';
 import { recordMetric } from '../metrics.js';
@@ -63,8 +63,11 @@ export async function runAgy(
     metricsContext?: AgentMetricsContext,
     cwd = REPO_ROOT,
     wrapForResume = true,
-    options: { agyBinary?: string } = {},
+    options: { agyBinary?: string; hasTerminal?: () => boolean } = {},
 ): Promise<AgentRunResult> {
+    if (interactive && !(options.hasTerminal?.() ?? (process.stdin.isTTY && process.stdout.isTTY))) {
+        die('Interactive agy requires a terminal on stdin and stdout. Re-run from a terminal or omit --interactive for headless mode.');
+    }
     const command = options.agyBinary ?? 'agy';
     const safePrompt = makePromptArgSafe(prompt);
     const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;

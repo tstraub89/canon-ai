@@ -94,7 +94,9 @@ void test('agy pins exact argv for fresh, resumed, interactive and cold invocati
         for (const [interactive, resumeId, wrap] of [
             [false, null, true], [false, 'prior', true], [false, 'prior', false], [true, null, true], [true, 'prior', true],
         ] as const) {
-            const result = await runAgy(prompt, interactive, resumeId, model, 'high', undefined, dir, wrap, { agyBinary });
+            const result = await runAgy(prompt, interactive, resumeId, model, 'high', undefined, dir, wrap, {
+                agyBinary, hasTerminal: () => interactive,
+            });
             assert.equal(result.exitCode, 0);
             const { cwd, argv } = JSON.parse(fs.readFileSync(capture, 'utf8').trim().split('\n').at(-1)!) as { cwd: string; argv: string[] };
             assert.equal(fs.realpathSync(cwd), fs.realpathSync(dir));
@@ -136,7 +138,9 @@ void test('interactive agy inherits supplied stdin and headless agy reads EOF', 
             const result = spawnSync(process.execPath, [
                 '--import', './tests/md-loader-register.mjs', '--import', 'tsx', '--input-type=module', '-e',
                 `import { runAgy } from './src/orchestrator/agents/agy.ts';
-                const result = await runAgy('input fixture', ${interactive}, null, 'gemini-4-hydrogen-high', 'high', undefined, ${JSON.stringify(dir)}, true, {agyBinary:${JSON.stringify(binary)}});
+                const result = await runAgy('input fixture', ${interactive}, null, 'gemini-4-hydrogen-high', 'high', undefined, ${JSON.stringify(dir)}, true, {
+                    agyBinary: ${JSON.stringify(binary)}, hasTerminal: () => ${interactive},
+                });
                 process.exitCode = result.exitCode;`,
             ], { input: 'hello from the parent\n', encoding: 'utf8' });
             assert.equal(result.status, 0, result.stdout + result.stderr);

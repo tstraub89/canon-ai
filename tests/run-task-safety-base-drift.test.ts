@@ -1950,3 +1950,31 @@ for (const [status, exit] of [['ERROR', '4'], ['omit', '0']] as const) {
         });
     });
 }
+
+void test('interactive Gemini spec review without a terminal stops before launching agy or recovering a stale verdict', () => {
+    withTempDir('agy-review-no-terminal-', dir => {
+        const id = 'agy-review-no-terminal';
+        const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+        const current = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        current.provider = 'gemini';
+        current.phases.spec_review!.status = 'in_progress';
+        current.phases.spec_review!.verdict = '';
+        current.phases.spec_review!.iterations_current_loop = 1;
+        current.phases.plan!.status = 'pending';
+        writeTaskStatus(fixture.tasksRoot, id, current);
+        fs.writeFileSync(path.join(fixture.tasksRoot, id, 'spec-review.md'), '# Prior review\n\n## Verdict\n\n- [x] **Approved**\n');
+
+        const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, ['-I'], {
+            FAKE_AGY_RESULT: 'omit', FAKE_AGY_EXIT: '0',
+        });
+
+        assert.equal(result.status, 1, combinedOutput(result));
+        assert.match(result.stderr, /Interactive agy requires a terminal on stdin and stdout/);
+        assert.equal(fs.existsSync(path.join(fixture.localDir, 'agent-invocations.log')), false);
+        const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        assert.equal(after.phases.spec_review?.status, 'in_progress');
+        assert.equal(after.phases.spec_review?.verdict, '');
+        assert.equal(after.phases.spec_review?.iterations_current_loop, 1);
+        assert.equal(after.phases.plan?.status, 'pending');
+    });
+});

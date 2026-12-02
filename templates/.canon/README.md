@@ -45,7 +45,7 @@ own Codex sandbox settings.
 
 In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Headless runs pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. The cold lens is read-only by prompt only. Every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) remains yours. Keep canon, git and the project's test commands allowed.
 
-Interactive runs use your saved permission and mode. Check the model agy shows because it can fall back to another model. Doctor checks the model catalog. Sign in once in an interactive `agy` session. Gemini code-review diff ranges end at the reviewed head SHA.
+Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode. Check the model agy shows because it can fall back to another model. Doctor checks the model catalog. Sign in once in an interactive `agy` session. Gemini code-review diff ranges end at the reviewed head SHA.
 
 ## Project config (config.json)
 
