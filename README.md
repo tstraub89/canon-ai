@@ -64,7 +64,7 @@ Canon is what happens when you treat those failure modes as engineering problems
 | Agent forgets a past mistake | **`docs/lessons-learned.md`** — distilled cross-task wisdom that promotes into permanent rules over time |
 | Reviews loop forever on the same disagreement | **Auto-block on runaway review loops** — per-size caps (see `pipeline-policy.ts`), escalation to human after the cap |
 | Spec drift between conversation and pipeline | **File-based handoff protocol** — every artifact lives in `tasks/<id>/`, no copy-pasting |
-| Sensitive surfaces (auth, payments) get refactored on theoretical grounds | **`delicate: true` flag** that moves spec review, implementation, and the orchestrator-run cold lens to the XL cells (the full Codex model in mixed mode) and triggers extra review discipline |
+| Sensitive surfaces (auth, payments) get refactored on theoretical grounds | **`delicate: true` flag** that moves spec review, implementation, and the orchestrator-run cold lens to the XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode) and triggers extra review discipline |
 
 ## How it works
 
@@ -97,7 +97,7 @@ The pipeline supports two tiers:
 - **Fast tier** (XS tasks that are not `delicate`): spec + plan in one Claude session; skip the `spec_review` phase, and the human gate replaces it.
 - **Full tier** (S / M / L / XL / delicate tasks): every phase runs separately, and the spec reviewer checks specs before they reach the human.
 
-`delicate: true` promotes any task to full tier and upgrades the model and effort for spec, plan, and code review, plus moves spec review, implementation, and the orchestrator-run cold lens to their XL cells (in mixed mode, the full Codex model); QA stays on its regular cells. Set it with `canon task set <task-id> delicate true`. Use it for sensitive surfaces — auth, payments, persistent storage, anything where a regression has unbounded blast radius.
+`delicate: true` promotes any task to full tier and upgrades the model and effort for spec, plan, and code review, plus moves spec review, implementation, and the orchestrator-run cold lens to their XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode); QA stays on its regular cells. Set it with `canon task set <task-id> delicate true`. Use it for sensitive surfaces — auth, payments, persistent storage, anything where a regression has unbounded blast radius.
 
 A single command runs a task end-to-end:
 
@@ -191,7 +191,7 @@ canon task new my-first-feature "Short description"
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your environment — it checks Node (24.x or 26.x; warns on other majors >= 24), git, and Claude Code versions, allowlist coverage, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local Claude settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon (see Discovery nudge below) alongside the installed templates, skills and `.canon/version`, plus the agy binary and model catalog in Gemini mode, or Codex CLI presence, codex project trust, and the Linux Codex sandbox network check when `CANON_PROVIDER` is `mixed`, empty, or unset. Doctor checks that environment setting, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
+Run `canon doctor` after install to verify your environment — it checks Node (24.x or 26.x; warns on other majors >= 24), git, and Claude Code versions, allowlist coverage, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local Claude settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon (see Discovery nudge below) alongside the installed templates, skills and `.canon/version`, plus the agy binary, the `agy` config section and the model catalog in Gemini mode, or Codex CLI presence, codex project trust, and the Linux Codex sandbox network check when `CANON_PROVIDER` is `mixed`, empty, or unset. Doctor checks that environment setting, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
 
 ### Discovery nudge (recommended)
 
@@ -347,7 +347,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | Command | What it does |
 |---|---|
 | `canon init` | Install canon into the current repo. Refuses symlinks at destination files or parent directories; replace them with regular files/directories first. |
-| `canon doctor` | Verify environment and canon setup — Node (24.x or 26.x; warns on other majors >= 24), git, Claude Code (≥ 2.1.72), Codex CLI presence, codex project trust, and the Linux Codex sandbox network check (when `CANON_PROVIDER` is `mixed`, empty, or unset), agy and its model catalog (Gemini provider), recommended-permission coverage, guard-hook registration, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon alongside the installed templates, skills and `.canon/version`. |
+| `canon doctor` | Verify environment and canon setup — Node (24.x or 26.x; warns on other majors >= 24), git, Claude Code (≥ 2.1.72), Codex CLI presence, codex project trust, and the Linux Codex sandbox network check (when `CANON_PROVIDER` is `mixed`, empty, or unset), agy, the `agy` config section and the model catalog (Gemini provider), recommended-permission coverage, guard-hook registration, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon alongside the installed templates, skills and `.canon/version`. |
 | `canon completion <shell>` | Print a completion script for bash, zsh, fish, or tcsh; see Shell completion. |
 | `canon task new <id> "Title" [--base <branch>]` | Scaffold a new task from templates |
 | `canon task status <id>` | Show full `status.json` detail for a task. |
