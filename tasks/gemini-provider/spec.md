@@ -388,6 +388,16 @@ The root `docs/pipeline-invocations.md` header is telemetry and refreshes from t
 5. Switch a task from mixed to Gemini between runs. Expected: canon reports which stored sessions it cleared and starts the Gemini roles fresh.
 6. Run one Gemini task phase in interactive mode. Expected: the Antigravity CLI opens in your terminal with the phase prompt loaded and accepts your input; it does not exit immediately with a terminal error. The model it shows is the one canon requested, not a fallback.
 
+## Amendment 1 — Gemini skips the codex section (post-QA)
+
+Gemini runs never read the `codex` section, so `canon doctor` no longer reports the Codex config check under gemini, and `canon run` startup no longer stops on a malformed `codex` section for a gemini task. Mixed, claude and unresolved-provider runs keep both checks. This resolves review nit N7.
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `tests/run-task-codex-config.test.ts` | Add a gemini startup test that ignores an invalid `codex` section |
+
 ---
 
 ## Spec Quality Checklist
