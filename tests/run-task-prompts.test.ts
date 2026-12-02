@@ -1725,23 +1725,27 @@ void test('every Gemini foreman range ends at the pinned reviewed head', () => {
     const state: PipelineState = { ...codeReviewRoundNState, provider: 'gemini' };
     const deltaBase = 'e'.repeat(40);
     const fullCommand = `git diff main...${AGY_PIN.headSha}`;
+    const deltaCommand = `git diff ${AGY_PIN.coldRange}`;
+    const taskExclusion = "-- ':(top,exclude)tasks'";
     assert.throws(() => promptCodeReview(state, 'main'), /need the pinned head SHA/);
     for (const diff of [null, { diff: 'fixture full diff', truncated: true }]) {
         const prompt = promptCodeReview(state, 'main', diff, 'No findings.', null, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
         assert.match(prompt, new RegExp(`cold-Gemini reviewed .${AGY_PIN.coldRange.replace('..', '\\.\\.')}.`));
         assert.ok(prompt.includes(fullCommand));
-        if (diff) assert.match(prompt, /Diff truncated/);
+        if (diff) {
+            assert.ok(prompt.includes(`for the omitted remainder, direct the anchored lens to \`${fullCommand}\` and the cold-Claude lens to \`${fullCommand} ${taskExclusion}\``));
+        }
         assert.ok(prompt.includes(`direct the lens to \`${fullCommand} -- <path>\``));
-        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${fullCommand}\``));
+        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${fullCommand} ${taskExclusion}\``));
     }
     for (const deltaDiff of [null, { diff: 'fixture delta', truncated: false }, { diff: 'fixture delta', truncated: true }]) {
         const prompt = promptCodeReview(state, 'main', null, 'No findings.', { scope: 'delta', base: deltaBase, reason: 'delta', deltaDiff }, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
-        assert.ok(prompt.includes(fullCommand));
+        assert.ok(prompt.includes(`Retrieve the full task diff with \`${fullCommand}\``));
         assert.ok(prompt.includes(`cold-Gemini reviewed \`${AGY_PIN.coldRange}\``));
         assert.ok(prompt.includes(deltaDiff ? `Delta diff (\`${AGY_PIN.coldRange}\`)` : `Retrieve it with \`git diff ${AGY_PIN.coldRange}\``));
         if (deltaDiff?.truncated) assert.ok(prompt.includes(`for the remainder, direct it to \`git diff ${AGY_PIN.coldRange}\``));
-        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`git diff ${AGY_PIN.coldRange}\``));
+        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${deltaCommand} ${taskExclusion}\``));
     }
 });

@@ -33,7 +33,7 @@ Task diff against {{{baseBranch}}}{{#coldRangePinned}} (`{{{baseBranch}}}...{{{r
 {{{diffContent}}}
 ```
 {{#diffTruncated}}
-> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, direct them to {{#coldRangePinned}}retrieve the remainder with `git diff {{{baseBranch}}}...{{{rangeEnd}}}`.{{/coldRangePinned}}{{^coldRangePinned}}inspect only the changed files named in the handoff Changes table.{{/coldRangePinned}} Do not give the cold-Claude lens spec, AC, or canon-doc context.
+> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, {{#coldRangePinned}}direct the anchored lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}}` and the cold-Claude lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}} {{{taskExclusion}}}`.{{/coldRangePinned}}{{^coldRangePinned}}direct them to inspect only the changed files named in the handoff Changes table.{{/coldRangePinned}} Do not give the cold-Claude lens spec, AC, or canon-doc context.
 {{/diffTruncated}}
 {{/hasDiff}}
 {{^hasDiff}}
@@ -125,7 +125,7 @@ Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in olde
 
 **Cold-Claude lens** (`subagent_type: code-review-cold`)
 {{#coldRangePinned}}
-- Pass the exact range for any follow-up diff retrieval: {{#isDeltaScope}}`git diff {{{deltaBase}}}..{{{rangeEnd}}}`{{/isDeltaScope}}{{^isDeltaScope}}`git diff {{{baseBranch}}}...{{{rangeEnd}}}`{{/isDeltaScope}}.
+- Pass the exact command for any follow-up diff retrieval: `git diff {{#isDeltaScope}}{{{deltaBase}}}..{{{rangeEnd}}}{{/isDeltaScope}}{{^isDeltaScope}}{{{baseBranch}}}...{{{rangeEnd}}}{{/isDeltaScope}} {{{taskExclusion}}}`.
 {{/coldRangePinned}}
 {{#isDeltaScope}}
 - This round is delta-scoped. Give it the delta (`{{{deltaBase}}}..{{{rangeEnd}}}`) and the delta base ref only.

@@ -641,6 +641,8 @@ export const PINS_REVIEW_ROUND: Readonly<Record<Provider, boolean>> = { mixed: f
 export type PinnedReviewRound = { headSha: string; coldRange: string };
 export type ColdReviewRange = { baseSha: string; headSha: string; files: readonly string[] };
 
+const COLD_REVIEW_TASK_EXCLUSION = "-- ':(top,exclude)tasks'";
+
 // Leave room for the rest of the prompt in agy's single -p argument.
 const COLD_REVIEW_FILE_LIST_BYTE_CAP = 50_000;
 
@@ -682,7 +684,7 @@ export function promptColdReviewAgy(range: ColdReviewRange): string {
         projectName: config.projectName,
         range: `${range.baseSha}..${range.headSha}`,
         headSha: range.headSha,
-        taskExclusion: "-- ':(top,exclude)tasks'",
+        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
         fileList: files.length ? lines.join('\n') : '- (no files in review scope)',
         omittedPaths: files.length - lines.length,
     });
@@ -738,6 +740,7 @@ export function promptCodeReview(
         rangeEnd: pin?.headSha ?? 'HEAD',
         coldRangePinned: pin !== null,
         coldRange: pin?.coldRange ?? '',
+        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
         projectName: config.projectName,
         startup: CLAUDE_STARTUP,
         taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
