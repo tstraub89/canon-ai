@@ -1,15 +1,15 @@
 {
   "id": "gemini-provider",
   "title": "Add a gemini provider that runs agy (Antigravity CLI)",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-02",
   "updated": "2026-12-02",
-  "branch": "",
+  "branch": "task/gemini-provider",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "fde5158685b8210673a78b4ec2df03ed40b77eeb",
+    "orchestrator_commit": "38570148fdc1f22e3bd9d58fb08f83ac3a790142",
     "canon_version": "3.24.1",
     "codex_cli": "codex-cli 0.171.0",
     "claude_code": "2.1.334 (Claude Code)"
@@ -41,21 +41,25 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "sanctioned",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 4,
+      "changes_requested_total": 3,
+      "auto_block_count": 1,
+      "preflight_rejections_current_loop": 0,
+      "operator_accepted": true,
+      "operator_accepted_at": "2026-12-02",
+      "operator_accepted_sha": "8956ad1af00bcbe199c9399b3a66f6dfb7f9deaa"
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -63,10 +67,19 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2026-12-02",
+      "phase": "code_review",
+      "iteration_count": 0,
+      "reason": "Code review surfaced a spec_gap verdict for task(s): gemini-provider. The implementation cannot resolve this — the root cause is in the spec. Recovery options (both operate on the full blocked bundle [gemini-provider]):\n  FIX: add ## Amendment to tasks/gemini-provider/spec.md, then: canon run gemini-provider --reroute\n  BLESS: canon task accept gemini-provider code_review --reason \"<why>\""
+    }
+  ],
   "sessions": {
     "spec_reviewer": "01a23737-4817-7f33-8044-d864cd313316",
-    "author": "419a0f67-0cad-4c55-8805-ea7dd4257bef"
+    "author": "419a0f67-0cad-4c55-8805-ea7dd4257bef",
+    "implementer": "01a2376f-a2a6-75f3-985f-59a31a36a0db",
+    "reviewer": "b36f3ed5-6cf7-4503-a715-e800fafa1c7b"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -74,6 +87,8 @@
   "provider": "mixed",
   "session_backends": {
     "spec_reviewer": "codex",
-    "author": "claude"
+    "author": "claude",
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }
