@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [3.25.0] — 2026-12-02
+
+### Added
+
+- **Gemini is a third provider, running on Google's Antigravity CLI (`agy`).** Set `CANON_PROVIDER=gemini`, or pin a task with `canon task set <id> provider gemini`. agy takes the spec review, implementation and the cold code-review lens; Claude still authors, plans, reviews and runs QA. Projects on `mixed` or `claude` are unchanged. Gemini needs the `agy` binary and a one-time sign-in in an interactive `agy` session. Headless Gemini runs skip agy's tool permission prompts and have no enforced sandbox, so agy's own deny rules are the only guard.
+- **`canon doctor` checks the Gemini setup.** With the gemini provider it checks that `agy` is installed, that the `agy` config section is valid, and that the models canon requests are listed in agy's catalog. It does not check sign-in. Under gemini, doctor and run startup no longer check the `codex` section.
+- **Gemini model settings in `.canon/config.json`.** The new `agy` section sets the Gemini model families for the light and strong sizes (`agy.models.light`, `agy.models.strong`; defaults `gemini-4-hydrogen` and `gemini-4-neon`). The `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` variables override them. An override must be a Gemini family; canon appends the effort.
+
+### Changed
+
+- **The README explains how to keep tool caches out of a worktree's shared `node_modules`.** Codex's workspace-write sandbox cannot write through those links, so it shows how to move `tsc -b` build info and Vite caches into a gitignored folder, and how an agent can safely run its own install.
+- **The README diagram includes Gemini** as a cold-lens model family and as a provider.
+
 ## [3.24.1] — 2026-11-30
 
 ### Fixed
