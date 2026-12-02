@@ -13,7 +13,7 @@ import { invalidCodexEffortMessage, runCodex, runColdCodexReview } from '../src/
 import { recordMetric } from '../src/orchestrator/metrics.js';
 import { findUnjudgedFullSendFilesFromData, runCodeReviewPhase, type CodeReviewPhaseDeps } from '../src/orchestrator/phases/code-review.js';
 import { writeColdCodexArchive, findColdCodexArchiveForRound, hasMalformedColdCodexArchive, writeRoundRecord, hasConflictingRoundRecords, ROUND_RECORD_PREFIX } from '../src/orchestrator/review-archive.js';
-import { getPathsInRange, getDeltaLineStats, resolveCommit, isAncestorCommit, getScopedDiffInRange } from '../src/orchestrator/git.js';
+import { getPathsInRange, getDeltaLineStats, resolveCommit, resolveMergeBase, isAncestorCommit, getScopedDiffInRange } from '../src/orchestrator/git.js';
 import { evaluateCodeReviewLoop, evaluateSpecReviewLoop } from '../src/orchestrator/review-loop.js';
 import { readStatus, writeStatusToFile } from '../src/orchestrator/state.js';
 import type { PipelineState, StatusJson, TaskContext, Verdict } from '../src/orchestrator/types.js';
@@ -299,6 +299,7 @@ function makeDeps(options: {
         getPathsInRange: () => ['src/foo.ts'],
         getDeltaLineStats: () => [{ path: 'src/foo.ts', added: 1, deleted: 0 }],
         resolveCommit: ref => ref === 'HEAD' ? 'a'.repeat(40) : ref,
+        resolveMergeBase: () => 'c'.repeat(40),
         isAncestorCommit: () => true,
         getEffectiveSize: () => 'M',
         findColdCodexArchiveForRound: () => null,
@@ -351,6 +352,7 @@ function realGitDeps(activeCwd: string, events: string[], onClaude?: (prompt: st
     deps.getPathsInRange = getPathsInRange;
     deps.getDeltaLineStats = getDeltaLineStats;
     deps.resolveCommit = resolveCommit;
+    deps.resolveMergeBase = resolveMergeBase;
     deps.isAncestorCommit = isAncestorCommit;
     deps.getScopedDiffInRange = getScopedDiffInRange;
     deps.findColdCodexArchiveForRound = findColdCodexArchiveForRound;
@@ -1904,6 +1906,7 @@ for (const scenario of ['mixed-to-claude', 'claude-to-mixed', 'conflict', 'agree
             const id = `family-${scenario}`;
             writeRoundTwoTask(tasksRoot, id);
             const dir = path.join(tasksRoot, id);
+            fs.writeFileSync(path.join(dir, 'review-cold-agy.md'), 'stale agy findings');
             const prior = 'a'.repeat(40);
             const header = { round: 1, reviewedSha: prior, scope: 'full' as const, base: 'main', reason: 'Round 1' };
             if (scenario !== 'claude-to-mixed' && scenario !== 'malformed') writeColdCodexArchive(dir, header, 'prior findings');
@@ -1921,6 +1924,7 @@ for (const scenario of ['mixed-to-claude', 'claude-to-mixed', 'conflict', 'agree
             const state = makeState([id]);
             state.provider = scenario === 'claude-to-mixed' ? 'mixed' : 'claude';
             await runCodeReviewPhase(state, false, null, deps);
+            assert.equal(fs.existsSync(path.join(dir, 'review-cold-agy.md')), false);
             const record = findColdCodexArchiveForRound(dir, 2);
             assert.ok(record);
             if (scenario === 'conflict') {
@@ -2007,3 +2011,116 @@ for (const prefix of ['review-round-', 'review-cold-codex-run-']) {
         });
     });
 }
+
+void test('Gemini cold review and foreman keep the pinned head when the checkout moves', { concurrency: false }, async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const ids = ['gemini-primary', 'gemini-secondary'];
+        for (const id of ids) {
+            writeTask(tasksRoot, id);
+            fs.writeFileSync(path.join(tasksRoot, id, 'review-cold-codex.md'), 'stale');
+        }
+        const head = initReviewRepo(activeCwd);
+        const base = gitAt(activeCwd, 'rev-parse', 'main');
+        const events: string[] = [];
+        const findings = '[P2] Example finding — src/a.ts:2\n';
+        const deps = realGitDeps(activeCwd, events, prompt => {
+            assert.match(prompt, /Injected Cold-Gemini Findings/);
+            assert.ok(prompt.includes(findings));
+            assert.ok(prompt.includes(`cold-Gemini reviewed \`${base}..${head}\``));
+            assert.match(prompt, /diff --git a\/src\/a\.ts/);
+            assert.doesNotMatch(prompt, /added-late|\.\.\.?HEAD\b/);
+        });
+        deps.getScopedDiff = () => { throw new Error('must use the pinned diff'); };
+        deps.resolveMergeBase = (...args) => {
+            fs.writeFileSync(path.join(activeCwd, 'src/added-late.ts'), 'added during review\n');
+            gitAt(activeCwd, 'add', 'src/added-late.ts');
+            gitAt(activeCwd, 'commit', '-m', 'concurrent change');
+            return resolveMergeBase(...args);
+        };
+        const lookup = deps.agentBackendFor;
+        deps.agentBackendFor = (role, assignment) => {
+            const backend = lookup(role, assignment);
+            if (role !== 'cold_reviewer') return backend;
+            assert.equal(assignment.cold_reviewer, 'agy');
+            return { ...backend, id: 'agy', coldReview: async request => {
+                events.push('cold');
+                assert.deepEqual(request.range, { baseSha: base, headSha: head, files: ['src/a.ts'] });
+                assert.ok(request.range);
+                const { promptColdReviewAgy } = await import('../src/orchestrator/prompts/index.js');
+                const prompt = promptColdReviewAgy(request.range);
+                assert.ok(prompt.includes(`git diff ${base}..${head}`));
+                assert.doesNotMatch(prompt, /\bHEAD\b|added-late/);
+                return { success: true, findings, durationMs: 1 };
+            } };
+        };
+        await runCodeReviewPhase({ ...makeState(ids), provider: 'gemini' }, false, null, deps);
+        assert.deepEqual(events, ['verifyBranch', 'cold', 'foreman']);
+        for (const id of ids) {
+            const dir = path.join(tasksRoot, id);
+            assert.equal(findColdCodexArchiveForRound(dir, 1)?.reviewedSha, head);
+            assert.match(fs.readFileSync(path.join(dir, 'review-round-1.md'), 'utf8'), /scope=full/);
+            for (const file of ['review-cold-agy.md', 'review-cold-agy-run-1.md']) {
+                assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), findings);
+            }
+            assert.equal(fs.existsSync(path.join(dir, 'review-cold-codex.md')), false);
+        }
+        assert.notEqual(gitAt(activeCwd, 'rev-parse', 'HEAD'), head);
+        assert.equal(resolveMergeBase('unknown-base', head, activeCwd), null);
+    });
+});
+
+for (const failure of ['merge base', 'changed-file list', 'agy result'] as const) {
+    void test(`Gemini review parks before Claude when the ${failure} fails`, { concurrency: false }, async () => {
+        await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+            const id = 'gemini-cold-failure';
+            writeTask(tasksRoot, id);
+            const events: string[] = [];
+            const deps = makeDeps({ activeCwd, events, coldSuccess: false });
+            if (failure === 'merge base') deps.resolveMergeBase = () => null;
+            if (failure === 'changed-file list') deps.getPathsInRange = () => null;
+            await assert.rejects(
+                runCodeReviewPhase({ ...makeState([id]), provider: 'gemini' }, false, null, deps),
+                (error: unknown) => error instanceof AgentSessionError && error.agent === 'agy' &&
+                    error.reason.includes('cold-Gemini') &&
+                    error.reason.includes(failure === 'agy result' ? 'agy did not complete' : failure),
+            );
+            assert.equal(events.includes('foreman'), false);
+            assert.equal(events.some(event => event.startsWith('cold:')), failure === 'agy result');
+            assert.equal(fs.readdirSync(path.join(tasksRoot, id)).some(name => /^review-(?:cold-agy|round-)/.test(name)), false);
+        });
+    });
+}
+
+void test('Gemini delta reuses the previous mixed scope record without resolving a merge base', { concurrency: false }, async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'gemini-delta';
+        writeRoundTwoTask(tasksRoot, id);
+        const dir = path.join(tasksRoot, id);
+        const prior = 'a'.repeat(40);
+        const head = 'b'.repeat(40);
+        writeColdCodexArchive(dir, { round: 1, reviewedSha: prior, scope: 'full', base: 'main', reason: 'initial' }, 'prior mixed findings');
+        fs.writeFileSync(path.join(dir, 'review-cold-agy-run-3.md'), 'unparsed prior agy output');
+        const deps = makeDeps({ activeCwd, events: [], onClaude: prompt => {
+            assert.ok(prompt.includes(`git diff main...${head}`));
+            assert.ok(prompt.includes(`cold-Gemini reviewed \`${prior}..${head}\``));
+        } });
+        deps.findColdCodexArchiveForRound = findColdCodexArchiveForRound;
+        deps.resolveCommit = ref => ref === 'HEAD' ? head : ref;
+        deps.resolveMergeBase = () => { throw new Error('delta already has a base SHA'); };
+        const lookup = deps.agentBackendFor;
+        deps.agentBackendFor = (role, assignment) => {
+            const mock = lookup(role, assignment);
+            return role === 'cold_reviewer' ? { ...mock, coldReview: request => {
+                assert.deepEqual(request.range, { baseSha: prior, headSha: head, files: ['src/foo.ts'] });
+                return mock.coldReview(request);
+            } } : mock;
+        };
+        await runCodeReviewPhase({ ...makeState([id]), provider: 'gemini' }, false, null, deps);
+        const record = findColdCodexArchiveForRound(dir, 2);
+        assert.equal(record?.base, prior);
+        assert.equal(record?.scope, 'delta');
+        assert.equal(record?.reviewedSha, head);
+        assert.match(fs.readFileSync(path.join(dir, 'review-cold-agy-run-4.md'), 'utf8'), /null deref/);
+        assert.equal(fs.readFileSync(path.join(dir, 'review-cold-agy-run-3.md'), 'utf8'), 'unparsed prior agy output');
+    });
+});

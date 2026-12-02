@@ -1139,7 +1139,7 @@ void test('task reset-spec-review archives prior review and resets loop-local fi
     });
 });
 
-for (const provider of ['mixed', 'claude'] as const) for (const backend of ['claude', 'codex', undefined] as const) {
+for (const provider of ['mixed', 'claude', 'gemini'] as const) for (const backend of ['claude', 'codex', 'agy', undefined] as const) {
     void test(`task reset-spec-review clears only a Claude-held reviewer pair (${provider}, ${backend ?? 'untagged'})`, () => {
         withTasksRoot(tasksRoot => {
             const taskDir = writeTask(tasksRoot, 'reset-backend', makeStatus('reset-backend', {
@@ -3218,7 +3218,7 @@ void test('task provider creation pins the environment and invalid input creates
     withTempDir('task-provider-new-', root => withCwd(root, () => {
         fs.mkdirSync(path.join(root, '.canon'), { recursive: true });
         fs.cpSync(path.join(WORKSPACE_ROOT, '.canon/templates'), path.join(root, '.canon/templates'), { recursive: true });
-        for (const [setting, expected] of [[undefined, 'mixed'], ['claude', 'claude']] as const) {
+        for (const [setting, expected] of [[undefined, 'mixed'], ['claude', 'claude'], ['gemini', 'gemini']] as const) {
             withEnv({ CANON_PROVIDER: setting, CANON_TASKS_DIR_OVERRIDE: path.join(root, 'tasks') }, () => {
                 captureStdout(() => taskNew([expected, 'Provider fixture']));
                 assert.equal(readStatusFile(path.join(root, 'tasks', expected)).provider, expected);
@@ -3249,5 +3249,20 @@ void test('task provider setter clears only incompatible sessions and invalid va
         }
         assert.throws(() => taskSet(['switch', 'session_backends', '{}']), /orchestrator-owned/);
         assert.equal(fs.readFileSync(path.join(dir, 'status.json'), 'utf8'), before);
+    });
+});
+
+void test('switching mixed to Gemini clears Codex implementation and keeps Claude review', () => {
+    withTasksRoot(root => {
+        const dir = writeTask(root, 'gemini-switch', makeStatus('gemini-switch', {
+            provider: 'mixed',
+            sessions: { implementer: 'codex-id', reviewer: 'claude-id' },
+            session_backends: { implementer: 'codex', reviewer: 'claude' },
+        }));
+        assert.match(captureStdout(() => taskSet(['gemini-switch', 'provider', 'gemini'])), /Cleared.*implementer/);
+        const status = readStatusFile(dir);
+        assert.equal(status.provider, 'gemini');
+        assert.deepEqual(status.sessions, { reviewer: 'claude-id' });
+        assert.deepEqual(status.session_backends, { reviewer: 'claude' });
     });
 });

@@ -10,6 +10,8 @@ effort: high
 
 Task: **$ARGUMENTS**
 
+In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+
 ## Session context
 
 In-progress tasks:
@@ -196,7 +198,7 @@ Spec quality checklist before presenting:
    ```
 
 **Full-tier tasks (S, M, L, XL, or any delicate task):**
-1. Invoke the pipeline — the spec reviewer reviews the spec, then pipeline Claude writes the plan, the implementer implements, and pipeline Claude reviews and QA's (in `mixed` mode Codex holds spec review and implementation; in `claude` mode every role runs on Claude Code):
+1. Invoke the pipeline — the spec reviewer reviews the spec, then pipeline Claude writes the plan, the implementer implements, and pipeline Claude reviews and QA's (Codex holds spec review and implementation in `mixed`, Gemini via agy holds them in `gemini`, and Claude Code holds every role in `claude`):
    ```bash
    canon run TASK-ID
    ```

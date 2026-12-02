@@ -131,6 +131,8 @@ void test('raw and superseded review records are noisy, but the live review rema
     makeTempRepo(
         root => {
             const broken = 'See `scripts/nonexistent-target.ts`.\n';
+            writeFile(root, 'tasks/foo/review-cold-agy.md', broken);
+            writeFile(root, 'tasks/foo/review-cold-agy-run-2.md', broken);
             writeFile(root, 'tasks/foo/review-cold-codex.md', broken);
             writeFile(root, 'tasks/foo/review-prior-1.md', broken);
             writeFile(root, 'tasks/foo/review-prior-12.md', broken);

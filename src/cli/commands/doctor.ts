@@ -1,5 +1,5 @@
-import { requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, PROVIDER_SETTING_NAME, type Provider } from '../../orchestrator/policy.js';
-import { PROVIDERS } from '../../lib/pipeline-policy.js';
+import { AGY_ENV, loadAgyConfig, requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, PROVIDER_SETTING_NAME, type Provider } from '../../orchestrator/policy.js';
+import { agyResolvableModels, PROVIDERS } from '../../lib/pipeline-policy.js';
 import { loadCodexSection, loadDocsFreshnessConfig, resolveDocsFreshness, matchesDocsGlob, formatUnknownKeysWarning } from '../../orchestrator/docs-freshness.js';
 import { execSync, spawnSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
@@ -11,7 +11,7 @@ import { gatherRunContext, isStatusJson } from '../../orchestrator/run-context.j
 import { type StatusJson } from '../../orchestrator/types.js';
 import { CANON_RUNTIME_GITIGNORE_PATTERNS } from '../../lib/canon-block.js';
 import { isTaskEntry, resolveProjectRoot, tasksDir } from '../../lib/project-root.js';
-import { isAvailable } from '../deps.js';
+import { INSTALL_HINTS, isAvailable } from '../deps.js';
 import { handlePreScan, type ArgDeclaration } from '../../lib/cli-args.js';
 
 export const DOCTOR_USAGE = 'Usage: canon doctor\n\nVerify environment and canon setup.';
@@ -931,6 +931,45 @@ export function checkCodexConfig(root: string): Check {
         : loaded.source === 'defaults' ? 'canon defaults (no config file)' : "main checkout's .canon/config.json codex section is valid" };
 }
 
+function checkAgyModels(root: string, config: Parameters<typeof agyResolvableModels>[0]): Check {
+    const label = 'agy model catalog';
+    const listing = spawnSync('agy', ['models'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (listing.error) return { label, status: 'fail', detail: `agy models could not run: ${listing.error.message}` };
+    if (listing.status !== 0) {
+        const status = listing.signal ?? listing.status;
+        const detail = listing.stderr.trim().split('\n')[0];
+        return { label, status: 'fail', detail: `agy models exited with status ${status}${detail ? `: ${detail}` : ''}` };
+    }
+    const catalog = new Set(listing.stdout.split(/\r?\n/).map(line => line.trim().split(/\s+/, 1)[0]));
+    const models = agyResolvableModels(config);
+    const missing = new Map<string, string[]>();
+    for (const { model, tier } of models) {
+        if (catalog.has(model)) continue;
+        const overrides = missing.get(model) ?? [];
+        overrides.push(`${AGY_ENV[tier]} or agy.models.${tier}`);
+        missing.set(model, overrides);
+    }
+    if (missing.size) {
+        const ids = [...missing].map(([model, keys]) => `${model} (override: ${keys.join(' or ')})`);
+        return { label, status: 'fail', detail: `Missing from agy's model catalog: ${ids.join(', ')}.` };
+    }
+    const count = new Set(models.map(({ model }) => model)).size;
+    return { label, status: 'pass', detail: `All ${count} Gemini model ids canon resolves are listed in agy's model catalog (listing does not confirm sign-in; sign in once with an interactive \`agy\` session).` };
+}
+
+function checkAgy(root: string): Check[] {
+    const label = 'agy config';
+    const loaded = loadAgyConfig(root);
+    if (!loaded.ok) return [{ label, status: 'fail', detail: loaded.message }];
+    const configCheck: Check = {
+        label, status: loaded.unknownKeys.length ? 'warn' : 'pass',
+        detail: loaded.unknownKeys.length ? formatUnknownKeysWarning(loaded.unknownKeys)
+            : loaded.source === 'defaults' ? 'canon defaults and any environment overrides (no config file)'
+                : "main checkout's .canon/config.json agy section is valid",
+    };
+    return isAvailable('agy') ? [configCheck, checkAgyModels(root, loaded.config)] : [configCheck];
+}
+
 function agentBackendsEveryProviderNeeds(): Set<string> {
     const perProvider = PROVIDERS.map(p => new Set<string>(requiredAgentBackends(roleAssignmentFor(p))));
     return new Set([...perProvider[0]].filter(backend => perProvider.every(set => set.has(backend))));
@@ -952,9 +991,10 @@ export function doctorCmd(args: string[]): void {
         checkPlatform(),
         checkNodeVersion(),
         checkBinary('git', true, 'https://git-scm.com/downloads'),
-        ...(requiredAgents.has('claude') ? [checkBinary('claude', true, 'npm install -g @anthropic-ai/claude-code')] : []),
+        ...(requiredAgents.has('claude') ? [checkBinary('claude', true, INSTALL_HINTS.claude)] : []),
         ...(requiredAgents.has('claude') && isAvailable('claude') ? [checkClaudeVersion()] : []),
-        ...(requiredAgents.has('codex') ? [checkBinary('codex', true, 'npm install -g @openai/codex')] : []),
+        ...(requiredAgents.has('codex') ? [checkBinary('codex', true, INSTALL_HINTS.codex)] : []),
+        ...(requiredAgents.has('agy') ? [checkBinary('agy', true, INSTALL_HINTS.agy)] : []),
         checkBinary('gh', false, 'brew install gh && gh auth login  (required for --pr / --ship)'),
     ];
 
@@ -978,6 +1018,7 @@ export function doctorCmd(args: string[]): void {
         checkRuntimeFilesGitignored(cwd),
         checkDocsFreshness(cwd),
         checkCodexConfig(cwd),
+        ...(requiredAgents.has('agy') ? checkAgy(cwd) : []),
     ];
 
     // Active-orchestrator section is conditional — only shows when at least

@@ -4890,3 +4890,10 @@ void test('Self-Check missing baseline writes Fix the handoff and consumes pre-f
         assert.equal(readStatus('self-check').phases.code_review?.preflight_rejections_current_loop, 1);
     });
 });
+
+void test('status validation accepts agy session tags and phase agents', () => {
+    assert.doesNotThrow(() => validateStatus('gemini-example', {
+        id: 'gemini-example', provider: 'gemini', sessions: { implementer: 'agy-session' },
+        session_backends: { implementer: 'agy' }, phases: { implement: { status: 'in_progress', agent: 'agy' } },
+    }));
+});

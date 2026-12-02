@@ -1,4 +1,4 @@
-import { roleAssignmentFor } from '../policy.js';
+import { roleAssignmentFor, type Provider } from '../policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,6 +12,8 @@ import { extractCheckedVerdict, isTemplateUnfilled } from '../validation.js';
 import { getActiveCwd } from '../worktree.js';
 import { evaluateSpecReviewLoop } from '../review-loop.js';
 import { taskPhase } from '../../task/index.js';
+
+const RESUMED_REVIEW_IS_RE_REVIEW: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
 
 export function autoBlockSpecReview(taskIds: string[], iterationCount: number, reason: string): void {
     autoBlockPhase(taskIds, 'spec_review', iterationCount, reason);
@@ -100,7 +102,7 @@ export async function runSpecReviewPhase(
 
     info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? 's' : ''})`);
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
-    const isReReview = resumeId !== null && (state.provider !== 'claude' || specReviewCheck.count > 0);
+    const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
     const specReviewPrompt = isReReview
         ? `The spec${state.isBundle ? 's have' : ' has'} been revised since your last review. Re-read the current spec.md ${state.isBundle ? 'files' : 'file'} from disk and produce a completely fresh review — do not replay or summarise your previous output.\n\n${promptSpecReview(state)}`
         : promptSpecReview(state);

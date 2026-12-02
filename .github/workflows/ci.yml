@@ -123,7 +123,8 @@ jobs:
           ln -s "$(command -v which)" "$SHIM_DIR/which"
           printf '#!/bin/sh\necho claude-shim\n' > "$SHIM_DIR/claude"
           printf '#!/bin/sh\necho codex-shim\n' > "$SHIM_DIR/codex"
-          chmod +x "$SHIM_DIR/claude" "$SHIM_DIR/codex"
+          printf '#!/bin/sh\necho agy-shim\n' > "$SHIM_DIR/agy"
+          chmod +x "$SHIM_DIR/claude" "$SHIM_DIR/codex" "$SHIM_DIR/agy"
           if PATH="$SHIM_DIR" command -v jq; then
             echo "::error::jq unexpectedly present in jq-less smoke PATH"
             exit 1

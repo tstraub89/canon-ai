@@ -1,4 +1,4 @@
-import { MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
+import { agyResolvableModels, isGeminiFamily, providerRunsColdLens, requiredAgentBackends, MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -671,14 +671,14 @@ void test('provider setting is resolved at call time and rejects unsupported val
     const { resolveProviderSetting, resolveTaskProvider, roleAssignmentFor, parseProvider } = await import('../src/orchestrator/policy.js');
     const previous = process.env.CANON_PROVIDER;
     try {
-        for (const [value, expected] of [[undefined, 'mixed'], ['', 'mixed'], ['mixed', 'mixed'], ['claude', 'claude']] as const) {
+        for (const [value, expected] of [[undefined, 'mixed'], ['', 'mixed'], ['mixed', 'mixed'], ['claude', 'claude'], ['gemini', 'gemini']] as const) {
             if (value === undefined) delete process.env.CANON_PROVIDER;
             else process.env.CANON_PROVIDER = value;
             assert.equal(resolveProviderSetting(), expected);
         }
         for (const value of ['codex', 'bogus', 'Claude', ' claude', 'MIXED']) {
             process.env.CANON_PROVIDER = value;
-            assert.throws(resolveProviderSetting, /Accepted values: mixed, claude/);
+            assert.throws(resolveProviderSetting, /Accepted values: mixed, claude, gemini/);
             if (value === 'codex') assert.throws(resolveProviderSetting, /Codex-only mode is not supported yet/);
         }
         for (const value of [null, '', 42, {}, 'codex', 'Claude']) assert.throws(() => parseProvider(value), /mixed, claude/);
@@ -773,3 +773,49 @@ for (const tier of ['mini', 'full'] as const) {
         });
     });
 }
+
+void test('Gemini provider uses the literal cross-family preset', async () => {
+    const { parseProvider, roleAssignmentFor } = await import('../src/orchestrator/policy.js');
+    assert.equal(parseProvider('gemini'), 'gemini');
+    const assignment = roleAssignmentFor('gemini');
+    assert.deepEqual(assignment, {
+        author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
+        reviewer: 'claude', cold_reviewer: 'agy', qa: 'claude',
+    });
+    assert.deepEqual(requiredAgentBackends(assignment), ['claude', 'agy']);
+    assert.equal(providerRunsColdLens('gemini'), true);
+    assert.equal(providerRunsColdLens('mixed'), true);
+    assert.equal(providerRunsColdLens('claude'), false);
+});
+
+void test('Gemini matrix resolves every phase and size independently of Codex effort', () => {
+    const sizes = ['XS', 'S', 'M', 'L', 'XL'] as const;
+    const expected = {
+        spec_review: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high'],
+        implement: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high'],
+        code_review: ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', 'gemini-4-neon-high'],
+    };
+    for (const phase of ['spec_review', 'implement', 'code_review'] as const) {
+        for (const [index, task_size] of sizes.entries()) {
+            const model = expected[phase][index];
+            const effort = model.split('-').at(-1);
+            const slot = [{ task_size }];
+            assert.deepEqual(getPipelinePolicy(slot, TEST_CONFIG).agy(phase), { model, effort });
+            assert.deepEqual(getPipelinePolicy(slot, {
+                ...TEST_CONFIG, codexImplementEffort: { XS: 'none', S: 'low', M: 'max', L: 'low', XL: 'max' },
+            }).agy(phase), { model, effort });
+        }
+        assert.deepEqual(getPipelinePolicy([{ task_size: 'M', delicate: true }], TEST_CONFIG).agy(phase),
+            { model: 'gemini-4-neon-high', effort: 'high' });
+    }
+    assert.deepEqual(agyResolvableModels(TEST_CONFIG), [
+        { model: 'gemini-4-hydrogen-high', tier: 'light' },
+        { model: 'gemini-4-hydrogen-medium', tier: 'light' },
+        { model: 'gemini-4-hydrogen-xhigh', tier: 'light' },
+        { model: 'gemini-4-neon-high', tier: 'strong' },
+    ]);
+    for (const invalid of ['', ' ', 'gemini-', 'Gemini-4-neon', ' gemini-4-neon', 'gemini-4-neon ', 'claude-opus-5-5', 42]) {
+        assert.equal(isGeminiFamily(invalid), false, JSON.stringify(invalid));
+    }
+    assert.equal(isGeminiFamily('gemini-4-neon'), true);
+});

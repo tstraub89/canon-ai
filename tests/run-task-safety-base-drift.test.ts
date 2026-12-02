@@ -33,6 +33,7 @@ import {
     makeBaseDriftFixture,
     makeCompleteStatus,
     writeReviewRecoveryTask,
+    prepareReviewEntryMainFixture,
     writeAffectedFilesSpec,
     setupHumanReviewHarness,
     runHumanReviewCommit,
@@ -914,6 +915,38 @@ void test('checkAndRoute accepts a self-bookkept spec_review despite a trailing 
 
         assert.equal(result.status, 0, result.stderr);
         assert.match(result.stderr, /completed despite Codex exit status 1/);
+        const updated = JSON.parse(fs.readFileSync(path.join(tasksRoot, taskId, 'status.json'), 'utf8')) as {
+            phases?: { spec_review?: { status?: string; verdict?: string } };
+        };
+        assert.equal(updated.phases?.spec_review?.status, 'done');
+        assert.equal(updated.phases?.spec_review?.verdict, 'approved_with_nits');
+    });
+});
+
+void test('checkAndRoute accepts a self-bookkept spec_review despite a trailing non-zero agy exit', () => {
+    withTempDir('spec-review-done-nonzero-', dir => {
+        const tasksRoot = path.join(dir, 'tasks');
+        const taskId = 'task-done';
+        writeReviewRecoveryTask(tasksRoot, taskId, 'spec_review', 'done', 'approved_with_nits', {
+            current: 0,
+            total: 1,
+            changesRequested: 0,
+        });
+
+        const statusPath = path.join(tasksRoot, taskId, 'status.json');
+        const status = JSON.parse(fs.readFileSync(statusPath, 'utf8')) as StatusJson;
+        writeTaskStatus(tasksRoot, taskId, { ...status, provider: 'gemini' });
+        const result = runNodeInline([
+            "import { checkAndRoute, setLastCodexExitStatusForTest } from './src/orchestrator/main.ts';",
+            "setLastCodexExitStatusForTest(1, 'agy');",
+            `await checkAndRoute('spec_review', [${JSON.stringify(taskId)}]);`,
+        ].join('\n'), {
+            ...process.env,
+            CANON_TASKS_DIR_OVERRIDE: tasksRoot,
+        });
+
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /completed despite agy exit status 1/);
         const updated = JSON.parse(fs.readFileSync(path.join(tasksRoot, taskId, 'status.json'), 'utf8')) as {
             phases?: { spec_review?: { status?: string; verdict?: string } };
         };
@@ -1886,3 +1919,34 @@ void test('checkAndRoute commits QA artifacts after evidence-advancing qa to don
         assert.doesNotMatch(gitLog, /^push /m);
     });
 });
+
+for (const [status, exit] of [['ERROR', '4'], ['omit', '0']] as const) {
+    void test(`Gemini spec review parks before reading a stale verdict after ${status}/${exit}`, () => {
+        withTempDir('agy-review-crash-', dir => {
+            const id = 'agy-review-crash';
+            const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+            const current = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            current.provider = 'gemini';
+            current.phases.spec_review!.status = 'in_progress';
+            current.phases.spec_review!.verdict = '';
+            current.phases.spec_review!.iterations_current_loop = 1;
+            current.phases.plan!.status = 'pending';
+            writeTaskStatus(fixture.tasksRoot, id, current);
+            fs.writeFileSync(path.join(fixture.tasksRoot, id, 'spec-review.md'), '# Prior review\n\n## Verdict\n\n- [x] **Approved**\n');
+            const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+                FAKE_AGY_RESULT: status, FAKE_AGY_EXIT: exit,
+            });
+            assert.equal(result.status, 2, combinedOutput(result));
+            const expected = exit === '0' ? 1 : Number(exit);
+            assert.match(result.stderr, new RegExp(`agy spec review exited with status ${expected} and did not complete`));
+            assert.match(result.stderr, /agy sign-in/);
+            assert.doesNotMatch(result.stderr, /Codex exited|Attempting one-shot retry/);
+            const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            assert.equal(after.phases.spec_review?.status, 'blocked');
+            assert.equal(after.phases.spec_review?.verdict, '');
+            assert.equal(after.phases.spec_review?.iterations_current_loop, 1);
+            assert.equal(after.phases.plan?.status, 'pending');
+            assert.match(after.escalations?.at(-1)?.reason ?? '', /agy sign-in/);
+        });
+    });
+}

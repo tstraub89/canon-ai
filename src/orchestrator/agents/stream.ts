@@ -35,7 +35,7 @@ export function streamProcess(
 
         // detached: true → setsid() on the child, placing it in a new session
         // and process group. Process-group SIGHUP from the supervising shell
-        // stops at this boundary, so Codex/Claude survive shell-exit just like
+        // stops at this boundary, so agent CLIs survive shell-exit just like
         // the orchestrator does (see src/orchestrator/signals.ts). We deliberately do
         // NOT call child.unref() — the orchestrator must continue to wait for
         // the agent to finish; detaching is purely for signal isolation.
@@ -134,6 +134,15 @@ export function streamProcess(
 }
 
 export function formatLiveTick(event: Record<string, unknown>): string | null {
+    if (event.event === 'init') return '  → agy session init';
+    if (event.event === 'step_update') {
+        const step = event.step_update as { step_type?: unknown; state?: unknown; tool_name?: unknown } | null | undefined;
+        if (step?.step_type === 'tool' && (step.state === 'ACTIVE' || step.state === 'DONE')) {
+            const name = typeof step.tool_name === 'string' ? step.tool_name : 'tool';
+            return `  ${step.state === 'ACTIVE' ? '→' : '←'} ${name}`;
+        }
+        return null;
+    }
     const type = event.type;
     if (type === 'thread.started') return `  → session started`;
     if (type === 'turn.started') return `  → turn started`;

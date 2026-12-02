@@ -681,12 +681,15 @@ void test('agent failure ladders throw AgentSessionError and Codex non-zero exit
             { agent: 'codex', body: null, kind: 'spawn_error', reason: /codex session spawn error:/ },
             { agent: 'codex', body: ['sleep 2'], kind: 'stalled', reason: /codex session stalled/ },
             { agent: 'codex', body: ['kill -TERM $$'], kind: 'signal', reason: /codex session received signal SIGTERM/ },
+            { agent: 'agy', body: null, kind: 'spawn_error', reason: /agy session spawn error:/ },
+            { agent: 'agy', body: ['sleep 2'], kind: 'stalled', reason: /agy session stalled/ },
+            { agent: 'agy', body: ['kill -TERM $$'], kind: 'signal', reason: /agy session received signal SIGTERM/ },
         ]) {
             if (scenario.body) writeExecutable(fakeBins, scenario.agent, scenario.body);
             const result = runNodeInline([
                 "import { registerExitHandlers } from './src/orchestrator/cli.js';",
                 "import { AgentSessionError } from './src/orchestrator/agents/errors.js';",
-                `import { ${scenario.agent === 'claude' ? 'runClaude' : 'runCodex'} as run } from './src/orchestrator/agents/${scenario.agent}.js';`,
+                `import { ${scenario.agent === 'claude' ? 'runClaude' : scenario.agent === 'agy' ? 'runAgy' : 'runCodex'} as run } from './src/orchestrator/agents/${scenario.agent}.js';`,
                 'registerExitHandlers();',
                 'try {',
                 scenario.agent === 'claude'
@@ -1859,3 +1862,79 @@ for (const agent of ['', 'codex']) {
         });
     });
 }
+
+void test('agy parses final result response and usage and fails headless runs without explicit success', () => {
+    withTempDir('agy-stream-', dir => {
+        const fake = path.join(dir, 'agy');
+        const metricsFile = path.join(dir, 'metrics.md');
+        fs.writeFileSync(fake, [
+            `#!${process.execPath}`,
+            'const scenario = process.env.AGY_SCENARIO;',
+            'console.log(JSON.stringify({event:"init",conversation_id:"agy-id",init:{model:"gemini-4-hydrogen-high",tools:["read_file"]}}));',
+            'console.log(JSON.stringify({event:"future_event",type:"thread.started",thread_id:"wrong-id"}));',
+            'console.log(JSON.stringify({event:"step_update",step_update:{step_type:"tool",state:"ACTIVE",tool_name:"read_file"}}));',
+            'console.log(JSON.stringify({event:"step_update",step_update:{step_type:"tool",state:"DONE",tool_name:"read_file"}}));',
+            'console.log(JSON.stringify({event:"step_update",step_update:{step_type:"agent_response",text_delta:"partial",usage:{total_tokens:2}}}));',
+            'if (scenario === "garbage") console.log(\'{"event":"result",\');',
+            'else if (scenario === "nonobject") console.log(JSON.stringify({event:"result",result:"x"}));',
+            'else if (scenario !== "omit") console.log(JSON.stringify({event:"result",result:{conversation_id:"not-the-init-id",status:scenario,response:"final response",usage:{total_tokens:42}}}));',
+            'process.exitCode = Number(process.env.AGY_EXIT);',
+        ].join('\n'), { mode: 0o755 });
+        for (const [scenario, childExit, expectedExit, warnText, hasResponse] of [
+            ['SUCCESS', 0, 0, null, true], ['ERROR', 7, 7, /agy exited with status 7/, true],
+            ['omit', 0, 1, /without a SUCCESS result \(no result event\)/, false],
+            ['CANCELED', 0, 1, /status CANCELED/, true], ['WEIRD', 0, 1, /status WEIRD/, true],
+            ['garbage', 0, 1, /without a SUCCESS result/, false], ['nonobject', 0, 1, /status unreadable/, false],
+            ['SUCCESS', 3, 3, /agy exited with status 3/, true],
+        ] as const) {
+            const result = runNodeInline([
+                "import { runAgy } from './src/orchestrator/agents/agy.ts';",
+                `const result = await runAgy('prompt', false, null, 'gemini-4-hydrogen-high', 'high', {taskId:${JSON.stringify(`agy-${scenario}-${childExit}`)},phase:'implement'}, process.cwd(), true, {agyBinary:${JSON.stringify(fake)}});`,
+                'console.log("RESULT " + JSON.stringify({ exitCode: result.exitCode, sessionId: result.sessionId, text: result.text }));',
+            ].join('\n'), { ...process.env, AGY_SCENARIO: scenario, AGY_EXIT: String(childExit), CANON_METRICS_FILE_OVERRIDE: metricsFile });
+            assert.equal(result.status, 0, combinedOutput(result));
+            assert.match(result.stdout, /→ agy session init/);
+            assert.match(result.stdout, /→ read_file/);
+            assert.match(result.stdout, /← read_file/);
+            assert.doesNotMatch(result.stdout, /→ session started/);
+            assert.deepEqual(JSON.parse(result.stdout.match(/^RESULT (.+)$/m)![1]), {
+                exitCode: expectedExit, sessionId: 'agy-id', text: hasResponse ? 'final response' : '',
+            });
+            if (warnText) assert.match(result.stderr, warnText);
+            else assert.doesNotMatch(result.stderr, /will verify phase completion/);
+            const rows = fs.readFileSync(metricsFile, 'utf8').split('\n').filter(line => line.includes(`| agy-${scenario}-${childExit} |`));
+            assert.equal(rows.length, 1);
+            assert.match(rows[0], /\| implement \| agy \| gemini-4-hydrogen-high \|/);
+            assert.match(rows[0], /\| high \|$/);
+            assert.ok(rows[0].includes(expectedExit === 0 ? '| ok |' : '| failed |'));
+            if (hasResponse) assert.match(rows[0], /\| 42 \| (?:ok|failed) \| high \|$/);
+        }
+    });
+});
+
+void test('Gemini implement saves the failed conversation and resumes it once without a commit instruction', () => {
+    withTempDir('agy-implement-retry-', dir => {
+        const id = 'gemini-retry';
+        const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+        const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        status.provider = 'gemini';
+        status.phases.implement!.status = 'pending';
+        writeTaskStatus(fixture.tasksRoot, id, status);
+        fs.writeFileSync(path.join(fixture.tasksRoot, id, 'handoff.md'), '# Implementation Handoff\n');
+        const log = path.join(dir, 'agy-argv.jsonl');
+        const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+            FAKE_AGENT_ARGV_LOG: log, FAKE_AGY_CONVERSATION_ID: 'agy-impl-1', FAKE_AGY_RESULT: 'ERROR', FAKE_AGY_EXIT: '1',
+        });
+        assert.equal(result.status, 2, combinedOutput(result));
+        assert.match(combinedOutput(result), /Retrying agy session/);
+        const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { agent: string; argv: string[]; cwd: string });
+        assert.deepEqual(calls.map(call => call.agent), ['agy', 'agy']);
+        assert.equal(calls[0].argv.includes('--conversation'), false);
+        assert.deepEqual(calls[1].argv.slice(0, -1), [...calls[0].argv.slice(0, -2), '--conversation', 'agy-impl-1', '-p']);
+        assert.match(calls[1].argv.at(-1)!, /the orchestrator owns commits/);
+        assert.doesNotMatch(calls[1].argv.at(-1)!, /commit if needed/);
+        const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        assert.equal(after.sessions?.implementer, 'agy-impl-1');
+        assert.equal(after.session_backends?.implementer, 'agy');
+    });
+});

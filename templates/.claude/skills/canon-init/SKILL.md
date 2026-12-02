@@ -15,6 +15,8 @@ Follow these phases in order. Do not skip or combine phases.
 
 ---
 
+In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+
 ## Phase 0 — Check for existing canon files
 
 Before doing anything else, check whether `AGENTS.md` or `CLAUDE.md` exists in the project root. If either is present, note it — they are adopter-owned; canon does not insert, merge, or read managed content into them. `canon doctor` may warn that no agent file mentions canon; that is the adopter's call, canon does not write those files. Note any team conventions, terminology, or pitfalls you find from the codebase and docs — you'll need them in Phase 4. If suggesting canon guidance for `AGENTS.md` / `CLAUDE.md`, pass this on to the project owner: Keep canon mentions in agent files and docs at a high level: that the project uses canon, and how and when (which skills or flows to use for what, and where the project's own canon conventions live). Don't copy canon's mechanisms (what canon injects into prompts, how phases route, what a gate checks, which files canon reads) into them: canon's own docs carry those, and a copy goes stale when canon changes.

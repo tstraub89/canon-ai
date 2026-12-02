@@ -2,6 +2,9 @@ import { parseProvider, type Provider } from '../lib/pipeline-policy.js';
 import {
     detectTier as policyDetectTier,
     getPipelinePolicy,
+    isGeminiFamily,
+    type AgyPhase,
+    type AgyModelConfig,
     isPlanCombined as policyIsPlanCombined,
     type ClaudeModelConfig,
     type ClaudePhase,
@@ -15,7 +18,7 @@ import {
 
 import type { StatusJson, TaskContext } from './types.js';
 import { envModel, parseMaxReviewLoops, REPO_ROOT } from './env.js';
-import { loadCodexSection, formatUnknownKeysWarning, type CodexSectionConfig } from './docs-freshness.js';
+import { loadAgySection, loadCodexSection, formatUnknownKeysWarning, type CodexSectionConfig } from './docs-freshness.js';
 import { die, warn } from './cli.js';
 
 const config = {
@@ -80,6 +83,45 @@ export function getCodexConfig(phase: CodexPhase, tasks: readonly TaskContext[],
         codexModelFull: config.codexModelFull ?? section.models.full ?? 'gpt-6.2-sol',
         codexImplementEffort: section.implementEffort,
     }).codex(phase);
+}
+
+export const AGY_ENV = { light: 'AGY_MODEL_LIGHT', strong: 'AGY_MODEL_STRONG' } as const;
+
+export function loadAgyConfig(root: string): { ok: false; message: string } | {
+    ok: true; source: 'defaults' | 'file'; config: PolicyConfig; unknownKeys: string[];
+} {
+    const loaded = loadAgySection(root);
+    if (!loaded.ok) return loaded;
+    const light = envModel(AGY_ENV.light);
+    const strong = envModel(AGY_ENV.strong);
+    for (const [key, family] of [[AGY_ENV.light, light], [AGY_ENV.strong, strong]] as const) {
+        if (family != null && !isGeminiFamily(family)) {
+            return { ok: false, message: `${key} must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(family)}.` };
+        }
+    }
+    return {
+        ok: true, source: loaded.source, unknownKeys: loaded.unknownKeys,
+        config: {
+            ...policyConfig(),
+            agyFamilyLight: light ?? loaded.section.models.light,
+            agyFamilyStrong: strong ?? loaded.section.models.strong,
+        },
+    };
+}
+
+let warnedAgyKeys = false;
+export function requireAgyConfig(root = REPO_ROOT): PolicyConfig {
+    const loaded = loadAgyConfig(root);
+    if (!loaded.ok) die(loaded.message);
+    if (loaded.unknownKeys.length && !warnedAgyKeys) {
+        warn(formatUnknownKeysWarning(loaded.unknownKeys));
+        warnedAgyKeys = true;
+    }
+    return loaded.config;
+}
+
+export function getAgyConfig(phase: AgyPhase, tasks: readonly TaskContext[], root = REPO_ROOT): AgyModelConfig {
+    return getPipelinePolicy(toPolicyInputs(tasks), requireAgyConfig(root)).agy(phase);
 }
 
 export function getNominalSize(tasks: readonly TaskContext[]): TaskSize {

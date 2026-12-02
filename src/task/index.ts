@@ -16,11 +16,12 @@ import { filterGitIgnoredPaths } from '../orchestrator/git.js';
 import { assertManagedInvocationRoot, clearMismatchedSessions, clearSessionPair, deriveTopLevelStatus, effectiveWorktreesRoot, isOrphanedWorktreeState, isRerouteAdmitted, resolveTaskCwd, storedSessionBackend, taskDirForRepoRoot, validateBranchField } from '../orchestrator/state.js';
 import { PIPELINE_TELEMETRY_FILES } from '../orchestrator/worktree.js';
 import { PHASE_ORDER, type Phase, type PhaseEntry, type PhaseStatus, type StatusJson, type Verdict } from '../orchestrator/types.js';
-import { isPlanCombined, SIZE_ORDER, type TaskSize } from '../lib/pipeline-policy.js';
+import { isPlanCombined, PROVIDERS, SIZE_ORDER, type AgentBackendId, type TaskSize } from '../lib/pipeline-policy.js';
 import { isInsideGitRepository, isTaskEntry, isValidTaskId, resolveProjectRoot, tasksDirOverride } from '../lib/project-root.js';
 import { renderTaskTemplate, resolveTaskTemplateSource, tasksRoot, templatesRoot } from './templates.js';
 import { handlePreScan, type ArgDeclaration } from '../lib/cli-args.js';
 
+const RESET_CLEARS_SPEC_REVIEWER: Record<AgentBackendId, boolean> = { claude: true, codex: false, agy: false };
 const VALID_PHASES = new Set<string>(PHASE_ORDER);
 export const VALID_STATUSES = new Set<string>(['pending', 'in_progress', 'done', 'changes_requested', 'blocked']);
 export const VALID_VERDICTS = new Set<string>(['approved', 'approved_with_nits', 'changes_requested', 'needs_re_review', 'spec_gap', 'sanctioned']);
@@ -33,7 +34,7 @@ const REDIRECT_MESSAGES: Record<string, string> = {
     status: 'derived from phase states. Use `canon task phase <id> <phase> <status>`.',
     branch: 'load-bearing git identity; retargeting it desyncs the worktree. Not settable via `canon task set`.',
     phases: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
-    session_backends: 'nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude>` to switch providers and clear incompatible sessions.',
+    session_backends: 'nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude|gemini>` to switch providers and clear incompatible sessions.',
     sessions: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
     canon: 'nested orchestrator-owned state. `status.json.canon` is stamped by canon snapshot; use `CANON_UPSTREAM_REPO` to override the upstream slug, not `canon task set`.',
     escalations: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
@@ -41,7 +42,7 @@ const REDIRECT_MESSAGES: Record<string, string> = {
 export const ACCEPT_PHASES = ['implement', 'spec_review', 'code_review'] as const;
 const BOOLEAN_VALUES = ['true', 'false'] as const;
 export const TASK_SET_FIELD_VALUES: Readonly<Partial<Record<(typeof SETTABLE_FIELDS)[number], readonly string[]>>> = {
-    provider: ['mixed', 'claude'], task_size: SIZE_ORDER, delicate: BOOLEAN_VALUES, worktree: BOOLEAN_VALUES, human_spec_gate: BOOLEAN_VALUES,
+    provider: PROVIDERS, task_size: SIZE_ORDER, delicate: BOOLEAN_VALUES, worktree: BOOLEAN_VALUES, human_spec_gate: BOOLEAN_VALUES,
 };
 
 type GitResult = SpawnSyncReturns<string>;
@@ -1120,7 +1121,7 @@ export function taskResetSpecReview(id: string): void {
     specReview.iterations_current_loop = 0;
     specReview.verdict = '';
     clearSessionPair(status, 'author');
-    if (storedSessionBackend(status, 'spec_reviewer') === 'claude') clearSessionPair(status, 'spec_reviewer');
+    if (RESET_CLEARS_SPEC_REVIEWER[storedSessionBackend(status, 'spec_reviewer')] === true) clearSessionPair(status, 'spec_reviewer');
     // The spec gate disarms itself when it halts, so a reset after that halt
     // would otherwise let the next run continue straight past spec_review.
     const rearmGate = status.full_send !== true && status.human_spec_gate !== true;

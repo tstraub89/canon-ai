@@ -1,7 +1,9 @@
+import type { AgentBackendId } from '../../lib/pipeline-policy.js';
+
 // Non-interactive session failures propagate to main's durable park boundary.
 // Phase runners must not catch these: partial output is not a completed phase.
 export class AgentSessionError extends Error {
-    readonly agent: 'claude' | 'codex';
+    readonly agent: AgentBackendId;
     readonly kind: 'spawn_error' | 'stalled' | 'signal' | 'exit_code';
     readonly exitCode: number | null;
     readonly signal: NodeJS.Signals | null;

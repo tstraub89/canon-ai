@@ -22,6 +22,7 @@ import * as splitForge from './forge.js';
 import * as splitWorktree from './worktree.js';
 import * as splitPolicy from './policy.js';
 import * as splitValidation from './validation.js';
+import { INSTALL_HINTS } from '../cli/deps.js';
 import { agentBackendFor } from './agents/backend.js';
 import { promptArtifactFixup } from './prompts/index.js';
 import { refreshCanonSnapshotsAtPaths } from './canon-snapshot.js';
@@ -92,17 +93,21 @@ let ghAvailable = false;
 // Last phase session, including the one-off QA session used by its immediate fix-up.
 let lastSessionId: string | null = null;
 
-// Non-zero Codex exit (e.g. MCP warnings) doesn't necessarily mean failure.
-// checkAndRoute accepts completed phases, but parks an incomplete spec review
-// because its cumulative artifact may still contain a prior round's verdict.
-let lastCodexExitStatus = 0;
+// A completed phase can survive a trailing non-zero exit, but an incomplete
+// spec review must park before it can read a prior round's verdict.
+const EXIT_STATUS_TRACKING: Record<splitPolicy.AgentBackendId, { name: string; crashCauses: string; completedNote: string } | null> = {
+    claude: null,
+    codex: { name: 'Codex', crashCauses: 'out-of-credits, auth, network, or an MCP crash', completedNote: ' (likely MCP warnings)' },
+    agy: { name: 'agy', crashCauses: 'agy sign-in (run one interactive `agy` session), model availability (check `agy models`), or network', completedNote: '' },
+};
+let lastAgentExit: { backend: splitPolicy.AgentBackendId; status: number } | null = null;
 
 export function setCliArgsForTest(next: Partial<CliArgs>): void {
     cliArgs = { ...cliArgs, ...next };
 }
 
-export function setLastCodexExitStatusForTest(status: number): void {
-    lastCodexExitStatus = status;
+export function setLastCodexExitStatusForTest(status: number, backend: splitPolicy.AgentBackendId = 'codex'): void {
+    lastAgentExit = status === 0 ? null : { backend, status };
 }
 
 export function classifyMergeOutcome(opts: { exitOk: boolean; mergeConfirmed: boolean }): 'tolerate' | 'fail' {
@@ -4426,8 +4431,15 @@ export function tryEvidenceAdvance(taskId: string, phase: Phase): EvidenceResult
     }
 }
 
-export function shouldParkCrashedReview(phase: Phase, codexExitStatus: number): boolean {
-    return phase === 'spec_review' && codexExitStatus !== 0;
+const RETRY_ORCHESTRATOR_COMMITS = 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:';
+const RETRY_COMMIT_LINE: Record<splitPolicy.Provider, string> = {
+    mixed: 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:',
+    claude: RETRY_ORCHESTRATOR_COMMITS,
+    gemini: RETRY_ORCHESTRATOR_COMMITS,
+};
+
+export function shouldParkCrashedReview(phase: Phase, exitStatus: number): boolean {
+    return phase === 'spec_review' && exitStatus !== 0;
 }
 
 // Resume the last agent session for this phase and prompt them to complete.
@@ -4450,9 +4462,7 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
         `PIPELINE GUARDRAIL: phases.${phase}.status for task ${taskId} is still '${getPhaseStatus(status, phase)}'.`,
         `Evidence check: ${evidenceNote}.`,
         '',
-        providerForTasks([taskId]) === 'claude'
-            ? 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:'
-            : 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:',
+        RETRY_COMMIT_LINE[providerForTasks([taskId])],
         `  canon task phase ${taskId} ${phase} done${verdictHint}`,
         '',
         'Reply with tool calls only. No summary, no explanation.',
@@ -4522,13 +4532,20 @@ function phaseIterationCount(taskIds: string[], phase: Phase): number {
     }, 0);
 }
 
+const PARK_CAUSES: Record<splitPolicy.AgentBackendId, string> = {
+    claude: 'auth, budget — raise `CLAUDE_BUDGET`, network',
+    codex: 'auth, credits/quota, network',
+    agy: 'agy sign-in — run one interactive `agy` session, model availability — check `agy models`, network',
+};
+const RETAINS_FAILED_SESSION_ON_PARK: Record<splitPolicy.Provider, boolean> = { mixed: false, claude: true, gemini: false };
+const RETAINABLE_SESSION: Record<splitPolicy.AgentBackendId, boolean> = { claude: true, codex: false, agy: false };
+
 function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSessionError): never {
     const rerun = `canon run ${taskIds.join(' ')}`;
-    const budget = error.agent === 'claude' ? 'budget — raise `CLAUDE_BUDGET`' : 'credits/quota';
-    const recovery = `Fix the cause (auth, ${budget}, network), then re-run \`${rerun}\`.`;
-    if (providerForTasks(taskIds) === 'claude' && (phase === 'implement' || phase === 'spec_review') && error.agent === 'claude' && error.sessionId) {
+    const recovery = `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`${rerun}\`.`;
+    if (RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && (phase === 'implement' || phase === 'spec_review') && RETAINABLE_SESSION[error.agent] && error.sessionId) {
         const slot = splitPolicy.phaseSessionSlot(phase);
-        if (slot) splitState.storeSessionId(taskIds, slot, error.sessionId, 'claude');
+        if (slot) splitState.storeSessionId(taskIds, slot, error.sessionId, error.agent);
         splitState.recordPhaseAgent(taskIds, phase, error.agent);
     }
     // Reopen even completed members so the whole bundle re-enters this phase.
@@ -4585,6 +4602,8 @@ function stopForReviewerBlock(taskIds: string[], blockedIds: string[], statuses:
 }
 
 export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<void> {
+    const exitStatus = lastAgentExit?.status ?? 0;
+    const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
     let statuses = taskIds.map(splitState.readStatus);
 
     if (phase === 'code_review') {
@@ -4626,16 +4645,16 @@ export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<vo
             }
         }
         if (phaseStatus !== 'done') {
-            if (lastCodexExitStatus !== 0) {
-                warn(`Codex exited with status ${lastCodexExitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
+            if (exitDetails && exitStatus !== 0) {
+                warn(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
             }
-            if (shouldParkCrashedReview(phase, lastCodexExitStatus)) {
-                warn(`Codex spec review exited with status ${lastCodexExitStatus} and did not complete — no verdict was recorded this round for '${taskIds[i]}'.`);
-                warn('This is typically caused by out-of-credits, auth, network, or an MCP crash.');
+            if (exitDetails && shouldParkCrashedReview(phase, exitStatus)) {
+                warn(`${exitDetails.name} spec review exited with status ${exitStatus} and did not complete — no verdict was recorded this round for '${taskIds[i]}'.`);
+                warn(`This is typically caused by ${exitDetails.crashCauses}.`);
                 warn(`Fix the cause, then re-run \`canon run ${taskIds.join(' ')}\`.`);
                 const reason =
-                    `Codex spec review exited with status ${lastCodexExitStatus} and did not complete for '${taskIds[i]}' — ` +
-                    `no verdict was recorded this round. Fix the cause (out-of-credits, auth, network, or an MCP crash), ` +
+                    `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' — ` +
+                    `no verdict was recorded this round. Fix the cause (${exitDetails.crashCauses}), ` +
                     `then re-run \`canon run ${taskIds.join(' ')}\`.`;
                 splitState.autoBlockPhase(taskIds, 'spec_review', phaseIterationCount(taskIds, 'spec_review'), reason);
                 splitCli.setExitReason(reason);
@@ -4703,9 +4722,9 @@ export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<vo
         }
     }
 
-    if (lastCodexExitStatus !== 0) {
-        warn(`Phase '${phase}' completed despite Codex exit status ${lastCodexExitStatus} (likely MCP warnings). Continuing.`);
-        lastCodexExitStatus = 0;
+    if (exitDetails && exitStatus !== 0) {
+        warn(`Phase '${phase}' completed despite ${exitDetails.name} exit status ${exitStatus}${exitDetails.completedNote}. Continuing.`);
+        lastAgentExit = null;
     }
 
     switch (phase) {
@@ -4884,18 +4903,22 @@ export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<vo
 
 // ── Dependency check ───────────────────────────────────────────────────────
 
+const DEP_REQUIREMENTS: Record<splitPolicy.AgentBackendId, string> = {
+    claude: 'Claude Code CLI is required',
+    codex: 'Codex CLI is required',
+    agy: `Antigravity CLI (agy) is required. ${INSTALL_HINTS.agy}`,
+};
 function checkDeps(taskIds: string[], skipAgentDeps = false): void {
     if (!skipAgentDeps) {
         for (const dep of splitPolicy.requiredAgentBackends(assignmentForTasks(taskIds))) {
             const result = spawnSync('which', [dep], { stdio: 'ignore' });
             if (result.error || result.status !== 0) {
-                const label = dep === 'claude' ? 'Claude Code CLI' : dep === 'codex' ? 'Codex CLI' : dep;
-                splitCli.die(`${label} is required`);
+                splitCli.die(DEP_REQUIREMENTS[dep]);
             }
         }
     }
     // gh availability must be detected even when skipAgentDeps is true.
-    // --ship and --dry-run set skipAgentDeps to skip the claude/codex checks
+    // --ship and --dry-run set skipAgentDeps to skip the agent CLI checks
     // (those CLIs aren't invoked on those paths), but gh IS invoked: --ship
     // calls findOpenPRNumber/findMergedPRNumber/getMergedPRHeadSha for its
     // merge step and externally-merged recovery path. Until this fix, those
@@ -5002,6 +5025,9 @@ export async function main(): Promise<void> {
     const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || splitState.isOrphanedWorktreeState(cliArgs.taskIds[0])
         ? REPO_ROOT : splitWorktree.getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
     if (!cliArgs.ship || cliArgs.dryRun) splitPolicy.requireCodexSection();
+    if (runProvider && splitPolicy.requiredAgentBackends(splitPolicy.roleAssignmentFor(runProvider)).includes('agy')) {
+        splitPolicy.requireAgyConfig();
+    }
     const docsConfig = loadDocsFreshnessConfig(configRoot);
     if (!docsConfig.ok) die(docsConfig.message);
     if (docsConfig.ok && docsConfig.unknownKeys.length > 0) warn(formatUnknownKeysWarning(docsConfig.unknownKeys));
@@ -5177,7 +5203,8 @@ export async function main(): Promise<void> {
         await withAgentSessionPark(currentPhase, taskIds, async () => {
             const phaseResult = await runPhase(currentPhase, state);
             lastSessionId = phaseResult?.sessionId ?? null;
-            lastCodexExitStatus = phaseResult?.agent === 'codex' ? (phaseResult.exitCode ?? 0) : 0;
+            lastAgentExit = phaseResult?.agent && phaseResult.exitCode && EXIT_STATUS_TRACKING[phaseResult.agent]
+                ? { backend: phaseResult.agent, status: phaseResult.exitCode } : null;
 
             // Only spec, spec_review, implement and code_review persist continuity.
             // plan and qa are one-offs even when they share a role with a stored phase.

@@ -1,6 +1,6 @@
 # canon-ai
 
-canon-ai is a TypeScript/Node CLI published as an npm package. It scaffolds a Claude + Codex spec-driven pipeline into other repositories, and canon-ai dogfoods that same pipeline on itself. That's why `tasks/`, worktree isolation, and `templates/` mirrors exist.
+canon-ai is a TypeScript/Node CLI published as an npm package. It scaffolds a Claude + Codex spec-driven pipeline into other repositories by default, and canon-ai dogfoods that same pipeline on itself. That's why `tasks/`, worktree isolation, and `templates/` mirrors exist.
 
 This is canon-ai's shared project overview. It gives both agents the same starting picture; detailed operating rules arrive just in time through skills, prompt templates, and the docs below.
 
@@ -33,13 +33,16 @@ Describe what to change rather than citing a canon-ai file the reader cannot ope
 |---|---|---|---|
 | Claude | Architect, code reviewer, QA | Specs, plans, code reviews, QA summaries | Code |
 | Codex (mixed mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
+| Gemini via agy (gemini mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
 | Human | Product owner, final arbiter | Product decisions, priorities | Specs, previews, test plans |
+
+In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See [Gemini settings](docs/pipeline-orchestrator.md#gemini-settings) for model defaults, configuration and permissions.
 
 In `claude` mode (`CANON_PROVIDER=claude`) every role runs on Claude Code, and code review uses two Claude lenses; see `docs/pipeline-orchestrator.md` §"Provider Selection".
 
 ## Shared Norms
 
-- Cross-review: no agent reviews its own output. In mixed mode, Claude writes specs and Codex reviews them; Codex writes code and Claude reviews it. In `claude` mode separate Claude sessions hold each side.
+- Cross-review: no agent reviews its own output. In mixed mode, Claude writes specs and Codex reviews them; Codex writes code and Claude reviews it. Gemini mode gives Gemini the same cross-review roles. In `claude` mode separate Claude sessions hold each side.
 - Communication: lead with the finding, surface real disagreement, and make risks and tradeoffs visible to the human. Tone is project taste; honest signal is canon discipline.
 
 ## Workflow

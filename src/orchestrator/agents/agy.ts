@@ -1,0 +1,163 @@
+import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
+import { info, warn } from '../cli.js';
+import { REPO_ROOT } from '../env.js';
+import { runCommandOrDie } from '../git.js';
+import { recordMetric } from '../metrics.js';
+import { getAgyConfig } from '../policy.js';
+import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
+import { promptColdReviewAgy, type ColdReviewRange } from '../prompts/index.js';
+import type { AgentBackend, AgentMetricsContext, AgentRunResult, ColdReviewResult } from './backend.js';
+import { AgentSessionError } from './errors.js';
+import { formatLiveTick, streamProcess } from './stream.js';
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        return value as Record<string, unknown>;
+    }
+    return undefined;
+}
+
+async function streamAgy(command: string, prompt: string, model: string, resumeId: string | null, cwd: string, label: string) {
+    let sessionId: string | null = null;
+    let sawResult = false;
+    let resultStatus: string | null = null;
+    let response = '';
+    let tokens: number | undefined;
+    const args = [
+        '--output-format', 'stream-json', '--dangerously-skip-permissions', '--mode', 'accept-edits',
+        '--model', model, ...(resumeId ? ['--conversation', resumeId] : []), '-p', prompt,
+    ];
+    const processResult = await streamProcess(command, args, {
+        cwd,
+        label,
+        onLine(line) {
+            let value: unknown;
+            try { value = JSON.parse(line); } catch { return; }
+            const event = asObject(value);
+            if (!event) return;
+            if (event.event === 'init' || event.event === 'step_update') {
+                const tick = formatLiveTick(event);
+                if (tick) console.log(tick);
+            }
+            if (event.event === 'init' && typeof event.conversation_id === 'string' && event.conversation_id.trim()) {
+                sessionId = event.conversation_id;
+            } else if (event.event === 'result') {
+                sawResult = true;
+                const result = asObject(event.result);
+                resultStatus = typeof result?.status === 'string' ? result.status : null;
+                response = typeof result?.response === 'string' ? result.response : '';
+                const total = asObject(result?.usage)?.total_tokens;
+                tokens = typeof total === 'number' ? total : undefined;
+            }
+        },
+    });
+    return { ...processResult, sessionId, sawResult, resultStatus, response, tokens };
+}
+
+export async function runAgy(
+    prompt: string,
+    interactive: boolean,
+    resumeId: string | null,
+    model: string,
+    effort: string,
+    metricsContext?: AgentMetricsContext,
+    cwd = REPO_ROOT,
+    wrapForResume = true,
+    options: { agyBinary?: string } = {},
+): Promise<AgentRunResult> {
+    const command = options.agyBinary ?? 'agy';
+    const safePrompt = makePromptArgSafe(prompt);
+    const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+    info(resumeId ? `Calling Gemini (agy, resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Gemini (agy)...');
+    info(`Model: ${model} | Effort: ${effort}`);
+
+    const startMs = Date.now();
+    if (interactive) {
+        info(`Check that agy shows model ${model}. agy can fall back to another model in interactive mode.`);
+        runCommandOrDie(command, ['--model', model, '--prompt-interactive', renderedPrompt], { cwd });
+        if (metricsContext) recordMetric({
+            ...metricsContext, agent: 'agy', model, effort, durationMs: Date.now() - startMs, status: 'ok',
+        });
+        return { backend: 'agy', exitCode: 0, sessionId: null, capturedStdout: '', text: '' };
+    }
+
+    let success = false;
+    let tokens: number | undefined;
+    try {
+        const result = await streamAgy(command, `${CODEX_HEADLESS}\n\n${renderedPrompt}`, model, resumeId, cwd, 'agy');
+        tokens = result.tokens;
+        if (result.response) process.stdout.write(`${result.response}\n`);
+
+        if (result.spawnError) {
+            throw new AgentSessionError({ agent: 'agy', kind: 'spawn_error', reason: `agy session spawn error: ${result.spawnError.message}` });
+        }
+        if (result.stalled) {
+            throw new AgentSessionError({ agent: 'agy', kind: 'stalled', reason: 'agy session stalled' });
+        }
+        if (result.signal) {
+            throw new AgentSessionError({ agent: 'agy', kind: 'signal', reason: `agy session received signal ${result.signal}`, signal: result.signal });
+        }
+
+        let exitCode = result.exitCode ?? 1;
+        if (exitCode !== 0) {
+            warn(`agy exited with status ${exitCode} — will verify phase completion via status.json.`);
+        } else if (result.resultStatus !== 'SUCCESS') {
+            const detail = result.sawResult ? `status ${result.resultStatus ?? 'unreadable'}` : 'no result event';
+            warn(`agy exited 0 without a SUCCESS result (${detail}) — treating the run as failed; will verify phase completion via status.json.`);
+            exitCode = 1;
+        }
+        success = exitCode === 0;
+        return {
+            backend: 'agy', exitCode, sessionId: result.sessionId,
+            capturedStdout: result.capturedStdout, text: result.response,
+        };
+    } finally {
+        if (metricsContext) recordMetric({
+            ...metricsContext, agent: 'agy', model, effort, durationMs: Date.now() - startMs,
+            status: success ? 'ok' : 'failed', tokens,
+        });
+    }
+}
+
+export async function runColdAgyReview(
+    range: ColdReviewRange,
+    model: string,
+    effort: string,
+    cwd: string,
+    metricsContext?: AgentMetricsContext,
+    options: { agyBinary?: string } = {},
+): Promise<ColdReviewResult> {
+    const startMs = Date.now();
+    info(`Model: ${model} | Effort: ${effort}`);
+    const prompt = makePromptArgSafe(promptColdReviewAgy(range));
+    const result = await streamAgy(options.agyBinary ?? 'agy', prompt, model, null, cwd, 'agy cold review');
+    const success = result.resultStatus === 'SUCCESS' && result.exitCode === 0 &&
+        result.response.trim() !== '' && !result.spawnError && !result.stalled && !result.signal;
+    const durationMs = Date.now() - startMs;
+    if (metricsContext) recordMetric({
+        ...metricsContext, agent: 'agy', model, effort, durationMs,
+        status: success ? 'ok' : 'failed', tokens: result.tokens,
+    });
+    return { success, findings: result.response, durationMs };
+}
+
+export const agyBackend: AgentBackend = {
+    id: 'agy',
+    displayName: BACKEND_DISPLAY_NAMES.agy,
+    resolveConfig(phase, tasks) {
+        if (phase !== 'spec_review' && phase !== 'implement' && phase !== 'code_review') {
+            throw new Error(`agy has no config for phase ${phase}`);
+        }
+        return getAgyConfig(phase, tasks);
+    },
+    run(request) {
+        const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
+        return runAgy(request.prompt, request.interactive, request.resumeId, model, effort,
+            request.metricsContext, request.cwd, request.wrapForResume);
+    },
+    async coldReview(request) {
+        if (!request.range) return { success: false, findings: '', durationMs: 0 };
+        const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
+        return runColdAgyReview(request.range, model, effort, request.cwd, request.metricsContext);
+    },
+};

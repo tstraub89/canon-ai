@@ -66,6 +66,7 @@ export function writeExecutable(scriptDir: string, name: string, body: string[])
 export function setupFakeTools(scriptDir: string): void {
     fs.mkdirSync(scriptDir, { recursive: true });
     writeExecutable(scriptDir, 'claude', ['if [ "${1:-}" = "--version" ]; then printf "claude-test\\n"; fi', 'exit 0']);
+    writeExecutable(scriptDir, 'agy', ['if [ "${1:-}" = "--version" ]; then printf "agy-test\\n"; fi', 'exit 0']);
     writeExecutable(scriptDir, 'codex', ['if [ "${1:-}" = "--version" ]; then printf "codex-test\\n"; fi', 'exit 0']);
     writeExecutable(scriptDir, 'gh', [
         'if [ -n "${FAKE_GH_LOG:-}" ]; then printf "%s\\n" "$*" >> "$FAKE_GH_LOG"; fi',

@@ -1,5 +1,5 @@
 import { lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
-import { roleAssignmentFor } from '../policy.js';
+import { roleAssignmentFor, type Provider } from '../policy.js';
 import { info, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
 import { agentBackendFor } from '../agents/backend.js';
@@ -10,6 +10,8 @@ import { autoBlockPhase, clearSessionPair, readStatus, writeStatus } from '../st
 import { evaluateCodeReviewLoop } from '../review-loop.js';
 import type { PipelineState, PhaseRunResult, TaskContext } from '../types.js';
 import { taskPhase } from '../../task/index.js';
+
+const RESUMES_PARKED_IMPLEMENT: Record<Provider, boolean> = { mixed: false, claude: true, gemini: false };
 
 export function scaffoldCommitHint(baseBranch: string, unpushedScaffold: boolean | null): string | null {
     if (unpushedScaffold === false) return null;
@@ -101,7 +103,7 @@ export async function runImplementPhase(
     info(`Phase: implement (${backend.displayName}${state.isBundle ? ' bundle' : ''}${phaseLabel})`);
     for (const t of tasks) taskPhase(t.taskId, 'implement', 'in_progress');
 
-    const isParkResume = state.provider === 'claude' && resumeId !== null && !isRevision && !isRerouted && tasks.some(t => t.status.phases.implement?.status === 'blocked');
+    const isParkResume = RESUMES_PARKED_IMPLEMENT[state.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some(t => t.status.phases.implement?.status === 'blocked');
     const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
     // Only pass a resumeId when we're deliberately continuing an implement session.
     // A stored codex session from spec_review (full-tier tasks) must not bleed into

@@ -2,6 +2,8 @@
 
 Patterns from real production use for when the pipeline gets stuck. Use them as first response, not last resort.
 
+An unavailable cold-Gemini review parks code review before Claude starts. Sign in with an interactive `agy` session and check model availability with `agy models`. If Neon fails, set `AGY_MODEL_STRONG=gemini-4-hydrogen` before re-running the task. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+
 ## Contents
 
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
@@ -38,7 +40,7 @@ canon task reset-code-review <task-id>
 MAX_REVIEW_LOOPS=6 canon run <task-id>
 ```
 
-`reset-spec-review` marks `spec` done — accepting the current spec as-is — archives the existing review file as `*-prior-<N>.md` (so the next pass doesn't re-emit the same complaints), resets the review phase to pending, clears verdict and iteration counter, drops the session ID, and re-arms the spec gate unless the task is full-send (the gate disarms itself when it halts, so without this a reset after a halt would run straight through). The next run re-reviews without another spec revision; raise the cap instead when the deferred spec revision should run before review.
+`reset-spec-review` marks `spec` done — accepting the current spec as-is — archives the existing review file as `*-prior-<N>.md` (so the next pass doesn't re-emit the same complaints), resets the review phase to pending, clears verdict and iteration counter, drops the author and any Claude reviewer session IDs, retains Codex and agy reviewer IDs, and re-arms the spec gate unless the task is full-send (the gate disarms itself when it halts, so without this a reset after a halt would run straight through). The next run re-reviews without another spec revision; raise the cap instead when the deferred spec revision should run before review.
 
 `reset-code-review` similarly marks `implement` done, accepting the current implementation as-is, archives the prior review, clears the loop-local counters and verdict, and starts a fresh code review without another implementation pass. Raise the cap instead when the deferred implementation pass should run before review.
 
@@ -85,7 +87,7 @@ Most multi-round tasks are healthy — each round closes findings scattered acro
 
 Watch for a different shape instead: two or more consecutive rounds keep producing new findings clustered in the same file or mechanism, rather than scattered across the diff. That's a plausible sign the model assigned to this task has hit a capability ceiling on this specific piece of code, not that the task simply has more work in it than expected.
 
-When that happens, before spending another expensive review round at the same size: let the smaller, cheaper model keep trying at low sizes, but bring in the big guns once a mechanism keeps generating findings at it. To raise only Codex implement effort, set `codex.implement_effort.<size>` in the main checkout's canon config (not an in-flight worktree's copy) instead of bumping `task_size`; it applies on the next Codex implement call, not to spec review or the cold review lens. Bump `task_size` up a step and resume, using the normal `canon task set` / `canon run` mechanics. A one-step bump often raises effort or budget rather than swapping the underlying model — only reaching XL (the full model) guarantees that (in mixed mode, an M→L bump does swap the cold-Codex review lens to the full model) — and it interacts with the loop cap, `delicate`, `--full-send`, and bundle membership in ways worth checking in `docs/pipeline-orchestrator.md` rather than assuming.
+When that happens, before spending another expensive review round at the same size: let the smaller, cheaper model keep trying at low sizes, but bring in the big guns once a mechanism keeps generating findings at it. To raise only Codex implement effort, set `codex.implement_effort.<size>` in the main checkout's canon config (not an in-flight worktree's copy) instead of bumping `task_size`; it applies on the next Codex implement call, not to spec review or the cold review lens. Bump `task_size` up a step and resume, using the normal `canon task set` / `canon run` mechanics. A one-step bump often raises effort or budget rather than swapping the underlying model — only reaching XL (the full model) guarantees that (an M→L bump moves the cold-Codex lens to full or the cold-Gemini lens to strong) — and it interacts with the loop cap, `delicate`, `--full-send`, and bundle membership in ways worth checking in `docs/pipeline-orchestrator.md` rather than assuming.
 
 **If the task is already auto-blocked, the bump alone may not clear it** — the cap only widens on some steps, so if the count is still at or past the new cap, raise `MAX_REVIEW_LOOPS` above it in the same run too, same as a plain cap-raise above. And if the task is already at XL and still clustering, that's a stronger signal worth treating as a probable spec or architecture problem rather than a capability one.
 

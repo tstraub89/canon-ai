@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { VALID_CODEX_EFFORTS, SIZE_ORDER, type TaskSize, type CodexEffort } from '../lib/pipeline-policy.js';
+import { isGeminiFamily, VALID_CODEX_EFFORTS, SIZE_ORDER, type TaskSize, type CodexEffort } from '../lib/pipeline-policy.js';
 import { die } from './cli.js';
 import { PIPELINE_TELEMETRY_FILES } from './worktree.js';
 
@@ -56,7 +56,7 @@ export function parseDocsFreshnessConfig(raw: string): DocsFreshnessLoad {
     try { value = JSON.parse(raw); }
     catch (error) { return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`); }
     if (!isObject(value)) return invalid('the top level must be a JSON object.');
-    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex'].includes(key));
+    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex', 'agy'].includes(key));
     let shipMergeMethod: ShipMergeMethod = 'squash';
     if (Object.hasOwn(value, 'ship')) {
         const ship = value.ship;
@@ -177,6 +177,52 @@ export function loadCodexSection(root: string): CodexSectionLoad {
         return unreadableCodex(error, 'could not be read');
     }
 }
+
+export interface AgySectionConfig {
+    models: { light?: string; strong?: string };
+}
+export type AgySectionLoad =
+    | { ok: true; source: 'defaults' | 'file'; section: AgySectionConfig; unknownKeys: string[] }
+    | { ok: false; message: string };
+
+function invalidAgy(problem: string): AgySectionLoad {
+    return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "agy" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+
+export function parseAgySection(raw: string): AgySectionLoad {
+    let value: unknown;
+    try { value = JSON.parse(raw); }
+    catch (error) { return invalidAgy(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`); }
+    if (!isObject(value)) return invalidAgy('the top level must be a JSON object.');
+    const section: AgySectionConfig = { models: {} };
+    const unknownKeys: string[] = [];
+    if (!Object.hasOwn(value, 'agy')) return { ok: true, source: 'file', section, unknownKeys };
+    if (!isObject(value.agy)) return invalidAgy('"agy" must be an object.');
+    unknownKeys.push(...Object.keys(value.agy).filter(key => key !== 'models').map(key => `agy.${key}`));
+    if (Object.hasOwn(value.agy, 'models')) {
+        const models = value.agy.models;
+        if (!isObject(models)) return invalidAgy('"agy.models" must be an object.');
+        unknownKeys.push(...Object.keys(models).filter(key => key !== 'light' && key !== 'strong').map(key => `agy.models.${key}`));
+        for (const key of ['light', 'strong'] as const) {
+            if (!Object.hasOwn(models, key)) continue;
+            const model = models[key];
+            if (!isGeminiFamily(model)) {
+                return invalidAgy(`"agy.models.${key}" must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(model)}.`);
+            }
+            section.models[key] = model;
+        }
+    }
+    return { ok: true, source: 'file', section, unknownKeys };
+}
+
+export function loadAgySection(root: string): AgySectionLoad {
+    try { return parseAgySection(fs.readFileSync(path.join(root, DOCS_FRESHNESS_CONFIG_PATH), 'utf8')); }
+    catch (error) {
+        if (isObject(error) && error.code === 'ENOENT') return { ok: true, source: 'defaults', section: { models: {} }, unknownKeys: [] };
+        return invalidAgy(`the file could not be read (${error instanceof Error ? error.message : String(error)}).`);
+    }
+}
+
 
 type GlobToken = string | readonly (readonly string[])[];
 // One brace level: `{a,b}` becomes a group of alternatives; a `{` with no

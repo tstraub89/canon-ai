@@ -2,9 +2,50 @@
 
 // src/lib/pipeline-policy.ts
 var VALID_CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+var AGY_DEFAULT_FAMILIES = { light: "gemini-4-hydrogen", strong: "gemini-4-neon" };
+function isGeminiFamily(value) {
+  return typeof value === "string" && value === value.trim() && value.startsWith("gemini-") && value.length > "gemini-".length;
+}
 var SIZE_ORDER = ["XS", "S", "M", "L", "XL"];
 function isPlanCombined(task) {
   return task.task_size === "XS" && !(task.delicate ?? false);
+}
+var AGY_CELLS = {
+  spec_review: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "light", effort: "high" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  implement: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "light", effort: "xhigh" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  code_review: {
+    XS: { tier: "light", effort: "high" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "strong", effort: "high" },
+    XL: { tier: "strong", effort: "high" }
+  }
+};
+function resolveAgyCell({ tier, effort }, config3) {
+  const family = tier === "light" ? config3.agyFamilyLight : config3.agyFamilyStrong;
+  return { model: `${family ?? AGY_DEFAULT_FAMILIES[tier]}-${effort}`, effort };
+}
+function agyResolvableModels(config3) {
+  const models = /* @__PURE__ */ new Map();
+  for (const cells of Object.values(AGY_CELLS)) {
+    for (const cell of Object.values(cells)) {
+      const { model } = resolveAgyCell(cell, config3);
+      models.set(`${cell.tier}:${model}`, { model, tier: cell.tier });
+    }
+  }
+  return [...models.values()].sort((a, b) => a.model.localeCompare(b.model));
 }
 var AGENT_ROLES = ["author", "spec_reviewer", "implementer", "reviewer", "cold_reviewer", "qa"];
 var MIXED_ROLE_ASSIGNMENT = {
@@ -21,7 +62,7 @@ function roleBackendId(role, assignment) {
 function requiredAgentBackends(assignment) {
   return [...new Set(AGENT_ROLES.map((role) => roleBackendId(role, assignment)))];
 }
-var PROVIDERS = ["mixed", "claude"];
+var PROVIDERS = ["mixed", "claude", "gemini"];
 var CLAUDE_ROLE_ASSIGNMENT = {
   author: "claude",
   spec_reviewer: "claude",
@@ -30,12 +71,25 @@ var CLAUDE_ROLE_ASSIGNMENT = {
   cold_reviewer: "claude",
   qa: "claude"
 };
+var ROLE_ASSIGNMENTS = {
+  mixed: MIXED_ROLE_ASSIGNMENT,
+  claude: CLAUDE_ROLE_ASSIGNMENT,
+  gemini: {
+    author: "claude",
+    spec_reviewer: "agy",
+    implementer: "agy",
+    reviewer: "claude",
+    cold_reviewer: "agy",
+    qa: "claude"
+  }
+};
 function parseProvider(value) {
-  if (value === "mixed" || value === "claude") return value;
-  throw new Error(`Invalid provider '${String(value)}'. Accepted values: mixed, claude.${value === "codex" ? " Codex-only mode is not supported yet." : ""}`);
+  const provider = PROVIDERS.find((candidate) => candidate === value);
+  if (provider) return provider;
+  throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(", ")}.${value === "codex" ? " Codex-only mode is not supported yet." : ""}`);
 }
 function roleAssignmentFor(provider) {
-  return provider === "claude" ? CLAUDE_ROLE_ASSIGNMENT : MIXED_ROLE_ASSIGNMENT;
+  return ROLE_ASSIGNMENTS[provider];
 }
 
 // src/orchestrator/env.ts
@@ -739,7 +793,7 @@ function parseDocsFreshnessConfig(raw) {
     return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
   }
   if (!isObject(value)) return invalid("the top level must be a JSON object.");
-  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex"].includes(key));
+  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy"].includes(key));
   let shipMergeMethod = "squash";
   if (Object.hasOwn(value, "ship")) {
     const ship = value.ship;
@@ -849,6 +903,45 @@ function loadCodexSection(root) {
     return unreadableCodex(error, "could not be read");
   }
 }
+function invalidAgy(problem) {
+  return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "agy" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+function parseAgySection(raw) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    return invalidAgy(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  if (!isObject(value)) return invalidAgy("the top level must be a JSON object.");
+  const section = { models: {} };
+  const unknownKeys = [];
+  if (!Object.hasOwn(value, "agy")) return { ok: true, source: "file", section, unknownKeys };
+  if (!isObject(value.agy)) return invalidAgy('"agy" must be an object.');
+  unknownKeys.push(...Object.keys(value.agy).filter((key) => key !== "models").map((key) => `agy.${key}`));
+  if (Object.hasOwn(value.agy, "models")) {
+    const models = value.agy.models;
+    if (!isObject(models)) return invalidAgy('"agy.models" must be an object.');
+    unknownKeys.push(...Object.keys(models).filter((key) => key !== "light" && key !== "strong").map((key) => `agy.models.${key}`));
+    for (const key of ["light", "strong"]) {
+      if (!Object.hasOwn(models, key)) continue;
+      const model = models[key];
+      if (!isGeminiFamily(model)) {
+        return invalidAgy(`"agy.models.${key}" must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(model)}.`);
+      }
+      section.models[key] = model;
+    }
+  }
+  return { ok: true, source: "file", section, unknownKeys };
+}
+function loadAgySection(root) {
+  try {
+    return parseAgySection(fs8.readFileSync(path7.join(root, DOCS_FRESHNESS_CONFIG_PATH), "utf8"));
+  } catch (error) {
+    if (isObject(error) && error.code === "ENOENT") return { ok: true, source: "defaults", section: { models: {} }, unknownKeys: [] };
+    return invalidAgy(`the file could not be read (${error instanceof Error ? error.message : String(error)}).`);
+  }
+}
 function tokenizeSegment(segment) {
   const chars = [...segment];
   const tokens = [];
@@ -951,6 +1044,46 @@ var config2 = {
   maxReviewLoops: parseMaxReviewLoops(process.env.MAX_REVIEW_LOOPS),
   claudeBudget: process.env.CLAUDE_BUDGET?.trim() || null
 };
+function policyConfig() {
+  return {
+    claudeModelSpecReview: config2.claudeModelSpecReview,
+    claudeModelImplement: config2.claudeModelImplement,
+    claudeModelSpec: config2.claudeModelSpec,
+    claudeModelPlan: config2.claudeModelPlan,
+    claudeModelReview: config2.claudeModelReview,
+    claudeModelReviewLarge: config2.claudeModelReviewLarge,
+    claudeModelQa: config2.claudeModelQa,
+    claudeModelLight: config2.claudeModelLight,
+    claudeModelStrong: config2.claudeModelStrong,
+    claudeModelLegacy: config2.claudeModelLegacy,
+    codexModelMini: config2.codexModelMini ?? "gpt-6-luna",
+    codexModelFull: config2.codexModelFull ?? "gpt-6.2-sol",
+    maxReviewLoops: config2.maxReviewLoops,
+    claudeBudget: config2.claudeBudget
+  };
+}
+var AGY_ENV = { light: "AGY_MODEL_LIGHT", strong: "AGY_MODEL_STRONG" };
+function loadAgyConfig(root) {
+  const loaded = loadAgySection(root);
+  if (!loaded.ok) return loaded;
+  const light = envModel(AGY_ENV.light);
+  const strong = envModel(AGY_ENV.strong);
+  for (const [key, family] of [[AGY_ENV.light, light], [AGY_ENV.strong, strong]]) {
+    if (family != null && !isGeminiFamily(family)) {
+      return { ok: false, message: `${key} must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(family)}.` };
+    }
+  }
+  return {
+    ok: true,
+    source: loaded.source,
+    unknownKeys: loaded.unknownKeys,
+    config: {
+      ...policyConfig(),
+      agyFamilyLight: light ?? loaded.section.models.light,
+      agyFamilyStrong: strong ?? loaded.section.models.strong
+    }
+  };
+}
 var PROVIDER_SETTING_NAME = "CANON_PROVIDER";
 function resolveProviderSetting() {
   const value = process.env[PROVIDER_SETTING_NAME];
@@ -1753,10 +1886,15 @@ function upsertCanonBlock(content, block) {
 
 // src/cli/deps.ts
 import { spawnSync as spawnSync4 } from "child_process";
+var INSTALL_HINTS = {
+  claude: "npm install -g @anthropic-ai/claude-code",
+  codex: "npm install -g @openai/codex",
+  agy: "Install the Antigravity CLI (agy) from Google, then sign in once with an interactive `agy` session."
+};
 function hardDeps(provider) {
   return [
     { cmd: "git", installHint: "https://git-scm.com/downloads" },
-    ...requiredAgentBackends(roleAssignmentFor(provider)).map((cmd) => ({ cmd, installHint: cmd === "claude" ? "npm install -g @anthropic-ai/claude-code" : "npm install -g @openai/codex" }))
+    ...requiredAgentBackends(roleAssignmentFor(provider)).map((cmd) => ({ cmd, installHint: INSTALL_HINTS[cmd] }))
   ];
 }
 var SOFT_DEPS = [
@@ -2529,6 +2667,42 @@ function checkCodexConfig(root) {
   if (!loaded.ok) return { label, status: "fail", detail: loaded.message };
   return { label, status: loaded.unknownKeys.length ? "warn" : "pass", detail: loaded.unknownKeys.length ? formatUnknownKeysWarning(loaded.unknownKeys) : loaded.source === "defaults" ? "canon defaults (no config file)" : "main checkout's .canon/config.json codex section is valid" };
 }
+function checkAgyModels(root, config3) {
+  const label = "agy model catalog";
+  const listing = spawnSync5("agy", ["models"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (listing.error) return { label, status: "fail", detail: `agy models could not run: ${listing.error.message}` };
+  if (listing.status !== 0) {
+    const status = listing.signal ?? listing.status;
+    const detail = listing.stderr.trim().split("\n")[0];
+    return { label, status: "fail", detail: `agy models exited with status ${status}${detail ? `: ${detail}` : ""}` };
+  }
+  const catalog = new Set(listing.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/, 1)[0]));
+  const models = agyResolvableModels(config3);
+  const missing = /* @__PURE__ */ new Map();
+  for (const { model, tier } of models) {
+    if (catalog.has(model)) continue;
+    const overrides = missing.get(model) ?? [];
+    overrides.push(`${AGY_ENV[tier]} or agy.models.${tier}`);
+    missing.set(model, overrides);
+  }
+  if (missing.size) {
+    const ids = [...missing].map(([model, keys]) => `${model} (override: ${keys.join(" or ")})`);
+    return { label, status: "fail", detail: `Missing from agy's model catalog: ${ids.join(", ")}.` };
+  }
+  const count = new Set(models.map(({ model }) => model)).size;
+  return { label, status: "pass", detail: `All ${count} Gemini model ids canon resolves are listed in agy's model catalog (listing does not confirm sign-in; sign in once with an interactive \`agy\` session).` };
+}
+function checkAgy(root) {
+  const label = "agy config";
+  const loaded = loadAgyConfig(root);
+  if (!loaded.ok) return [{ label, status: "fail", detail: loaded.message }];
+  const configCheck = {
+    label,
+    status: loaded.unknownKeys.length ? "warn" : "pass",
+    detail: loaded.unknownKeys.length ? formatUnknownKeysWarning(loaded.unknownKeys) : loaded.source === "defaults" ? "canon defaults and any environment overrides (no config file)" : "main checkout's .canon/config.json agy section is valid"
+  };
+  return isAvailable("agy") ? [configCheck, checkAgyModels(root, loaded.config)] : [configCheck];
+}
 function agentBackendsEveryProviderNeeds() {
   const perProvider = PROVIDERS.map((p) => new Set(requiredAgentBackends(roleAssignmentFor(p))));
   return new Set([...perProvider[0]].filter((backend) => perProvider.every((set) => set.has(backend))));
@@ -2550,9 +2724,10 @@ function doctorCmd(args2) {
     checkPlatform(),
     checkNodeVersion(),
     checkBinary("git", true, "https://git-scm.com/downloads"),
-    ...requiredAgents.has("claude") ? [checkBinary("claude", true, "npm install -g @anthropic-ai/claude-code")] : [],
+    ...requiredAgents.has("claude") ? [checkBinary("claude", true, INSTALL_HINTS.claude)] : [],
     ...requiredAgents.has("claude") && isAvailable("claude") ? [checkClaudeVersion()] : [],
-    ...requiredAgents.has("codex") ? [checkBinary("codex", true, "npm install -g @openai/codex")] : [],
+    ...requiredAgents.has("codex") ? [checkBinary("codex", true, INSTALL_HINTS.codex)] : [],
+    ...requiredAgents.has("agy") ? [checkBinary("agy", true, INSTALL_HINTS.agy)] : [],
     checkBinary("gh", false, "brew install gh && gh auth login  (required for --pr / --ship)")
   ];
   const codexDeprecated = checkCodexMdDeprecated(cwd);
@@ -2573,7 +2748,8 @@ function doctorCmd(args2) {
     checkLocalSettingsGitignored(cwd),
     checkRuntimeFilesGitignored(cwd),
     checkDocsFreshness(cwd),
-    checkCodexConfig(cwd)
+    checkCodexConfig(cwd),
+    ...requiredAgents.has("agy") ? checkAgy(cwd) : []
   ];
   const orchestratorChecks = checkActiveOrchestrators(cwd);
   console.log("\ncanon doctor\n");
@@ -4669,6 +4845,7 @@ function rescaffoldReview(taskDir, identity) {
 }
 
 // src/task/index.ts
+var RESET_CLEARS_SPEC_REVIEWER = { claude: true, codex: false, agy: false };
 var VALID_PHASES = new Set(PHASE_ORDER);
 var VALID_STATUSES = /* @__PURE__ */ new Set(["pending", "in_progress", "done", "changes_requested", "blocked"]);
 var VALID_VERDICTS = /* @__PURE__ */ new Set(["approved", "approved_with_nits", "changes_requested", "needs_re_review", "spec_gap", "sanctioned"]);
@@ -4681,7 +4858,7 @@ var REDIRECT_MESSAGES = {
   status: "derived from phase states. Use `canon task phase <id> <phase> <status>`.",
   branch: "load-bearing git identity; retargeting it desyncs the worktree. Not settable via `canon task set`.",
   phases: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.",
-  session_backends: "nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude>` to switch providers and clear incompatible sessions.",
+  session_backends: "nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude|gemini>` to switch providers and clear incompatible sessions.",
   sessions: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.",
   canon: "nested orchestrator-owned state. `status.json.canon` is stamped by canon snapshot; use `CANON_UPSTREAM_REPO` to override the upstream slug, not `canon task set`.",
   escalations: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead."
@@ -4689,7 +4866,7 @@ var REDIRECT_MESSAGES = {
 var ACCEPT_PHASES = ["implement", "spec_review", "code_review"];
 var BOOLEAN_VALUES = ["true", "false"];
 var TASK_SET_FIELD_VALUES = {
-  provider: ["mixed", "claude"],
+  provider: PROVIDERS,
   task_size: SIZE_ORDER,
   delicate: BOOLEAN_VALUES,
   worktree: BOOLEAN_VALUES,
@@ -5501,7 +5678,7 @@ function taskResetSpecReview(id) {
   specReview.iterations_current_loop = 0;
   specReview.verdict = "";
   clearSessionPair(status, "author");
-  if (storedSessionBackend(status, "spec_reviewer") === "claude") clearSessionPair(status, "spec_reviewer");
+  if (RESET_CLEARS_SPEC_REVIEWER[storedSessionBackend(status, "spec_reviewer")] === true) clearSessionPair(status, "spec_reviewer");
   const rearmGate = status.full_send !== true && status.human_spec_gate !== true;
   if (rearmGate) status.human_spec_gate = true;
   status.updated = today();

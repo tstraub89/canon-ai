@@ -131,6 +131,10 @@ function resolveCodeReviewScope(facts) {
   }
   return { scope: "delta", base: prev.reviewedSha, reason: "delta" };
 }
+var AGY_DEFAULT_FAMILIES = { light: "gemini-4-hydrogen", strong: "gemini-4-neon" };
+function isGeminiFamily(value) {
+  return typeof value === "string" && value === value.trim() && value.startsWith("gemini-") && value.length > "gemini-".length;
+}
 var SIZE_ORDER = ["XS", "S", "M", "L", "XL"];
 function compareTaskSize(a, b) {
   return SIZE_ORDER.indexOf(a) - SIZE_ORDER.indexOf(b);
@@ -211,6 +215,33 @@ function codexMatrix(config3) {
       XL: { model: config3.codexModelFull, effort: "high" }
     }
   };
+}
+var AGY_CELLS = {
+  spec_review: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "light", effort: "high" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  implement: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "light", effort: "xhigh" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  code_review: {
+    XS: { tier: "light", effort: "high" },
+    S: { tier: "light", effort: "high" },
+    M: { tier: "light", effort: "high" },
+    L: { tier: "strong", effort: "high" },
+    XL: { tier: "strong", effort: "high" }
+  }
+};
+function resolveAgyCell({ tier, effort }, config3) {
+  const family = tier === "light" ? config3.agyFamilyLight : config3.agyFamilyStrong;
+  return { model: `${family ?? AGY_DEFAULT_FAMILIES[tier]}-${effort}`, effort };
 }
 var QA_DEFAULT_MODEL = "claude-haiku-5-5";
 var CLAUDE_CELLS = {
@@ -317,6 +348,7 @@ function getPipelinePolicy(tasks, config3) {
     effectiveSize,
     planCombined: tier === "fast",
     maxReviewLoops,
+    agy: (phase) => resolveAgyCell(AGY_CELLS[phase][effectiveSize], config3),
     codex: (phase) => matrix[phase][effectiveSize],
     claude: (phase) => ({
       ...claudeMat[phase][effectiveSize],
@@ -324,6 +356,11 @@ function getPipelinePolicy(tasks, config3) {
     })
   };
 }
+var BACKEND_DISPLAY_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  agy: "Gemini"
+};
 var AGENT_ROLES = ["author", "spec_reviewer", "implementer", "reviewer", "cold_reviewer", "qa"];
 var MIXED_ROLE_ASSIGNMENT = {
   author: "claude",
@@ -363,6 +400,7 @@ function phaseSessionSlot(phase) {
 function requiredAgentBackends(assignment) {
   return [...new Set(AGENT_ROLES.map((role) => roleBackendId(role, assignment)))];
 }
+var PROVIDERS = ["mixed", "claude", "gemini"];
 var CLAUDE_ROLE_ASSIGNMENT = {
   author: "claude",
   spec_reviewer: "claude",
@@ -371,15 +409,29 @@ var CLAUDE_ROLE_ASSIGNMENT = {
   cold_reviewer: "claude",
   qa: "claude"
 };
+var ROLE_ASSIGNMENTS = {
+  mixed: MIXED_ROLE_ASSIGNMENT,
+  claude: CLAUDE_ROLE_ASSIGNMENT,
+  gemini: {
+    author: "claude",
+    spec_reviewer: "agy",
+    implementer: "agy",
+    reviewer: "claude",
+    cold_reviewer: "agy",
+    qa: "claude"
+  }
+};
+var RUNS_COLD_LENS = { mixed: true, claude: false, gemini: true };
 function parseProvider(value) {
-  if (value === "mixed" || value === "claude") return value;
-  throw new Error(`Invalid provider '${String(value)}'. Accepted values: mixed, claude.${value === "codex" ? " Codex-only mode is not supported yet." : ""}`);
+  const provider = PROVIDERS.find((candidate) => candidate === value);
+  if (provider) return provider;
+  throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(", ")}.${value === "codex" ? " Codex-only mode is not supported yet." : ""}`);
 }
 function roleAssignmentFor(provider) {
-  return provider === "claude" ? CLAUDE_ROLE_ASSIGNMENT : MIXED_ROLE_ASSIGNMENT;
+  return ROLE_ASSIGNMENTS[provider];
 }
 function providerRunsColdLens(provider) {
-  return provider === "mixed";
+  return RUNS_COLD_LENS[provider];
 }
 
 // src/orchestrator/cli.ts
@@ -1853,6 +1905,11 @@ function resolveCommit(ref, cwd) {
   const result = gitSafeAt(cwd, "rev-parse", "--verify", `${ref}^{commit}`);
   return result.ok ? result.stdout.trim() : null;
 }
+function resolveMergeBase(baseRef, headSha, cwd) {
+  const result = gitSafeAt(cwd, "merge-base", baseRef, headSha);
+  const sha = result.stdout.trim();
+  return result.ok && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
+}
 function isAncestorCommit(ancestorRef, descendantRef, cwd) {
   return gitSafeAt(cwd, "merge-base", "--is-ancestor", ancestorRef, descendantRef).ok;
 }
@@ -2285,7 +2342,7 @@ function parseDocsFreshnessConfig(raw) {
     return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
   }
   if (!isObject(value)) return invalid("the top level must be a JSON object.");
-  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex"].includes(key));
+  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy"].includes(key));
   let shipMergeMethod = "squash";
   if (Object.hasOwn(value, "ship")) {
     const ship = value.ship;
@@ -2400,6 +2457,45 @@ function loadCodexSection(root) {
     return unreadableCodex(error, "could not be read");
   }
 }
+function invalidAgy(problem) {
+  return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "agy" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+function parseAgySection(raw) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    return invalidAgy(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  if (!isObject(value)) return invalidAgy("the top level must be a JSON object.");
+  const section = { models: {} };
+  const unknownKeys = [];
+  if (!Object.hasOwn(value, "agy")) return { ok: true, source: "file", section, unknownKeys };
+  if (!isObject(value.agy)) return invalidAgy('"agy" must be an object.');
+  unknownKeys.push(...Object.keys(value.agy).filter((key) => key !== "models").map((key) => `agy.${key}`));
+  if (Object.hasOwn(value.agy, "models")) {
+    const models = value.agy.models;
+    if (!isObject(models)) return invalidAgy('"agy.models" must be an object.');
+    unknownKeys.push(...Object.keys(models).filter((key) => key !== "light" && key !== "strong").map((key) => `agy.models.${key}`));
+    for (const key of ["light", "strong"]) {
+      if (!Object.hasOwn(models, key)) continue;
+      const model = models[key];
+      if (!isGeminiFamily(model)) {
+        return invalidAgy(`"agy.models.${key}" must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(model)}.`);
+      }
+      section.models[key] = model;
+    }
+  }
+  return { ok: true, source: "file", section, unknownKeys };
+}
+function loadAgySection(root) {
+  try {
+    return parseAgySection(fs8.readFileSync(path7.join(root, DOCS_FRESHNESS_CONFIG_PATH), "utf8"));
+  } catch (error) {
+    if (isObject(error) && error.code === "ENOENT") return { ok: true, source: "defaults", section: { models: {} }, unknownKeys: [] };
+    return invalidAgy(`the file could not be read (${error instanceof Error ? error.message : String(error)}).`);
+  }
+}
 function tokenizeSegment(segment) {
   const chars = [...segment];
   const tokens = [];
@@ -2486,7 +2582,7 @@ function resolveDocsFreshness(config3, diff) {
 }
 
 // src/orchestrator/main.ts
-import { spawnSync as spawnSync8 } from "child_process";
+import { spawnSync as spawnSync9 } from "child_process";
 import { createHash } from "crypto";
 import fs28 from "fs";
 import os2 from "os";
@@ -2552,6 +2648,41 @@ function getCodexConfig(phase, tasks, root = REPO_ROOT) {
     codexImplementEffort: section.implementEffort
   }).codex(phase);
 }
+var AGY_ENV = { light: "AGY_MODEL_LIGHT", strong: "AGY_MODEL_STRONG" };
+function loadAgyConfig(root) {
+  const loaded = loadAgySection(root);
+  if (!loaded.ok) return loaded;
+  const light = envModel(AGY_ENV.light);
+  const strong = envModel(AGY_ENV.strong);
+  for (const [key, family] of [[AGY_ENV.light, light], [AGY_ENV.strong, strong]]) {
+    if (family != null && !isGeminiFamily(family)) {
+      return { ok: false, message: `${key} must name a Gemini model family starting with "gemini-"; received ${JSON.stringify(family)}.` };
+    }
+  }
+  return {
+    ok: true,
+    source: loaded.source,
+    unknownKeys: loaded.unknownKeys,
+    config: {
+      ...policyConfig(),
+      agyFamilyLight: light ?? loaded.section.models.light,
+      agyFamilyStrong: strong ?? loaded.section.models.strong
+    }
+  };
+}
+var warnedAgyKeys = false;
+function requireAgyConfig(root = REPO_ROOT) {
+  const loaded = loadAgyConfig(root);
+  if (!loaded.ok) die(loaded.message);
+  if (loaded.unknownKeys.length && !warnedAgyKeys) {
+    warn(formatUnknownKeysWarning(loaded.unknownKeys));
+    warnedAgyKeys = true;
+  }
+  return loaded.config;
+}
+function getAgyConfig(phase, tasks, root = REPO_ROOT) {
+  return getPipelinePolicy(toPolicyInputs(tasks), requireAgyConfig(root)).agy(phase);
+}
 function getNominalSize2(tasks) {
   return getPipelinePolicy(toPolicyInputs(tasks), policyConfig()).nominalSize;
 }
@@ -2610,7 +2741,7 @@ var METRICS_SKELETON = [
   "# Workflow Metrics",
   "",
   "> Auto-logged by canon's orchestrator. One row per agent invocation.",
-  "> Tokens: per-invocation total (input + cache + output). Parsed from the agent's structured output \u2014 `claude -p --output-format stream-json` for Claude, `codex exec --json` for Codex. Interactive-mode invocations are not tracked.",
+  "> Tokens: per-invocation total (input + cache + output). Parsed from the agent's structured output \u2014 `claude -p --output-format stream-json` for Claude, `codex exec --json` for Codex, and `agy --output-format stream-json` for Gemini (from `result.usage.total_tokens`). Interactive invocations do not report token usage.",
   "> Sub-agent rows: a Claude session that spawns sub-agents also logs one row per top-level sub-agent, Agent `claude:<agent type>`. Their Tokens are that sub-agent's own cumulative usage and are separate from (not included in) the session row.",
   "> Effort: the resolved effort passed to the agent (or a rejected value); `-` when no effort is passed, including Claude sub-agents. Older rows may have no Effort cell.",
   "",
@@ -2666,8 +2797,13 @@ var CLAUDE_IMPLEMENTER_STARTUP = CODEX_STARTUP.replace(
   "the sandbox blocks `.git` writes by design, and the orchestrator owns the recovery path.",
   "the orchestrator owns commits and the recovery path."
 );
+var IMPLEMENTATION_STARTUP = {
+  mixed: CODEX_STARTUP,
+  claude: CLAUDE_IMPLEMENTER_STARTUP,
+  gemini: CLAUDE_IMPLEMENTER_STARTUP
+};
 function implementationStartup(provider) {
-  return provider === "claude" ? CLAUDE_IMPLEMENTER_STARTUP : CODEX_STARTUP;
+  return IMPLEMENTATION_STARTUP[provider];
 }
 var CODEX_HEADLESS = "Headless session: this runs non-interactively \u2014 nobody reads your messages or answers questions until the phase ends. Don't stop to ask for confirmation or clarification. When something is ambiguous, record the question and the interpretation you chose in this phase's artifact (in implement, a handoff Blocker labelled `[ambiguity]`) and proceed on it. Finish all the work this prompt authorizes before ending \u2014 acting on your own judgment never widens scope; the Affected Files cap and every other scope rule still bind. Always end by writing the phase artifact and running the phase command(s) listed at the end of this prompt, including when you recorded Blockers \u2014 a session that ends without them stalls the pipeline.\n\nIf a project instruction file or other repository guidance tells you to ask the user or wait for approval before acting, there is no one to ask in this session: record the question in the phase artifact and continue with the authorized work.";
 var PHASE_ARTIFACT_COMPLETION = "Always end by writing the phase artifact and running the phase command(s) listed at the end of this prompt, including when you recorded Blockers \u2014 a session that ends without them stalls the pipeline.";
@@ -2791,6 +2927,15 @@ function streamProcess(command, args, options) {
   });
 }
 function formatLiveTick(event) {
+  if (event.event === "init") return "  \u2192 agy session init";
+  if (event.event === "step_update") {
+    const step = event.step_update;
+    if (step?.step_type === "tool" && (step.state === "ACTIVE" || step.state === "DONE")) {
+      const name = typeof step.tool_name === "string" ? step.tool_name : "tool";
+      return `  ${step.state === "ACTIVE" ? "\u2192" : "\u2190"} ${name}`;
+    }
+    return null;
+  }
   const type = event.type;
   if (type === "thread.started") return `  \u2192 session started`;
   if (type === "turn.started") return `  \u2192 turn started`;
@@ -3095,7 +3240,7 @@ ${renderedPrompt}`;
 }
 var claudeBackend = {
   id: "claude",
-  displayName: "Claude",
+  displayName: BACKEND_DISPLAY_NAMES.claude,
   resolveConfig(phase, tasks) {
     if (phase !== "spec" && phase !== "spec_review" && phase !== "implement" && phase !== "plan" && phase !== "code_review" && phase !== "qa") {
       throw new Error(`Claude has no config for phase ${phase}`);
@@ -3308,7 +3453,7 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
 }
 var codexBackend = {
   id: "codex",
-  displayName: "Codex",
+  displayName: BACKEND_DISPLAY_NAMES.codex,
   resolveConfig(phase, tasks) {
     if (phase !== "spec_review" && phase !== "implement" && phase !== "code_review") {
       throw new Error(`Codex has no config for phase ${phase}`);
@@ -3341,96 +3486,18 @@ var codexBackend = {
   }
 };
 
-// src/orchestrator/agents/backend.ts
-function agentBackendFor(role, assignment) {
-  return roleBackendId(role, assignment) === "claude" ? claudeBackend : codexBackend;
-}
+// src/orchestrator/prompts/index.ts
+import fs17 from "fs";
+import path15 from "path";
 
-// src/orchestrator/review-loop.ts
-function isUsableCap(cap) {
-  return Number.isInteger(cap) && cap >= 0;
-}
-function specReviewIterations(task) {
-  return task.status.phases.spec_review?.iterations_current_loop ?? task.status.phases.spec_review?.iterations ?? 0;
-}
-function revisionPhaseNotDone(tasks, phase) {
-  return tasks.every((task) => (task.status.phases[phase]?.status ?? "pending") !== "done");
-}
-function resumeOrderClause(revisionPhase, reviewPhase, revisionNotDone) {
-  return revisionNotDone ? `Resuming after raising the cap runs \`${revisionPhase}\` first \u2014 the deferred revision \u2014 then \`${reviewPhase}\` again.` : `Resuming after raising the cap runs \`${reviewPhase}\` directly; \`${revisionPhase}\` already completed its revision.`;
-}
-function blockTimingClause(revisionPhase, reviewPhase, revisionNotDone) {
-  if (revisionNotDone) {
-    const revisionWork = revisionPhase === "spec" ? "spec revision" : "re-implementation";
-    return `Pipeline auto-blocked before the next ${revisionWork}.`;
-  }
-  return `Pipeline auto-blocked at the \`${reviewPhase}\` entry backstop after \`${revisionPhase}\` already completed its revision.`;
-}
-function resetSemanticsClause(revisionPhase, reviewPhase, revisionNotDone) {
-  const artifact = revisionPhase === "spec" ? "current spec" : "current implementation";
-  const revisionWork = revisionPhase === "spec" ? "spec revision" : "implementation pass";
-  const resetEffect = `Resetting accepts the ${artifact} as-is, so the next run enters \`${reviewPhase}\` without another ${revisionWork}.`;
-  return revisionNotDone ? `${resetEffect} Raise the cap instead if you want the deferred ${revisionWork} to run before review.` : resetEffect;
-}
-function buildSpecReviewReason(taskIds, count, cap, revisionNotDone) {
-  const resetCommands = taskIds.map((id) => `canon task reset-spec-review ${id}`).join("; ");
-  const timingClause = blockTimingClause("spec", "spec_review", revisionNotDone);
-  const resetClause = resetSemanticsClause("spec", "spec_review", revisionNotDone);
-  const resumeClause = resumeOrderClause("spec", "spec_review", revisionNotDone);
-  return `Spec review hit ${count} changes_requested iterations in a row (limit: ${cap}). ${timingClause} Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. Only rescope if prior iterations no longer apply \u2014 run ${resetCommands} to archive the prior review, clear the loop counters, and drop the stored Claude session. ${resetClause} ${resumeClause}`;
-}
-function buildCodeReviewReason(worst, taskIds, cap, revisionNotDone) {
-  const resetCommands = taskIds.map((id) => `canon task reset-code-review ${id}`).join("; ");
-  const timingClause = blockTimingClause("implement", "code_review", revisionNotDone);
-  const resetClause = resetSemanticsClause("implement", "code_review", revisionNotDone);
-  const resumeClause = resumeOrderClause("implement", "code_review", revisionNotDone);
-  return `Code review hit ${worst.combined} attempts in a row for task ${worst.taskId} (${worst.real} reviewer rounds + ${worst.preflight} pre-flight rejections; limit: ${cap}). ${timingClause} Read tasks/<id>/review.md \u2014 if the same finding keeps recurring, the spec or approach may need revisiting rather than another implementation pass. If the spec itself needs to change, add the next Amendment section to each task's tasks/<id>/spec.md (the task worktree's copy when the task has one) and run canon run ${taskIds.join(" ")} --reroute instead (the reroute pre-flight names the exact heading it expects). If review is still converging, raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. If repeated failures were all pre-flight, the handoff format itself may be wrong (e.g., Validation Outcomes rows using prose labels instead of backticked check keys). To rescope instead, run ${resetCommands} to archive the prior review and clear the loop-local counters. ${resetClause} ${resumeClause}`;
-}
-function evaluateSpecReviewLoop(tasks, cap) {
-  const count = tasks.reduce(
-    (max, task) => Math.max(max, specReviewIterations(task)),
-    0
-  );
-  if (!isUsableCap(cap) || count < cap) return { blocked: false, count };
-  return {
-    blocked: true,
-    count,
-    reason: buildSpecReviewReason(
-      tasks.map((task) => task.taskId),
-      count,
-      cap,
-      revisionPhaseNotDone(tasks, "spec")
-    )
-  };
-}
-function evaluateCodeReviewLoop(tasks, cap) {
-  const perTask = tasks.map((task) => {
-    const preflight = task.status.phases.code_review?.preflight_rejections_current_loop ?? 0;
-    return {
-      taskId: task.taskId,
-      real: task.iterations_current_loop,
-      preflight,
-      combined: task.iterations_current_loop + preflight
-    };
-  });
-  const worst = perTask.reduce(
-    (currentWorst, candidate) => candidate.combined > currentWorst.combined ? candidate : currentWorst,
-    perTask[0] ?? { taskId: "", real: 0, preflight: 0, combined: 0 }
-  );
-  if (!isUsableCap(cap) || worst.combined < cap) {
-    return { blocked: false, count: worst.combined };
-  }
-  return {
-    blocked: true,
-    count: worst.combined,
-    reason: buildCodeReviewReason(
-      worst,
-      tasks.map((task) => task.taskId),
-      cap,
-      revisionPhaseNotDone(tasks, "implement")
-    )
-  };
-}
+// src/orchestrator/blast-radius.ts
+import { spawnSync as spawnSync5 } from "child_process";
+import fs13 from "fs";
+import path11 from "path";
+
+// src/orchestrator/context.ts
+import fs12 from "fs";
+import path10 from "path";
 
 // src/orchestrator/validation.ts
 import { spawnSync as spawnSync4 } from "child_process";
@@ -5139,18 +5206,7 @@ ${detail}
 ` + (force ? "Proceeding with manifest issues at user request." : `Fix the ### Affected Files table in each task's active-checkout spec.md, then rerun canon run ${taskIds.join(" ")}.`);
 }
 
-// src/orchestrator/prompts/index.ts
-import fs17 from "fs";
-import path15 from "path";
-
-// src/orchestrator/blast-radius.ts
-import { spawnSync as spawnSync5 } from "child_process";
-import fs13 from "fs";
-import path11 from "path";
-
 // src/orchestrator/context.ts
-import fs12 from "fs";
-import path10 from "path";
 function extractAffectedFiles(taskId) {
   try {
     return parseAffectedFilesFromSpec(taskId).files;
@@ -6930,7 +6986,7 @@ function renderTemplate(template, view) {
 }
 
 // src/orchestrator/prompts/templates/code-review-foreman.md
-var code_review_foreman_default = "You are the synthesis foreman for the code review phase for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\n## Code-Review Rules of Thumb (Foreman)\n\n- **Reviewer diffs against the task baseline, not `main`, on release branches**: on a shared release branch ahead of `main`, always diff against the task's baseline \u2014 diffing against `main` attributes unrelated work to the task.\n- **Use `git -C <absolute-path>` for every worktree git op, not `cd` + git**: when operating across REPO_ROOT and a task worktree, `git -C /absolute/path` avoids silent cwd reversion between tool calls.\n- **Don't infer one git invariant from another**: `git status --porcelain` empty \u2260 origin matches HEAD; `origin/<branch>` exists \u2260 origin matches HEAD; PR exists \u2260 PR is in the expected state. Do the actual check directly.\n- **A cross-cutting invariant belongs in one shared helper, not patched per call site**: when the same rule must hold at multiple enforcement points, implement it once. The tell: findings come back round after round as the same bug class at a new location. At \u22653 sites, extract the shared helper and route all sites through it.\n\n{{#mixedProvider}}Your job is to synthesize three review inputs: the anchored Claude lens, the cold-Claude lens, and the pre-obtained cold-Codex findings injected below. You spawn the Claude lenses as isolated sub-agents, collect their findings, adjudicate all three inputs using the spec (which you hold and the cold lenses do not), then write one `review.md` and set the verdict. Do not run `codex` yourself.{{/mixedProvider}}{{^mixedProvider}}Your job is a two-lens synthesis: the anchored Claude lens and the cold-Claude lens. You spawn both as isolated sub-agents, collect their findings, adjudicate both inputs using the spec (which you hold and the cold lens does not), then write one `review.md` and set the verdict.{{/mixedProvider}}\n\nTasks:\n{{{taskLines}}}\n\n{{#isRound1}}\nThis is Round 1, the initial code review.\n{{/isRound1}}\n{{^isRound1}}\nThis is Round {{roundN}}: re-review after iteration {{priorIteration}}. {{#mixedProvider}}All three lenses run again this round.{{/mixedProvider}}{{^mixedProvider}}Both Claude lenses run again this round.{{/mixedProvider}} Direct the anchored lens to read the Iteration {{priorIteration}} section of `handoff.md` that addresses review round {{priorIteration}}. Also tell the anchored lens that red-first evidence is read across the whole handoff (baseline section and every Iteration subsection), not only that Iteration section. Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged.\n{{#tightenLine}}\n{{{tightenLine}}}\n{{/tightenLine}}\n{{/isRound1}}\n\n**Scope:** {{{scopeWord}}} \u2014 base `{{{scopeBase}}}` \u2014 reason: {{{scopeReason}}}\n\n{{#hasDiff}}\nTask diff against {{{baseBranch}}}:\n\n```diff\n{{{diffContent}}}\n```\n{{#diffTruncated}}\n> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, direct them to inspect only the changed files named in the handoff Changes table. Do not give the cold-Claude lens spec, AC, or canon-doc context.\n{{/diffTruncated}}\n{{/hasDiff}}\n{{^hasDiff}}\nRetrieve the task diff with `git diff {{{baseBranch}}}...HEAD`.\n{{/hasDiff}}\n{{#isDeltaScope}}\n\n{{#hasDeltaDiff}}\nDelta diff (`{{{deltaBase}}}..HEAD`) \u2014 give this delta to the cold-Claude lens:\n\n```diff\n{{{deltaDiffContent}}}\n```\n{{#deltaDiffTruncated}}\n> Delta diff truncated at 50 000 bytes. Give the cold-Claude lens the visible delta first; for the remainder, direct it to `git diff {{{deltaBase}}}..HEAD`.\n{{/deltaDiffTruncated}}\n{{/hasDeltaDiff}}\n{{^hasDeltaDiff}}\nThe delta diff could not be injected. Retrieve it with `git diff {{{deltaBase}}}..HEAD` and give it to the cold-Claude lens before it reviews.\n{{/hasDeltaDiff}}\n{{/isDeltaScope}}\n\n{{#mixedProvider}}\n## Injected Cold-Codex Findings\n\n{{#hasColdCodexFindings}}\nThe orchestrator ran `codex review` before spawning you. Its findings are reproduced below. These are unanchored: Codex reviewed adversarially without the spec as a checklist. Treat them as the third lens input. Do not re-run Codex; synthesize these findings alongside the Claude lens outputs.\n{{#isDeltaScope}}\nFor this round, cold-Codex reviewed only `{{{deltaBase}}}..HEAD`.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\nFor this round, cold-Codex reviewed the full task diff against `{{{baseBranch}}}`.\n{{/isDeltaScope}}\n\n{{{coldCodexFindings}}}\n{{/hasColdCodexFindings}}\n{{^hasColdCodexFindings}}\nNo cold-Codex findings were provided to this prompt. In production code_review, the orchestrator must obtain that artifact before foreman synthesis; do not treat a missing cold-Codex lens as approval evidence.\n{{/hasColdCodexFindings}}\n\n{{/mixedProvider}}\n{{#hasOutOfScopeFiles}}\n## Full-Send Scope Judgment\n\nThe task changed these files outside the spec's `### Affected Files` table:\n\n{{{outOfScopeFilesList}}}\n\nJudge each file against the owning task's ACs and record its outcome and reason in `review.md`:\n\n1. **Appropriate scope expansion:** If needed to meet the ACs and consistent with the spec's intent, append an `## Amendment (full-send scope)` section to the owning task's `spec.md` (use exactly that heading; a bare `## Amendment` is reserved for human reroute amendments). Include an exact `### Affected Files` heading and table row naming the file, plus a one-line reason that calls it a full-send scope expansion.\n2. **Spec miss:** If the spec should have listed the file, append the same `## Amendment (full-send scope)` section and exact `### Affected Files` table row, with a one-line reason that calls it a spec miss.\n3. **Should not have been changed:** Do not amend the spec. Write a finding requiring the file to be reverted or removed, and set the verdict to `changes_requested`.\n\nThe Affected Files rows you append under items 1 and 2 must follow the scope manifest contract: Affected Files uses exactly one `### Affected Files` heading under `## Design` and at most one per `## Amendment\u2026` section (a behavior-only amendment needs none), with one file per row: comma-join extra paths for the same change in the first column, put notes in the Change column, and never put a second backticked token in a first-column note (directory entries ending in `/` are fine). Canon does not lint a table you append here, so a malformed row leaves its file outside Affected Files.\n\nExample row (path in the first column, reason in the Change column):\n\n| File | Change |\n|---|---|\n| `path/to/changed-file.ts` | Full-send scope expansion: needed to meet AC-2. |\n\nFor a bundle, amend the member spec whose ACs the file serves. The orchestrator checks after code review completes: every listed file must be in a member's Affected Files or a `changes_requested` verdict must route it back to implement. The legacy `needs_re_review` verdict routes the same way. A `spec_gap` verdict blocks for human triage and names any files still outside Affected Files; blessing that verdict does not amend the spec. An approved review with unjudged files auto-blocks.\n\n{{/hasOutOfScopeFiles}}\n## Foreman Protocol\n\n### 1. Spawn Claude Lenses In Parallel\n\nSpawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in older harnesses) in a single message so they run concurrently, and run them **in the foreground** (`run_in_background: false`) so the call returns their findings. Do not spawn them in the background and do not end your turn to wait for them: a turn that ends while a lens is still running ends the code review with no `review.md` and no verdict, and the phase is retried from scratch. Your turn ends only after step 5 below has run.\n\n**Anchored lens** (`subagent_type: code-review-anchored`)\n{{#isDeltaScope}}\n- Retrieve the full task diff with `git diff {{{baseBranch}}}...HEAD` and give it that full diff, not the delta, plus `spec.md`, `handoff.md`, and prior `review.md`.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\n- Give it the full diff, `spec.md`, `handoff.md`, and prior `review.md` if this is a re-review.\n{{/isDeltaScope}}\n- It applies canon's anchored Stage 1 / Stage 2 code-review charter.\n- It returns structured findings to you. It must not write `review.md` or run `canon task phase`.\n\n**Cold-Claude lens** (`subagent_type: code-review-cold`)\n{{#isDeltaScope}}\n- This round is delta-scoped. Give it the delta (`{{{deltaBase}}}..HEAD`) and the delta base ref only.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\n- Give it the full diff and base ref only.\n{{/isDeltaScope}}\n- Do not give it `spec.md`, ACs, handoff rationale, canon docs, known risks, or your anchored-lens prompt.\n- If it needs to inspect files for truncated diff context, constrain it to changed files only and preserve the spec-blind framing.\n- Separately, its sibling-site sweep may search other code files for guards, checks, and invariants that need the same treatment. Keep the search spec-blind.\n- It returns structured findings to you. It must not write `review.md` or run `canon task phase`.\n\n{{#mixedProvider}}The injected cold-Codex findings above are the third lens input. Do not spawn a Codex agent or shell out to Codex yourself. Do not let a Claude lens see another lens's output.{{/mixedProvider}}{{^mixedProvider}}Do not let a Claude lens see the other lens's output.{{/mixedProvider}}\n\nSpawn exactly the two Claude lenses above each round, plus at most one re-spawn of a lens whose return is missing. Spawn no other reviewers or review agents, run no review skills, and never substitute your own review for a lens's return.\n\nA lens return is valid when it follows that lens's charter return format. This includes a clean empty form (`STAGE_2_FINDINGS: (none)` or `COLD_FINDINGS: (none)`) and the anchored Stage 1 fail form (`STAGE_1: fail`, no Stage 2 findings, `OVERALL_SIGNAL: changes_requested`). A return is missing if absent or outside the charter format. Re-spawn a missing lens once with the same inputs. If still missing, do not approve or guess at its findings: it is not approval evidence. Write `review.md` recording which lens was missing and what came back, check no verdict box, then run the `code_review blocked` commands in step 5 for every task. Other lenses' findings may be recorded but not adjudicated into a verdict.\n\n### 2. Adjudicate\n\n{{#mixedProvider}}Use the three lens inputs and the spec.{{/mixedProvider}}{{^mixedProvider}}Use both Claude lens inputs and the spec.{{/mixedProvider}} Do not perform a new full diff review for novel bugs; your role is synthesis and adjudication.\n\nThe lenses are instructed to over-report \u2014 to surface low-confidence and low-severity findings rather than self-censor. Filtering is **your** job, not theirs. A clean return in the charter's empty form is a valid result; only a missing return (step 1) is a lens failure. Rank surviving findings by confidence \xD7 severity. A low-confidence, low-severity finding is a nit or gets dismissed; it does not by itself drive `changes_requested`. Do not discard a finding merely because a lens marked it low-confidence \u2014 verify it against the spec/diff first, then rank.\n\n1. Dedup: if 2+ lenses flagged the same behavior, collapse it to one finding and record \"flagged by N lenses.\" A finding flagged by 2+ lenses is higher-confidence regardless of any lens's self-tag. {{#mixedProvider}}Cross-model agreement \u2014 the same behavior flagged by cold-Claude and cold-Codex \u2014 must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/mixedProvider}}{{^mixedProvider}}Agreement between both Claude lenses must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/mixedProvider}}\n2. Keep the two reconciliation checks separate:\n   - Does it hold against the code? {{#mixedProvider}}For cold findings (cold-Claude and cold-Codex), verify each against the diff/code. Codex P-levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>` or `Dismissed (cold-Codex): <finding> - <reason>`.{{/mixedProvider}}{{^mixedProvider}}For cold-Claude findings, verify each against the diff/code. Severity levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>`.{{/mixedProvider}}\n   - Is it in spec scope? Apply this only to anchored-lens findings as part of the Stage 1 / Stage 2 charter.\n   - Forbidden: do not dismiss a {{#mixedProvider}}verified cold-Claude or cold-Codex finding{{/mixedProvider}}{{^mixedProvider}}verified cold-Claude finding{{/mixedProvider}} merely for being off-AC or out of spec scope. A real bug caught by a cold lens is still a bug even if no AC named it.\n3. Altitude classification: every surviving finding is either:\n   - `code-bug`: the implementation is wrong or test integrity is compromised.\n   - `spec-gap`: the implementation may match the written spec, but the spec is missing, wrong, or too ambiguous for the implementer to fix.\n\n### 3. Choose Verdict\n\n- Any `code-bug` finding -> `changes_requested`.\n- Any `spec-gap` finding and no code-bugs -> `spec_gap`.\n- Optional nits or cleanup without blocking findings -> `approved_with_nits`.\n- No surviving findings -> `approved`.\n\nTest-integrity findings are always code-bugs.\n\n### 4. Write `review.md`\n\nWhen you cite a section of a Markdown doc with the quoted form `\xA7\"\u2026\"`, the quoted text must be an exact heading in that file. To point at a bold-lead paragraph or anything that is not a heading, use `file:line` or the unquoted `\xA7Name` form instead.\n\nFor each task, write `tasks/<id>/review.md`.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\n\nRound 1 fills the existing template structure directly \u2014 do **not** wrap it in a `## Round 1` section; the `## Stage 1` and `## Stage 2` headings stay at H2. Re-review appends a new `## Round {{roundN}}` section near the bottom (with `### Stage 1` / `### Stage 2` sub-headings), preserving earlier rounds.\n\nEvery round \u2014 the Round 1 body and each `## Round N` section \u2014 includes one scope line near the top: **Scope:** {{{scopeWord}}} \u2014 base `{{{scopeBase}}}` \u2014 reason: {{{scopeReason}}}. {{#mixedProvider}}The numbered cold-Codex archive header is the machine-readable record.{{/mixedProvider}}{{^mixedProvider}}The orchestrator writes the numbered round record with the machine-readable scope header.{{/mixedProvider}}\n\nInclude:\n- Stage 1: anchored lens validation gate result and AC table.\n- Stage 2 / Findings: surviving findings with altitude (`code-bug` or `spec-gap`), source lens, and file:line.\n- Dismissed Cold Findings: every dropped cold finding plus the reason, {{#mixedProvider}}including `Dismissed (cold-Claude): ...` and `Dismissed (cold-Codex): ...` entries where applicable.{{/mixedProvider}}{{^mixedProvider}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/mixedProvider}}\n- Final Verdict: check exactly one verdict checkbox, including `Spec gap` when applicable (except the missing-lens stop in step 1, which checks none).\n\n### 5. Set Phase Verdict\n\nRun one command per task with the actual verdict:\n{{{phaseCommands}}}\n\nIf a lens was still missing after its re-spawn (step 1), write `review.md` first, then run these instead, with no verdict \u2014 this stops the run for the human:\n{{{blockedCommands}}}\n";
+var code_review_foreman_default = "You are the synthesis foreman for the code review phase for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\n## Code-Review Rules of Thumb (Foreman)\n\n- **Reviewer diffs against the task baseline, not `main`, on release branches**: on a shared release branch ahead of `main`, always diff against the task's baseline \u2014 diffing against `main` attributes unrelated work to the task.\n- **Use `git -C <absolute-path>` for every worktree git op, not `cd` + git**: when operating across REPO_ROOT and a task worktree, `git -C /absolute/path` avoids silent cwd reversion between tool calls.\n- **Don't infer one git invariant from another**: `git status --porcelain` empty \u2260 origin matches HEAD; `origin/<branch>` exists \u2260 origin matches HEAD; PR exists \u2260 PR is in the expected state. Do the actual check directly.\n- **A cross-cutting invariant belongs in one shared helper, not patched per call site**: when the same rule must hold at multiple enforcement points, implement it once. The tell: findings come back round after round as the same bug class at a new location. At \u22653 sites, extract the shared helper and route all sites through it.\n\n{{#crossFamily}}Your job is to synthesize three review inputs: the anchored Claude lens, the cold-Claude lens, and the pre-obtained {{coldLabel}} findings injected below. You spawn the Claude lenses as isolated sub-agents, collect their findings, adjudicate all three inputs using the spec (which you hold and the cold lenses do not), then write one `review.md` and set the verdict. Do not run `{{coldCli}}` yourself.{{/crossFamily}}{{^crossFamily}}Your job is a two-lens synthesis: the anchored Claude lens and the cold-Claude lens. You spawn both as isolated sub-agents, collect their findings, adjudicate both inputs using the spec (which you hold and the cold lens does not), then write one `review.md` and set the verdict.{{/crossFamily}}\n\nTasks:\n{{{taskLines}}}\n\n{{#isRound1}}\nThis is Round 1, the initial code review.\n{{/isRound1}}\n{{^isRound1}}\nThis is Round {{roundN}}: re-review after iteration {{priorIteration}}. {{#crossFamily}}All three lenses run again this round.{{/crossFamily}}{{^crossFamily}}Both Claude lenses run again this round.{{/crossFamily}} Direct the anchored lens to read the Iteration {{priorIteration}} section of `handoff.md` that addresses review round {{priorIteration}}. Also tell the anchored lens that red-first evidence is read across the whole handoff (baseline section and every Iteration subsection), not only that Iteration section. Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged.\n{{#tightenLine}}\n{{{tightenLine}}}\n{{/tightenLine}}\n{{/isRound1}}\n\n**Scope:** {{{scopeWord}}} \u2014 base `{{{scopeBase}}}` \u2014 reason: {{{scopeReason}}}\n\n{{#hasDiff}}\nTask diff against {{{baseBranch}}}{{#coldRangePinned}} (`{{{baseBranch}}}...{{{rangeEnd}}}`){{/coldRangePinned}}:\n\n```diff\n{{{diffContent}}}\n```\n{{#diffTruncated}}\n> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, direct them to {{#coldRangePinned}}retrieve the remainder with `git diff {{{baseBranch}}}...{{{rangeEnd}}}`.{{/coldRangePinned}}{{^coldRangePinned}}inspect only the changed files named in the handoff Changes table.{{/coldRangePinned}} Do not give the cold-Claude lens spec, AC, or canon-doc context.\n{{/diffTruncated}}\n{{/hasDiff}}\n{{^hasDiff}}\nRetrieve the task diff with `git diff {{{baseBranch}}}...{{{rangeEnd}}}`.\n{{/hasDiff}}\n{{#isDeltaScope}}\n\n{{#hasDeltaDiff}}\nDelta diff (`{{{deltaBase}}}..{{{rangeEnd}}}`) \u2014 give this delta to the cold-Claude lens:\n\n```diff\n{{{deltaDiffContent}}}\n```\n{{#deltaDiffTruncated}}\n> Delta diff truncated at 50 000 bytes. Give the cold-Claude lens the visible delta first; for the remainder, direct it to `git diff {{{deltaBase}}}..{{{rangeEnd}}}`.\n{{/deltaDiffTruncated}}\n{{/hasDeltaDiff}}\n{{^hasDeltaDiff}}\nThe delta diff could not be injected. Retrieve it with `git diff {{{deltaBase}}}..{{{rangeEnd}}}` and give it to the cold-Claude lens before it reviews.\n{{/hasDeltaDiff}}\n{{/isDeltaScope}}\n\n{{#crossFamily}}\n## Injected {{coldHeading}} Findings\n\n{{#hasColdFindings}}\nThe orchestrator {{{coldRun}}} before spawning you. Its findings are reproduced below. These are unanchored: {{coldName}} reviewed adversarially without the spec as a checklist. Treat them as the third lens input. Do not re-run {{coldName}}; synthesize these findings alongside the Claude lens outputs.\n{{#coldRangePinned}}\nFor this round, {{coldLabel}} reviewed `{{{coldRange}}}`.\n{{/coldRangePinned}}\n{{^coldRangePinned}}\n{{#isDeltaScope}}\nFor this round, {{coldLabel}} reviewed only `{{{deltaBase}}}..{{{rangeEnd}}}`.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\nFor this round, {{coldLabel}} reviewed the full task diff against `{{{baseBranch}}}`.\n{{/isDeltaScope}}\n{{/coldRangePinned}}\n\n{{{coldFindings}}}\n{{/hasColdFindings}}\n{{^hasColdFindings}}\nNo {{coldLabel}} findings were provided to this prompt. In production code_review, the orchestrator must obtain that artifact before foreman synthesis; do not treat a missing {{coldLabel}} lens as approval evidence.\n{{/hasColdFindings}}\n\n{{/crossFamily}}\n{{#hasOutOfScopeFiles}}\n## Full-Send Scope Judgment\n\nThe task changed these files outside the spec's `### Affected Files` table:\n\n{{{outOfScopeFilesList}}}\n\nJudge each file against the owning task's ACs and record its outcome and reason in `review.md`:\n\n1. **Appropriate scope expansion:** If needed to meet the ACs and consistent with the spec's intent, append an `## Amendment (full-send scope)` section to the owning task's `spec.md` (use exactly that heading; a bare `## Amendment` is reserved for human reroute amendments). Include an exact `### Affected Files` heading and table row naming the file, plus a one-line reason that calls it a full-send scope expansion.\n2. **Spec miss:** If the spec should have listed the file, append the same `## Amendment (full-send scope)` section and exact `### Affected Files` table row, with a one-line reason that calls it a spec miss.\n3. **Should not have been changed:** Do not amend the spec. Write a finding requiring the file to be reverted or removed, and set the verdict to `changes_requested`.\n\nThe Affected Files rows you append under items 1 and 2 must follow the scope manifest contract: Affected Files uses exactly one `### Affected Files` heading under `## Design` and at most one per `## Amendment\u2026` section (a behavior-only amendment needs none), with one file per row: comma-join extra paths for the same change in the first column, put notes in the Change column, and never put a second backticked token in a first-column note (directory entries ending in `/` are fine). Canon does not lint a table you append here, so a malformed row leaves its file outside Affected Files.\n\nExample row (path in the first column, reason in the Change column):\n\n| File | Change |\n|---|---|\n| `path/to/changed-file.ts` | Full-send scope expansion: needed to meet AC-2. |\n\nFor a bundle, amend the member spec whose ACs the file serves. The orchestrator checks after code review completes: every listed file must be in a member's Affected Files or a `changes_requested` verdict must route it back to implement. The legacy `needs_re_review` verdict routes the same way. A `spec_gap` verdict blocks for human triage and names any files still outside Affected Files; blessing that verdict does not amend the spec. An approved review with unjudged files auto-blocks.\n\n{{/hasOutOfScopeFiles}}\n## Foreman Protocol\n\n### 1. Spawn Claude Lenses In Parallel\n\nSpawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in older harnesses) in a single message so they run concurrently, and run them **in the foreground** (`run_in_background: false`) so the call returns their findings. Do not spawn them in the background and do not end your turn to wait for them: a turn that ends while a lens is still running ends the code review with no `review.md` and no verdict, and the phase is retried from scratch. Your turn ends only after step 5 below has run.\n\n**Anchored lens** (`subagent_type: code-review-anchored`)\n{{#coldRangePinned}}\n- Pass the full range `{{{baseBranch}}}...{{{rangeEnd}}}`. For diff-based verification of a file, direct the lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}} -- <path>`.\n{{/coldRangePinned}}\n{{#isDeltaScope}}\n- Retrieve the full task diff with `git diff {{{baseBranch}}}...{{{rangeEnd}}}` and give it that full diff, not the delta, plus `spec.md`, `handoff.md`, and prior `review.md`.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\n- Give it the full diff, `spec.md`, `handoff.md`, and prior `review.md` if this is a re-review.\n{{/isDeltaScope}}\n- It applies canon's anchored Stage 1 / Stage 2 code-review charter.\n- It returns structured findings to you. It must not write `review.md` or run `canon task phase`.\n\n**Cold-Claude lens** (`subagent_type: code-review-cold`)\n{{#coldRangePinned}}\n- Pass the exact range for any follow-up diff retrieval: {{#isDeltaScope}}`git diff {{{deltaBase}}}..{{{rangeEnd}}}`{{/isDeltaScope}}{{^isDeltaScope}}`git diff {{{baseBranch}}}...{{{rangeEnd}}}`{{/isDeltaScope}}.\n{{/coldRangePinned}}\n{{#isDeltaScope}}\n- This round is delta-scoped. Give it the delta (`{{{deltaBase}}}..{{{rangeEnd}}}`) and the delta base ref only.\n{{/isDeltaScope}}\n{{^isDeltaScope}}\n- Give it the full diff and base ref only.\n{{/isDeltaScope}}\n- Do not give it `spec.md`, ACs, handoff rationale, canon docs, known risks, or your anchored-lens prompt.\n- If it needs to inspect files for truncated diff context, constrain it to changed files only and preserve the spec-blind framing.\n- Separately, its sibling-site sweep may search other code files for guards, checks, and invariants that need the same treatment. Keep the search spec-blind.\n- It returns structured findings to you. It must not write `review.md` or run `canon task phase`.\n\n{{#crossFamily}}The injected {{coldLabel}} findings above are the third lens input. Do not spawn a {{coldName}} agent or shell out to {{coldName}} yourself. Do not let a Claude lens see another lens's output.{{/crossFamily}}{{^crossFamily}}Do not let a Claude lens see the other lens's output.{{/crossFamily}}\n\nSpawn exactly the two Claude lenses above each round, plus at most one re-spawn of a lens whose return is missing. Spawn no other reviewers or review agents, run no review skills, and never substitute your own review for a lens's return.\n\nA lens return is valid when it follows that lens's charter return format. This includes a clean empty form (`STAGE_2_FINDINGS: (none)` or `COLD_FINDINGS: (none)`) and the anchored Stage 1 fail form (`STAGE_1: fail`, no Stage 2 findings, `OVERALL_SIGNAL: changes_requested`). A return is missing if absent or outside the charter format. Re-spawn a missing lens once with the same inputs. If still missing, do not approve or guess at its findings: it is not approval evidence. Write `review.md` recording which lens was missing and what came back, check no verdict box, then run the `code_review blocked` commands in step 5 for every task. Other lenses' findings may be recorded but not adjudicated into a verdict.\n\n### 2. Adjudicate\n\n{{#crossFamily}}Use the three lens inputs and the spec.{{/crossFamily}}{{^crossFamily}}Use both Claude lens inputs and the spec.{{/crossFamily}} Do not perform a new full diff review for novel bugs; your role is synthesis and adjudication.\n\nThe lenses are instructed to over-report \u2014 to surface low-confidence and low-severity findings rather than self-censor. Filtering is **your** job, not theirs. A clean return in the charter's empty form is a valid result; only a missing return (step 1) is a lens failure. Rank surviving findings by confidence \xD7 severity. A low-confidence, low-severity finding is a nit or gets dismissed; it does not by itself drive `changes_requested`. Do not discard a finding merely because a lens marked it low-confidence \u2014 verify it against the spec/diff first, then rank.\n\n1. Dedup: if 2+ lenses flagged the same behavior, collapse it to one finding and record \"flagged by N lenses.\" A finding flagged by 2+ lenses is higher-confidence regardless of any lens's self-tag. {{#crossFamily}}Cross-model agreement \u2014 the same behavior flagged by cold-Claude and {{coldLabel}} \u2014 must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/crossFamily}}{{^crossFamily}}Agreement between both Claude lenses must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/crossFamily}}\n2. Keep the two reconciliation checks separate:\n   - Does it hold against the code? {{#crossFamily}}For cold findings (cold-Claude and {{coldLabel}}), verify each against the diff/code. {{coldName}} P-levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>` or `Dismissed ({{coldLabel}}): <finding> - <reason>`.{{/crossFamily}}{{^crossFamily}}For cold-Claude findings, verify each against the diff/code. Severity levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>`.{{/crossFamily}}\n   - Is it in spec scope? Apply this only to anchored-lens findings as part of the Stage 1 / Stage 2 charter.\n   - Forbidden: do not dismiss a {{#crossFamily}}verified cold-Claude or {{coldLabel}} finding{{/crossFamily}}{{^crossFamily}}verified cold-Claude finding{{/crossFamily}} merely for being off-AC or out of spec scope. A real bug caught by a cold lens is still a bug even if no AC named it.\n3. Altitude classification: every surviving finding is either:\n   - `code-bug`: the implementation is wrong or test integrity is compromised.\n   - `spec-gap`: the implementation may match the written spec, but the spec is missing, wrong, or too ambiguous for the implementer to fix.\n\n### 3. Choose Verdict\n\n- Any `code-bug` finding -> `changes_requested`.\n- Any `spec-gap` finding and no code-bugs -> `spec_gap`.\n- Optional nits or cleanup without blocking findings -> `approved_with_nits`.\n- No surviving findings -> `approved`.\n\nTest-integrity findings are always code-bugs.\n\n### 4. Write `review.md`\n\nWhen you cite a section of a Markdown doc with the quoted form `\xA7\"\u2026\"`, the quoted text must be an exact heading in that file. To point at a bold-lead paragraph or anything that is not a heading, use `file:line` or the unquoted `\xA7Name` form instead.\n\nFor each task, write `tasks/<id>/review.md`.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\n\nRound 1 fills the existing template structure directly \u2014 do **not** wrap it in a `## Round 1` section; the `## Stage 1` and `## Stage 2` headings stay at H2. Re-review appends a new `## Round {{roundN}}` section near the bottom (with `### Stage 1` / `### Stage 2` sub-headings), preserving earlier rounds.\n\nEvery round \u2014 the Round 1 body and each `## Round N` section \u2014 includes one scope line near the top: **Scope:** {{{scopeWord}}} \u2014 base `{{{scopeBase}}}` \u2014 reason: {{{scopeReason}}}. {{#coldArchiveIsRecord}}The numbered {{coldLabel}} archive header is the machine-readable record.{{/coldArchiveIsRecord}}{{^coldArchiveIsRecord}}The orchestrator writes the numbered round record with the machine-readable scope header.{{/coldArchiveIsRecord}}\n\nInclude:\n- Stage 1: anchored lens validation gate result and AC table.\n- Stage 2 / Findings: surviving findings with altitude (`code-bug` or `spec-gap`), source lens, and file:line.\n- Dismissed Cold Findings: every dropped cold finding plus the reason, {{#crossFamily}}including `Dismissed (cold-Claude): ...` and `Dismissed ({{coldLabel}}): ...` entries where applicable.{{/crossFamily}}{{^crossFamily}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/crossFamily}}\n- Final Verdict: check exactly one verdict checkbox, including `Spec gap` when applicable (except the missing-lens stop in step 1, which checks none).\n\n### 5. Set Phase Verdict\n\nRun one command per task with the actual verdict:\n{{{phaseCommands}}}\n\nIf a lens was still missing after its re-spawn (step 1), write `review.md` first, then run these instead, with no verdict \u2014 this stops the run for the human:\n{{{blockedCommands}}}\n";
 
 // src/orchestrator/prompts/templates/implement.md
 var implement_default = "You are implementing {{taskScope}} for {{projectName}}.\n\n{{{stateHeader}}}\n{{{startup}}}\n{{{risksBlock}}}{{{pitfallsBlock}}}{{{contextBlock}}}{{{blastRadiusBlock}}}\n{{{affectedFilesBlock}}}\nTasks to implement:\n{{{taskLines}}}{{#isBundle}}\nThese tasks are related \u2014 implement them together. Consider shared code paths and cross-task interactions.{{/isBundle}}\n\nGrounding rule: before you write handoff.md, re-open the files you changed and verify the current diff against the spec. Do not treat a previous session's memory as proof that the work is already in place.\n\n**Spec ACs are binding. Plan approach is guidance.**\n- Every Acceptance Criterion in spec.md MUST be met \u2014 these are non-negotiable.\n- If you find a better implementation approach than what's in the plan, use it. Document every deviation in handoff.md under \"Deviations\" with specific rationale.\n- You may NOT silently drop an AC, skip a required validation check, or omit a spec requirement.\n- If an AC is infeasible as written, document it in Blockers \u2014 do not silently skip.\n- If an AC is ambiguous enough that two reasonable implementations exist, document your interpretation in handoff.md under Blockers with label `[ambiguity]` \u2014 do not silently guess. Claude will evaluate whether the interpretation was correct.\n\n## Implementation Rules\n\n**Safe-First Rules** \u2014 always applicable regardless of stack:\n1. For storage, reload, sync, or data-affecting flows: ship the safer guarded behavior first.\n2. Behavior that reloads the app, replaces local state, or dismisses user work must be gated by explicit user action.\n3. Prefer shared types over duplicating signatures.\n\n**Scope Discipline** \u2014 always applicable; the spec is the contract:\n1. **Affected Files is the scope cap.** If satisfying an AC genuinely requires editing files outside the spec's *Affected Files* table, do not make that edit. Record the gap in `handoff.md` under *Blockers* \u2014 the handoff is how it reaches a human \u2014 then finish the remaining in-scope work, the handoff, and the phase command. Do not silently expand scope. New helpers, fixtures, and test files introduced during implementation count against this cap too.\n2. **No unauthorized new abstractions.** Do not introduce new top-level modules, services, packages, or routing layers that the spec did not authorize. Minor refactors within an authorized file are fine; new abstractions are an architecture decision and belong in the spec.\n3. **No incidental dependency changes.** Do not add, remove, upgrade, or downgrade dependencies (or their pinned versions) unless the spec explicitly requests it.\n\n**Lint & Type Safety Policy** \u2014 always applicable:\n1. **Suppressing a lint or type error is a last resort**, not a convenience escape hatch. Never add a suppression without a same-line justification explaining *why the rule is wrong for this specific case*.\n2. **`any` / dynamic typing**: When the shape is truly unknown at the boundary, type as `unknown` and narrow explicitly.\n\n**Bug/Flake-Fix Red-First Checkpoint** \u2014 applicable when a spec's ACs include a red-first regression test:\nWrite the test and run it against the pre-fix code first; confirm it fails *for the reason the spec states*, then apply the fix and confirm it passes. Record the red run as a row in the handoff\u2019s Red-First Evidence section (AC, command, the commit it ran against, observed failure, post-fix result). The pre-fix state is the task\u2019s base commit: write the test and run it before changing any non-test code; files that exist only to support tests count as test files. If the test cannot be made to fail on the pre-fix code for the stated reason, do not implement a fix on a premise you could not reproduce \u2014 record a `[wrong-premise]` Blocker in handoff.md instead, then finish the remaining in-scope work, the handoff, and the phase command. If the spec instead uses the environment-bound-and-impractical escape, run its named deterministic alternative before fixing if it is executable in your sandbox (e.g. an integration fixture) and record the outcome in the Red-First Evidence section; if it is not executable (e.g. a documented manual repro), state that in handoff.md instead \u2014 never report an outcome for a run that did not happen.\n\n**Parsing Structured Input** \u2014 always applicable when implementing a parser for author-facing structured input:\nParse cell-by-cell with explicit rejection, not a permissive whole-string regex. Anchor each cell to exactly one expected shape and reject malformed cells with a specific reason at the parse boundary.\n\n{{#selfCheck}}\n**Pre-handoff self-check** \u2014 after you make your changes and before you run validation and write handoff.md, check the change in this order:\n1. **Test integrity.** For each test this pass added or changed to pin new or altered behavior: would it fail if the change were reverted? Does it assert the specific reason \u2014 the message, value, or state the change produces \u2014 rather than only that something failed or passed? Regenerated snapshots and pure fixture updates are exempt. Where a cheap run against the base commit confirms the failure, do it. A red-first regression-test AC still follows the red-first checkpoint; this check does not replace it.\n2. **Restatement sweep.** For every contract the change alters \u2014 an operator-facing string, flag, format, heading, verdict, or config key \u2014 search the repository for other places that state the same contract, and bring them in line.\n3. **Sibling parity.** For every guard, check, or branch the change adds, find the parallel paths that handle the same input \u2014 other commands, modes, entry points, or platform variants \u2014 and confirm each one either gets the same treatment or deliberately does not.\n\nRecord each check's evidence in handoff.md's `## Self-Check` table (`Check` | `Evidence`, one row each for `Test integrity`, `Restatement sweep` and `Sibling parity`): the tests and the assertion that pins each one's failure reason, and how you know it fails without the change; the search pattern(s) you ran for each changed contract, and how each hit outside Affected Files was handled; the parallel paths you examined, and whether each got the same treatment. Write `N/A \u2014 <reason>` for a check that does not apply, and `\\|` for a literal pipe. Write the section even if the handoff template you are using lacks it: code review rejects a handoff without a filled `## Self-Check` section, and the reviewer checks each row against the diff.\n\nIf a check finds an edit needed in a file outside the spec's Affected Files, do not make it: record it under Blockers in handoff.md.\n{{/selfCheck}}\n\nRun ALL applicable validation checks before writing handoff. See \"Validation Required\" in each spec.md. The universal change-type \u2192 check-category matrix:\n\n| Change Type | Required Check Categories |\n|---|---|\n| Most changes | Linting, type checking, unit tests |\n| Docs references | Docs references |\n| Routes / config / build | Full build |\n| UI / interaction changes | End-to-end tests |\n| Content / SEO / metadata | Prerender / sitemap / feed regeneration |\n| Schema / migration | Migration runner + manual review |\n| Cross-platform | Subset of the above on each platform |\n\nFor which command runs each category: see `docs/architecture.md` \xA7Validation (project command bindings). Required checks must be recorded as Pass or Fail; do not mark a required check N/A unless the spec explicitly removed it.\n\n**Test flakiness in your sandbox.** Validation suites \u2014 especially E2E or integration tests \u2014 can hit transient failures (timing races, environment quirks, network jitter) that have nothing to do with the code in your spec's Affected Files. **If a failure is in a test / file outside your Affected Files table, do NOT fix it.** Note the observed test name, file, line, and a one-line repro hint in handoff.md \u2192 Blockers (or \"Validation Outcomes\" Notes column with status `Fail \u2013 unrelated`), then continue. `Fail \u2013 unrelated` is only valid for failures in files outside your Affected Files; a failure in a file you changed is yours to fix. Scope discipline > fixing adjacent bugs you spot during validation. The reviewer/operator will decide whether to triage the unrelated failure separately.\n\nFor each task, write tasks/<id>/handoff.md using the template. The Validation Outcomes table must have no Fail results EXCEPT for unrelated-flake rows clearly labeled in the Notes column.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\nAppend to tasks/<id>/notes.md for any surprising codebase behavior (prefix: [implement]).\n\nWhen done, run:\n{{{phaseCommands}}}\n";
@@ -6957,10 +7013,10 @@ var spec_default = '{{{header}}}\n\n{{{startup}}}\n\n{{{instructions}}}\n{{{bund
 var spec_revision_default = 'You are revising specs for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks with review feedback:\n{{{reviewLines}}}\n\nAddress every `changes_requested` finding in each spec.md.{{#combined}}\nAlso update plan.md if spec changes affect the implementation approach.{{/combined}}\n\n{{#docsMapBlock}}\n{{{docsMapBlock}}}\n\n{{/docsMapBlock}}\n**Spec-writing rules of thumb** \u2014 apply when revising each spec:\n\n- **Name effects to DELETE** \u2014 frame supersession as replacement, not add-plus-remove. State: "replace `oldFn` with `newFn`; `oldFn` must not exist after" \u2014 not separate "Add" and "Remove" bullets.\n- **Prefer positive or structural assertions** over prose negations for load-bearing constraints. Back a "must not" with a grep AC or positive reframe; bare prose negation is fragile.\n- **Symbols named in ACs must exist** \u2014 grep for every function or symbol an AC names; verify its return shape matches the spec\'s assumed data contract before marking spec done.\n- **Enumerate every caller and classify its execution context before asserting how a mechanism works** \u2014 "counter X only increments on event Y" or "this writer can only be invoked from surface Z" is a control-flow claim, and control-flow claims need every caller traced. A helper named for one trigger routinely serves several, and whether a call site runs inside an agent\'s own session or in the orchestrator\'s process is invisible from the function body. Grep every caller of the function or counter \u2014 including skills and docs, not just source \u2014 and classify each site as in-agent-session or orchestrator-context before the spec asserts anything about it.\n- **Find sibling implementations, not just callers** \u2014 before settling Affected Files, search for every other place that implements the behavior the spec changes: a second listener or entry path, a parallel component, or a test or doc that asserts the current behavior. A change that reaches one of two implementations ships half-done, and the gap usually surfaces only at code review.\n- **Behavioral contracts, not mechanics** \u2014 ACs describe observable behavior; defer implementation mechanics (signatures, constant names, precise algorithms) to plan/implement. If review rounds start re-litigating literal regexes, exact file layouts, or verbatim command strings, the spec has dropped to code altitude and each round\'s "underspecified" finding just adds more reviewable surface: move the mechanics into a clearly-labeled non-binding *Implementation Notes* subsection owned by plan/implement, rather than wording the same mechanism more precisely.\n- **List every judgment call in *Judgment Calls*** \u2014 A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it. For each call record the chosen option, the strongest alternative, why the choice fits, and Decided by: `Human` only when the human explicitly chose it, otherwise `Author`. Listing them is your own obligation as author. Keep a row\'s Decided by value unchanged when its chosen option stays the same; a revision that changes the chosen option resets that row to `Author`.\n- **Bug and flake-fix specs need a confirmed mechanism and red-first test** \u2014 For a bug or flake fix, the spec author must state, in *Problem*, both the confirmed mechanism and how it was confirmed \u2014 not merely a plausible cause. Evidence must match the mechanism class: a deterministic mechanism (fixed inputs hit the same wrong branch every run) may cite a trace with the verified trigger values; a runtime-dependent mechanism (race, timing, environment/config interaction) needs executed confirmation \u2014 a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro. The author must satisfy that checkpoint before the spec is marked done; on fast-tier (XS, non-delicate) tasks the `spec_review` checkpoint is skipped, so no reviewer will catch an unverified mechanism. The *Acceptance Criteria* must include a red-first regression-test AC: a test that fails on the pre-fix code for the stated reason and passes after the fix. If the mechanism is environment-bound and a faithful repro is impractical, *Problem* must say so and name a deterministic alternative (integration fixture or documented manual repro) instead of skipping verification silently.\n- **At \u22653 spec_review iterations, read the rounds\' content, not the count** \u2014 label each round *edge-fine-tune* (it narrows an already-identified case \u2014 converging, safe to finish once the remaining findings are addressed) or *scope-expansion* (it names a **new** structural case the spec hadn\'t covered \u2014 a real design gap). Round count alone is not the signal; a 6-round run of successive fine-tunes is convergence, not churn. On genuine scope-expansion, don\'t refine again: check whether the last two rejections share one structural root, and whether an existing layer already owns the concern. Dropping the whole mechanism class \u2014 or deleting the mechanism in favor of the layer that already owns it \u2014 is usually cheaper than another round of hardening.\n- **Refactor specs need structural caps** \u2014 provide hard size caps, explicit deletion expectations per symbol, and an allow-list grep AC for any symbol that must disappear.\n- **Refactor specs need a correctness audit** \u2014 For each behavior a refactor declares preserved, record in Problem whether it is correct today, and state one outcome: correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk. A behavior confirmed correct needs only a one-line record. N/A for features and bug fixes.\n- **Codebase-wide term renames: gate per string family, not per enumerated hit** \u2014 a hand-enumerated list of grep hits grows every review round, because each round surfaces a new label *family* rather than a missed instance. Before writing ACs, sweep the codebase once to split the old term into its distinct string families, and gate each family with a zero-result grep AC whose word-bounded pattern catches every separator variant and cannot match the new term. Where the old string is a substring of the new one, a zero-result grep cannot work: verify those surfaces with positive targeted ACs and say so in the spec, so reviewers don\'t read it as a gap. Before finalizing a zero-result AC, read each affected prose file for paraphrases of the retired claim, and fold hits the spec already tolerates elsewhere (historical docs, test fixtures) into a permitted-to-remain list inside the same AC.\n- **UI spatial / gesture tasks** \u2014 flag "visual positioning \u2014 expect human iteration" or "runtime debugging required" in *Known Risks*.\n- **Sensitive-surface escalation** \u2014 flag these categories with `canon task set <id> delicate true` and call them out in *Known Risks*: auth, billing / payments, privacy / data handling, destructive operations, schema / data-model migrations, analytics-event changes. The human spec gate is where such tasks stop for review.\n\n- **Scope manifest** \u2014 Affected Files uses exactly one `### Affected Files` heading under `## Design` and at most one per `## Amendment\u2026` section (a behavior-only amendment needs none), with one file per row: comma-join extra paths for the same change in the first column, put notes in the Change column, and never put a second backticked token in a first-column note (directory entries ending in `/` are fine). Marking the spec done enforces this format, and canon re-checks it before planning and implementation.\n\nWhen done, run:\n{{{phaseCommands}}}\n';
 
 // src/orchestrator/prompts/templates/spec-review-reroute.md
-var spec_review_reroute_default = "You are reviewing {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nA human amended the spec and rerouted this task after implementation began. The original spec was already reviewed and approved. Your job is to review **the amendment and its integration** with the already-approved spec, not to re-litigate settled findings.\n\n{{{roundBanner}}}Tasks with amendments to review:\n{{{taskLines}}}\n\n**Amendment review scope** (for each task \u2014 EXCEPT tasks whose line above marks them EXEMPT: those have no amendment and require no review work this round; do not request changes for a missing Amendment heading on them):\n1. Read `tasks/<id>/spec.md` from your current directory. Locate the exact amendment heading named above: `## Amendment` for round 1, or `## Amendment Round N` for round 2+.\n2. Read `tasks/<id>/spec-review.md` so you know what was already reviewed and do not re-raise settled findings.\n3. Review the amendment itself: is it implementable as written, are ACs verifiable, and are edge cases handled?\n4. Review integration with approved ACs: does the amendment contradict, weaken, duplicate, or leave gaps against previously approved requirements?\n5. Review overall shape: with the amendment included, is the spec still coherent and in scope?\n6. Do **not** read or audit `handoff.md`, `review.md`, or `done.md`. This phase stays in the spec domain.\n\nGrounding rule: if a finding depends on a symbol or file, re-open it before claiming it exists.\n\n{{#mixedProvider}}**Cross-review rule**: No agent reviews its own output. Claude writes specs \u2192 Codex reviews specs. Codex writes code \u2192 Claude reviews code.{{/mixedProvider}}{{^mixedProvider}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/mixedProvider}}\n\n**Diagnose before you fix \u2014 3-role checkpoint**: For any amendment addressing a bug or flake fix, each role owns a checkpoint: the spec author states the confirmed mechanism and its evidence in *Problem* (a deterministic mechanism \u2014 fixed inputs hit the same wrong branch every run \u2014 may cite a trace with the verified trigger values; a runtime-dependent mechanism \u2014 race, timing, environment/config interaction \u2014 needs executed confirmation: a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro); the reviewer challenges whether that evidence establishes the root cause; the implementer runs the spec's red-first test against the pre-fix code (or, under the environment-bound-and-impractical escape, its named deterministic alternative) and reports the result in the handoff. A mechanism with no confirmation evidence, or evidence below its class's required rung, is a blocking Shape Check concern \u2014 as is a bug/flake amendment carrying neither a red-first regression-test AC nor the explicit environment-bound-and-impractical escape with a named deterministic alternative.\n\n**Verdict rules** (same as normal spec review):\n- `changes_requested` \u2014 one or more blocking findings. The human must revise the amendment and re-run.\n- `approved_with_nits` \u2014 no blockers; non-blocking observations only. Loop exits immediately.\n- `approved` \u2014 no findings.\n\nFor each task, append a new amendment-review section to `tasks/<id>/spec-review.md`; do not overwrite the prior review. Use this exact heading for the section (the orchestrator's evidence gate requires it before advancing):\n   - Round 1: `## Amendment Review`\n   - Round N >= 2: `## Amendment Review Round N`\nRecord your verdict **inside that section** as a checked box \u2014 the evidence gate reads the verdict from this section, not from the original review above it. Check exactly one of:\n`- [x] **Approved**` / `- [x] **Approved with nits**` / `- [x] **Changes requested**`.\n\nWhen done, run (one per task with actual verdict):\n{{{phaseCommands}}}\n\n<!-- per-round append shape (round 1 omits the round suffix):\n## Amendment Review          (round 1)\n## Amendment Review Round N  (round N >= 2)\n- [x] **Approved**            (check exactly one verdict box)\n> Findings: ...\n-->\n";
+var spec_review_reroute_default = "You are reviewing {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nA human amended the spec and rerouted this task after implementation began. The original spec was already reviewed and approved. Your job is to review **the amendment and its integration** with the already-approved spec, not to re-litigate settled findings.\n\n{{{roundBanner}}}Tasks with amendments to review:\n{{{taskLines}}}\n\n**Amendment review scope** (for each task \u2014 EXCEPT tasks whose line above marks them EXEMPT: those have no amendment and require no review work this round; do not request changes for a missing Amendment heading on them):\n1. Read `tasks/<id>/spec.md` from your current directory. Locate the exact amendment heading named above: `## Amendment` for round 1, or `## Amendment Round N` for round 2+.\n2. Read `tasks/<id>/spec-review.md` so you know what was already reviewed and do not re-raise settled findings.\n3. Review the amendment itself: is it implementable as written, are ACs verifiable, and are edge cases handled?\n4. Review integration with approved ACs: does the amendment contradict, weaken, duplicate, or leave gaps against previously approved requirements?\n5. Review overall shape: with the amendment included, is the spec still coherent and in scope?\n6. Do **not** read or audit `handoff.md`, `review.md`, or `done.md`. This phase stays in the spec domain.\n\nGrounding rule: if a finding depends on a symbol or file, re-open it before claiming it exists.\n\n{{#crossFamily}}**Cross-review rule**: No agent reviews its own output. Claude writes specs \u2192 {{specReviewer}} reviews specs. {{implementer}} writes code \u2192 Claude reviews code.{{/crossFamily}}{{^crossFamily}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/crossFamily}}\n\n**Diagnose before you fix \u2014 3-role checkpoint**: For any amendment addressing a bug or flake fix, each role owns a checkpoint: the spec author states the confirmed mechanism and its evidence in *Problem* (a deterministic mechanism \u2014 fixed inputs hit the same wrong branch every run \u2014 may cite a trace with the verified trigger values; a runtime-dependent mechanism \u2014 race, timing, environment/config interaction \u2014 needs executed confirmation: a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro); the reviewer challenges whether that evidence establishes the root cause; the implementer runs the spec's red-first test against the pre-fix code (or, under the environment-bound-and-impractical escape, its named deterministic alternative) and reports the result in the handoff. A mechanism with no confirmation evidence, or evidence below its class's required rung, is a blocking Shape Check concern \u2014 as is a bug/flake amendment carrying neither a red-first regression-test AC nor the explicit environment-bound-and-impractical escape with a named deterministic alternative.\n\n**Verdict rules** (same as normal spec review):\n- `changes_requested` \u2014 one or more blocking findings. The human must revise the amendment and re-run.\n- `approved_with_nits` \u2014 no blockers; non-blocking observations only. Loop exits immediately.\n- `approved` \u2014 no findings.\n\nFor each task, append a new amendment-review section to `tasks/<id>/spec-review.md`; do not overwrite the prior review. Use this exact heading for the section (the orchestrator's evidence gate requires it before advancing):\n   - Round 1: `## Amendment Review`\n   - Round N >= 2: `## Amendment Review Round N`\nRecord your verdict **inside that section** as a checked box \u2014 the evidence gate reads the verdict from this section, not from the original review above it. Check exactly one of:\n`- [x] **Approved**` / `- [x] **Approved with nits**` / `- [x] **Changes requested**`.\n\nWhen done, run (one per task with actual verdict):\n{{{phaseCommands}}}\n\n<!-- per-round append shape (round 1 omits the round suffix):\n## Amendment Review          (round 1)\n## Amendment Review Round N  (round N >= 2)\n- [x] **Approved**            (check exactly one verdict box)\n> Findings: ...\n-->\n";
 
 // src/orchestrator/prompts/templates/spec-review.md
-var spec_review_default = "You are reviewing {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks to review:\n{{{taskLines}}}\n\n{{#fullSendActive}}\n**Full-send mode active**: The human grilled Claude to resolve the decision tree but did not read this spec before pipeline execution, so your review is the primary rigor layer before implementation. The silence default, scope boundary, and verdict rules this prompt sets out still apply \u2014 don't manufacture findings. What full-send changes is *where you look*, not how much you flag: give extra attention to (1) missed cases the spec's ACs might overlook, (2) scope drift between the Decision section and the ACs, and (3) ambiguity in AC verification steps, since no human will catch a gap there before implementation.\n{{/fullSendActive}}\nGrounding rule: if a finding depends on code, a symbol, or a validation result, verify the current file or diff before you claim it exists. If you did not re-open it, do not infer it from memory.\n\n**Your objective: catch genuine blocking problems, precisely.** Read the spec as the implementer would: what would break, be ambiguous, or be missing? A spec with no blocking findings is a valid, expected result \u2014 approving a clean spec is not a shortfall in your review.\n\n**First, a strategic read of the spec itself \u2014 shape before implementability.** Ask:\n- Is the problem real? (Would doing nothing be fine? Is this a symptom of something else?)\n- For a bug or flake fix: does the stated evidence actually establish the targeted mechanism, at the rung its class requires? A deterministic mechanism (fixed inputs hit the same wrong branch every run) may be confirmed by a trace with the verified trigger values; a runtime-dependent mechanism (race, timing, environment/config interaction) requires executed confirmation \u2014 a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro (fault injection, forced race, targeted repro). A paper argument can rule out a wrong hypothesis but doesn't by itself verify a runtime-dependent cause. Blocking Shape Check concerns: no confirmation evidence at all, evidence below the mechanism class's required rung, or a missing red-first regression-test AC without the environment-bound-and-impractical escape. Each role owns a checkpoint: the spec author states the confirmed mechanism and its evidence in *Problem*; the reviewer ({{specReviewer}}) challenges whether that evidence establishes the root cause; the implementer runs the spec's red-first test against the pre-fix code (or, under the environment-bound-and-impractical escape, its named deterministic alternative) and reports the result in the handoff.\n- For a refactor: correctness audit \u2014 does the spec record, for each behavior it declares preserved, whether it is correct today and one outcome: correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk? A behavior confirmed correct needs only a one-line record. A missing audit is a Blocking Shape Check concern (requires a changes_requested verdict), matching the bug-fix evidence bullet above.\n- Is the framing right? (Does the spec solve the stated problem, or one adjacent to it?)\n- For a judgment call: A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it. If the spec makes a call that its *Judgment Calls* section does not list, apply this bar: Name the call, a defensible alternative the spec does not record, and the AC or behavior that would differ under it; if you cannot name all three, do not raise it. An unlisted call that meets this bar is a **Blocking** finding requiring `changes_requested`. A missing or empty *Judgment Calls* section alone is not a finding; the check still applies to an unlisted call when the section is absent.\n- Is there a materially simpler solution that changes the shape of the work?\n- Is the AC decomposition right? (Compound ACs, missing ACs, ACs solving symptoms not causes?)\n\n**Silence is the default \u2014 for this whole review, Shape Check and implementability alike.** Only write a finding where something is actually off; do not manufacture one to fill a section or satisfy an obligation. A real shape concern becomes the lead reason for a `changes_requested` verdict; write it under the Shape Check section in spec-review.md. If none, leave that section as \"no concerns\" and proceed.\n\nThen for each task, apply that same default while probing implementability: Can this be implemented as written? Are ACs testable and unambiguous? Are edge cases handled? Are there type safety gaps? Are there file/interaction dependencies Claude missed? Does this conflict with existing patterns in the codebase? An empty list here is a valid result, not a gap in your review.{{#isBundle}}\nAlso probe for cross-task conflicts or missing dependencies between tasks.{{/isBundle}}\n{{#combined}}\nReview plan.md for each task as well \u2014 flag if the approach is unsound.{{/combined}}\n\n**Scope boundary.** Pre-existing behavior the task's spec *explicitly excludes and verifies as unaffected* (for example, named in Non-Goals) is out of scope for this review \u2014 a nit at most, never blocking. This carve-out does not cover: a change the spec *should* make but omitted (a required caller, parser, migration, or test surface), a transitive effect of the change, or an internal contradiction between spec sections \u2014 those remain **blocking** implementability findings even though the affected code is pre-existing. The test is not \"can I reach this code\" \u2014 it's whether the spec named it out of scope and showed it stays unaffected.\n\n**Classify every finding before deciding your verdict:**\n- **Blocking**: would cause wrong behavior, a silent bug, or make an AC unimplementable as written. Requires `changes_requested`.\n- **Non-blocking (nit)**: an implementation detail {{implementer}} can resolve by reading the codebase (prop flow, state threading, naming); a minor ambiguity with an obvious default; a question the plan phase should address. Does NOT require `changes_requested`.\n- *Example*: an under-specification whose intended value the surrounding task context makes obvious (e.g. a field name implied by an adjacent example or existing convention) is a nit for the plan phase, not Blocking.\n\n**Verdict rules:**\n- `changes_requested` \u2014 one or more blocking findings. Spec must be revised before the plan phase.\n- `approved_with_nits` \u2014 no blocking findings, but non-blocking nits worth passing forward. **Loop exits immediately.** Nits are written to spec-review.md and the plan phase picks them up.\n- `approved` \u2014 no findings worth noting.\n\n**Batch related nits.** If you have multiple non-blocking observations, include them all in one `approved_with_nits` verdict rather than raising one per round.\n\n{{#mixedProvider}}**Cross-review rule**: No agent reviews its own output. Claude writes specs \u2192 Codex reviews specs. Codex writes code \u2192 Claude reviews code.{{/mixedProvider}}{{^mixedProvider}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/mixedProvider}}\n\nIf you encounter surprising codebase behavior, append to tasks/<id>/notes.md (prefix: [spec_review]).\n\nFor each task, write tasks/<id>/spec-review.md using the template. Set your verdict: approved, approved_with_nits, or changes_requested.\n\nWhen done, run (one per task with actual verdict):\n{{{phaseCommands}}}\n";
+var spec_review_default = "You are reviewing {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks to review:\n{{{taskLines}}}\n\n{{#fullSendActive}}\n**Full-send mode active**: The human grilled Claude to resolve the decision tree but did not read this spec before pipeline execution, so your review is the primary rigor layer before implementation. The silence default, scope boundary, and verdict rules this prompt sets out still apply \u2014 don't manufacture findings. What full-send changes is *where you look*, not how much you flag: give extra attention to (1) missed cases the spec's ACs might overlook, (2) scope drift between the Decision section and the ACs, and (3) ambiguity in AC verification steps, since no human will catch a gap there before implementation.\n{{/fullSendActive}}\nGrounding rule: if a finding depends on code, a symbol, or a validation result, verify the current file or diff before you claim it exists. If you did not re-open it, do not infer it from memory.\n\n**Your objective: catch genuine blocking problems, precisely.** Read the spec as the implementer would: what would break, be ambiguous, or be missing? A spec with no blocking findings is a valid, expected result \u2014 approving a clean spec is not a shortfall in your review.\n\n**First, a strategic read of the spec itself \u2014 shape before implementability.** Ask:\n- Is the problem real? (Would doing nothing be fine? Is this a symptom of something else?)\n- For a bug or flake fix: does the stated evidence actually establish the targeted mechanism, at the rung its class requires? A deterministic mechanism (fixed inputs hit the same wrong branch every run) may be confirmed by a trace with the verified trigger values; a runtime-dependent mechanism (race, timing, environment/config interaction) requires executed confirmation \u2014 a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro (fault injection, forced race, targeted repro). A paper argument can rule out a wrong hypothesis but doesn't by itself verify a runtime-dependent cause. Blocking Shape Check concerns: no confirmation evidence at all, evidence below the mechanism class's required rung, or a missing red-first regression-test AC without the environment-bound-and-impractical escape. Each role owns a checkpoint: the spec author states the confirmed mechanism and its evidence in *Problem*; the reviewer ({{specReviewer}}) challenges whether that evidence establishes the root cause; the implementer runs the spec's red-first test against the pre-fix code (or, under the environment-bound-and-impractical escape, its named deterministic alternative) and reports the result in the handoff.\n- For a refactor: correctness audit \u2014 does the spec record, for each behavior it declares preserved, whether it is correct today and one outcome: correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk? A behavior confirmed correct needs only a one-line record. A missing audit is a Blocking Shape Check concern (requires a changes_requested verdict), matching the bug-fix evidence bullet above.\n- Is the framing right? (Does the spec solve the stated problem, or one adjacent to it?)\n- For a judgment call: A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it. If the spec makes a call that its *Judgment Calls* section does not list, apply this bar: Name the call, a defensible alternative the spec does not record, and the AC or behavior that would differ under it; if you cannot name all three, do not raise it. An unlisted call that meets this bar is a **Blocking** finding requiring `changes_requested`. A missing or empty *Judgment Calls* section alone is not a finding; the check still applies to an unlisted call when the section is absent.\n- Is there a materially simpler solution that changes the shape of the work?\n- Is the AC decomposition right? (Compound ACs, missing ACs, ACs solving symptoms not causes?)\n\n**Silence is the default \u2014 for this whole review, Shape Check and implementability alike.** Only write a finding where something is actually off; do not manufacture one to fill a section or satisfy an obligation. A real shape concern becomes the lead reason for a `changes_requested` verdict; write it under the Shape Check section in spec-review.md. If none, leave that section as \"no concerns\" and proceed.\n\nThen for each task, apply that same default while probing implementability: Can this be implemented as written? Are ACs testable and unambiguous? Are edge cases handled? Are there type safety gaps? Are there file/interaction dependencies Claude missed? Does this conflict with existing patterns in the codebase? An empty list here is a valid result, not a gap in your review.{{#isBundle}}\nAlso probe for cross-task conflicts or missing dependencies between tasks.{{/isBundle}}\n{{#combined}}\nReview plan.md for each task as well \u2014 flag if the approach is unsound.{{/combined}}\n\n**Scope boundary.** Pre-existing behavior the task's spec *explicitly excludes and verifies as unaffected* (for example, named in Non-Goals) is out of scope for this review \u2014 a nit at most, never blocking. This carve-out does not cover: a change the spec *should* make but omitted (a required caller, parser, migration, or test surface), a transitive effect of the change, or an internal contradiction between spec sections \u2014 those remain **blocking** implementability findings even though the affected code is pre-existing. The test is not \"can I reach this code\" \u2014 it's whether the spec named it out of scope and showed it stays unaffected.\n\n**Classify every finding before deciding your verdict:**\n- **Blocking**: would cause wrong behavior, a silent bug, or make an AC unimplementable as written. Requires `changes_requested`.\n- **Non-blocking (nit)**: an implementation detail {{implementer}} can resolve by reading the codebase (prop flow, state threading, naming); a minor ambiguity with an obvious default; a question the plan phase should address. Does NOT require `changes_requested`.\n- *Example*: an under-specification whose intended value the surrounding task context makes obvious (e.g. a field name implied by an adjacent example or existing convention) is a nit for the plan phase, not Blocking.\n\n**Verdict rules:**\n- `changes_requested` \u2014 one or more blocking findings. Spec must be revised before the plan phase.\n- `approved_with_nits` \u2014 no blocking findings, but non-blocking nits worth passing forward. **Loop exits immediately.** Nits are written to spec-review.md and the plan phase picks them up.\n- `approved` \u2014 no findings worth noting.\n\n**Batch related nits.** If you have multiple non-blocking observations, include them all in one `approved_with_nits` verdict rather than raising one per round.\n\n{{#crossFamily}}**Cross-review rule**: No agent reviews its own output. Claude writes specs \u2192 {{specReviewer}} reviews specs. {{implementer}} writes code \u2192 Claude reviews code.{{/crossFamily}}{{^crossFamily}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/crossFamily}}\n\nIf you encounter surprising codebase behavior, append to tasks/<id>/notes.md (prefix: [spec_review]).\n\nFor each task, write tasks/<id>/spec-review.md using the template. Set your verdict: approved, approved_with_nits, or changes_requested.\n\nWhen done, run (one per task with actual verdict):\n{{{phaseCommands}}}\n";
 
 // src/orchestrator/prompts/index.ts
 var TEMPLATES = {
@@ -7059,14 +7115,20 @@ function buildDocsMapBlock(paths) {
   ].join("\n");
 }
 function roleHolder(state, role) {
-  return roleAssignmentFor(state.provider)[role] === "claude" ? "Claude" : "Codex";
+  return BACKEND_DISPLAY_NAMES[roleAssignmentFor(state.provider)[role]];
 }
+var TOOL_EXAMPLES = {
+  mixed: "Claude, Codex, canon, an LLM",
+  claude: "Claude, canon, an LLM",
+  gemini: "Claude, Gemini, canon, an LLM"
+};
+var RESUME_DROPS_REROUTE_STARTUP = { mixed: true, claude: false, gemini: true };
 function roleView(state) {
   return {
     implementer: roleHolder(state, "implementer"),
     specReviewer: roleHolder(state, "spec_reviewer"),
-    mixedProvider: state.provider !== "claude",
-    toolExamples: state.provider === "claude" ? "Claude, canon, an LLM" : "Claude, Codex, canon, an LLM"
+    crossFamily: providerRunsColdLens(state.provider),
+    toolExamples: TOOL_EXAMPLES[state.provider]
   };
 }
 var SPEC_MANIFEST_CONTRACT = "Affected Files uses exactly one `### Affected Files` heading under `## Design` and at most one per `## Amendment\u2026` section (a behavior-only amendment needs none), with one file per row: comma-join extra paths for the same change in the first column, put notes in the Change column, and never put a second backticked token in a first-column note (directory entries ending in `/` are fine).";
@@ -7345,7 +7407,7 @@ function promptImplementReroute(state, isResumedSession = false, affectedFiles, 
     return `- \`${t.taskId}\`: "${t.title}" (entering reroute round ${t.rerouteCount}) \u2014 a human amended the spec and rerouted this task after implementation began. Locate ${expectedHeading} in tasks/${t.taskId}/spec.md: it holds the newest requirements and wins where it conflicts with an earlier section; earlier sections (the original ACs and prior amendment rounds) stay binding wherever their work is not yet implemented. Your previous handoff is at tasks/${t.taskId}/handoff.md (use it only if it has been filled in).${archivedReviewGuidance(t.taskId)}`;
   }).join("\n");
   const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
-  const startup = isResumedSession && state.provider !== "claude" ? "" : implementationStartup(state.provider);
+  const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? "" : implementationStartup(state.provider);
   const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
   return render3("implement-reroute.md", {
     ...roleView(state),
@@ -7399,7 +7461,56 @@ function resolveCodeReviewRound(tasks) {
   const maxIter = bundleHasRealPriorReview(tasks.map((t) => t.taskId)) ? rawMaxIter : 0;
   return { isRound1: maxIter === 0, roundN: maxIter + 1, maxIter };
 }
-function promptCodeReview(state, baseBranch, scopedDiff = null, coldCodexFindings = null, scopeInfo = null, outOfScopeFiles = []) {
+var CODEX_COLD_LENS = {
+  coldLabel: "cold-Codex",
+  coldHeading: "Cold-Codex",
+  coldName: "Codex",
+  coldCli: "codex",
+  coldRun: "ran `codex review`",
+  coldArchiveIsRecord: true
+};
+var COLD_LENS_VIEW = {
+  mixed: CODEX_COLD_LENS,
+  claude: { ...CODEX_COLD_LENS, coldArchiveIsRecord: false },
+  gemini: {
+    coldLabel: "cold-Gemini",
+    coldHeading: "Cold-Gemini",
+    coldName: "Gemini",
+    coldCli: "agy",
+    coldRun: "ran a Gemini cold review",
+    coldArchiveIsRecord: false
+  }
+};
+var PINS_REVIEW_ROUND = { mixed: false, claude: false, gemini: true };
+var COLD_REVIEW_AGY_TEMPLATE = `You are a cold code reviewer for {{projectName}}. Review one commit range adversarially. You have no spec, plan, or task context, and you must not look for any.
+
+Review range: \`{{{baseSha}}}..{{{headSha}}}\`. Inspect it with \`git diff {{{baseSha}}}..{{{headSha}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
+
+Changed files in this range:
+{{{fileList}}}
+
+Rules:
+- Do not open, list, or search anything under \`tasks/\`.
+- This is a read-only review. Do not create, modify, or delete any file. Do not run commands that change the repository or worktree.
+- Report correctness bugs, missed cases, broken contracts, and behavior changes without a test. Skip wording and style.
+- You may search other code files for existing guards, checks, or invariants the changed code should follow.
+
+Report one entry per finding, most severe first. Start each with the format below, then explain the concrete input or state and the wrong result.
+
+[P1] <short title> \u2014 <path>:<line>
+
+Use P1 for data loss, security, or a broken core path, P2 for a real bug on a narrower path, and P3 for a minor defect. If you find nothing, reply with exactly: No findings.
+`;
+function promptColdReviewAgy(range) {
+  return renderTemplate(COLD_REVIEW_AGY_TEMPLATE, {
+    projectName: config.projectName,
+    baseSha: range.baseSha,
+    headSha: range.headSha,
+    fileList: range.files.length ? range.files.map((file) => `- \`${file}\``).join("\n") : "- (no files changed in this range)"
+  });
+}
+function promptCodeReview(state, baseBranch, scopedDiff = null, coldFindings = null, scopeInfo = null, outOfScopeFiles = [], pin = null) {
+  if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error("gemini code_review prompts need the pinned head SHA");
   const { tasks } = state;
   const { maxIter, isRound1, roundN } = resolveCodeReviewRound(tasks);
   const resolvedBaseBranch = baseBranch ?? getBaseBranch(tasks.map((t) => t.taskId));
@@ -7426,6 +7537,10 @@ function promptCodeReview(state, baseBranch, scopedDiff = null, coldCodexFinding
   const tightenLine = roundN >= 3 ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses \u2014 they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict \u2014 fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.` : "";
   return render3("code-review-foreman.md", {
     ...roleView(state),
+    ...COLD_LENS_VIEW[state.provider],
+    rangeEnd: pin?.headSha ?? "HEAD",
+    coldRangePinned: pin !== null,
+    coldRange: pin?.coldRange ?? "",
     projectName: config.projectName,
     startup: CLAUDE_STARTUP,
     taskScope: tasks.length > 1 ? "a bundle of tasks" : `task "${tasks[0].taskId}"`,
@@ -7445,8 +7560,8 @@ function promptCodeReview(state, baseBranch, scopedDiff = null, coldCodexFinding
     deltaDiffContent: scopeInfo?.deltaDiff?.diff ?? "",
     hasDeltaDiff: scopeInfo?.deltaDiff !== null && scopeInfo?.deltaDiff !== void 0,
     deltaDiffTruncated: scopeInfo?.deltaDiff?.truncated ?? false,
-    coldCodexFindings: coldCodexFindings ?? "",
-    hasColdCodexFindings: coldCodexFindings !== null,
+    coldFindings: coldFindings ?? "",
+    hasColdFindings: coldFindings !== null,
     hasOutOfScopeFiles: outOfScopeFiles.length > 0,
     outOfScopeFilesList: outOfScopeFiles.map((file) => `- \`${file}\``).join("\n"),
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "code_review", "done", "<verdict>"),
@@ -7475,6 +7590,270 @@ function promptQa(state, prTemplate, docs = { editable: DEFAULT_PROTECTED_DOCS, 
     prTemplate: state.isBundle ? null : prTemplate ?? null,
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "qa", "done")
   });
+}
+
+// src/orchestrator/agents/agy.ts
+function asObject(value) {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value;
+  }
+  return void 0;
+}
+async function streamAgy(command, prompt, model, resumeId, cwd, label) {
+  let sessionId = null;
+  let sawResult = false;
+  let resultStatus = null;
+  let response = "";
+  let tokens;
+  const args = [
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    "--mode",
+    "accept-edits",
+    "--model",
+    model,
+    ...resumeId ? ["--conversation", resumeId] : [],
+    "-p",
+    prompt
+  ];
+  const processResult = await streamProcess(command, args, {
+    cwd,
+    label,
+    onLine(line) {
+      let value;
+      try {
+        value = JSON.parse(line);
+      } catch {
+        return;
+      }
+      const event = asObject(value);
+      if (!event) return;
+      if (event.event === "init" || event.event === "step_update") {
+        const tick = formatLiveTick(event);
+        if (tick) console.log(tick);
+      }
+      if (event.event === "init" && typeof event.conversation_id === "string" && event.conversation_id.trim()) {
+        sessionId = event.conversation_id;
+      } else if (event.event === "result") {
+        sawResult = true;
+        const result = asObject(event.result);
+        resultStatus = typeof result?.status === "string" ? result.status : null;
+        response = typeof result?.response === "string" ? result.response : "";
+        const total = asObject(result?.usage)?.total_tokens;
+        tokens = typeof total === "number" ? total : void 0;
+      }
+    }
+  });
+  return { ...processResult, sessionId, sawResult, resultStatus, response, tokens };
+}
+async function runAgy(prompt, interactive, resumeId, model, effort, metricsContext, cwd = REPO_ROOT, wrapForResume = true, options = {}) {
+  const command = options.agyBinary ?? "agy";
+  const safePrompt = makePromptArgSafe(prompt);
+  const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+  info(resumeId ? `Calling Gemini (agy, resuming ${resumeId.slice(0, 8)}...)...` : "Calling Gemini (agy)...");
+  info(`Model: ${model} | Effort: ${effort}`);
+  const startMs = Date.now();
+  if (interactive) {
+    info(`Check that agy shows model ${model}. agy can fall back to another model in interactive mode.`);
+    runCommandOrDie(command, ["--model", model, "--prompt-interactive", renderedPrompt], { cwd });
+    if (metricsContext) recordMetric({
+      ...metricsContext,
+      agent: "agy",
+      model,
+      effort,
+      durationMs: Date.now() - startMs,
+      status: "ok"
+    });
+    return { backend: "agy", exitCode: 0, sessionId: null, capturedStdout: "", text: "" };
+  }
+  let success = false;
+  let tokens;
+  try {
+    const result = await streamAgy(command, `${CODEX_HEADLESS}
+
+${renderedPrompt}`, model, resumeId, cwd, "agy");
+    tokens = result.tokens;
+    if (result.response) process.stdout.write(`${result.response}
+`);
+    if (result.spawnError) {
+      throw new AgentSessionError({ agent: "agy", kind: "spawn_error", reason: `agy session spawn error: ${result.spawnError.message}` });
+    }
+    if (result.stalled) {
+      throw new AgentSessionError({ agent: "agy", kind: "stalled", reason: "agy session stalled" });
+    }
+    if (result.signal) {
+      throw new AgentSessionError({ agent: "agy", kind: "signal", reason: `agy session received signal ${result.signal}`, signal: result.signal });
+    }
+    let exitCode = result.exitCode ?? 1;
+    if (exitCode !== 0) {
+      warn(`agy exited with status ${exitCode} \u2014 will verify phase completion via status.json.`);
+    } else if (result.resultStatus !== "SUCCESS") {
+      const detail = result.sawResult ? `status ${result.resultStatus ?? "unreadable"}` : "no result event";
+      warn(`agy exited 0 without a SUCCESS result (${detail}) \u2014 treating the run as failed; will verify phase completion via status.json.`);
+      exitCode = 1;
+    }
+    success = exitCode === 0;
+    return {
+      backend: "agy",
+      exitCode,
+      sessionId: result.sessionId,
+      capturedStdout: result.capturedStdout,
+      text: result.response
+    };
+  } finally {
+    if (metricsContext) recordMetric({
+      ...metricsContext,
+      agent: "agy",
+      model,
+      effort,
+      durationMs: Date.now() - startMs,
+      status: success ? "ok" : "failed",
+      tokens
+    });
+  }
+}
+async function runColdAgyReview(range, model, effort, cwd, metricsContext, options = {}) {
+  const startMs = Date.now();
+  info(`Model: ${model} | Effort: ${effort}`);
+  const prompt = makePromptArgSafe(promptColdReviewAgy(range));
+  const result = await streamAgy(options.agyBinary ?? "agy", prompt, model, null, cwd, "agy cold review");
+  const success = result.resultStatus === "SUCCESS" && result.exitCode === 0 && result.response.trim() !== "" && !result.spawnError && !result.stalled && !result.signal;
+  const durationMs = Date.now() - startMs;
+  if (metricsContext) recordMetric({
+    ...metricsContext,
+    agent: "agy",
+    model,
+    effort,
+    durationMs,
+    status: success ? "ok" : "failed",
+    tokens: result.tokens
+  });
+  return { success, findings: result.response, durationMs };
+}
+var agyBackend = {
+  id: "agy",
+  displayName: BACKEND_DISPLAY_NAMES.agy,
+  resolveConfig(phase, tasks) {
+    if (phase !== "spec_review" && phase !== "implement" && phase !== "code_review") {
+      throw new Error(`agy has no config for phase ${phase}`);
+    }
+    return getAgyConfig(phase, tasks);
+  },
+  run(request) {
+    const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
+    return runAgy(
+      request.prompt,
+      request.interactive,
+      request.resumeId,
+      model,
+      effort,
+      request.metricsContext,
+      request.cwd,
+      request.wrapForResume
+    );
+  },
+  async coldReview(request) {
+    if (!request.range) return { success: false, findings: "", durationMs: 0 };
+    const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
+    return runColdAgyReview(request.range, model, effort, request.cwd, request.metricsContext);
+  }
+};
+
+// src/orchestrator/agents/backend.ts
+var BACKENDS = {
+  claude: claudeBackend,
+  codex: codexBackend,
+  agy: agyBackend
+};
+function agentBackendFor(role, assignment) {
+  return BACKENDS[roleBackendId(role, assignment)];
+}
+
+// src/orchestrator/review-loop.ts
+function isUsableCap(cap) {
+  return Number.isInteger(cap) && cap >= 0;
+}
+function specReviewIterations(task) {
+  return task.status.phases.spec_review?.iterations_current_loop ?? task.status.phases.spec_review?.iterations ?? 0;
+}
+function revisionPhaseNotDone(tasks, phase) {
+  return tasks.every((task) => (task.status.phases[phase]?.status ?? "pending") !== "done");
+}
+function resumeOrderClause(revisionPhase, reviewPhase, revisionNotDone) {
+  return revisionNotDone ? `Resuming after raising the cap runs \`${revisionPhase}\` first \u2014 the deferred revision \u2014 then \`${reviewPhase}\` again.` : `Resuming after raising the cap runs \`${reviewPhase}\` directly; \`${revisionPhase}\` already completed its revision.`;
+}
+function blockTimingClause(revisionPhase, reviewPhase, revisionNotDone) {
+  if (revisionNotDone) {
+    const revisionWork = revisionPhase === "spec" ? "spec revision" : "re-implementation";
+    return `Pipeline auto-blocked before the next ${revisionWork}.`;
+  }
+  return `Pipeline auto-blocked at the \`${reviewPhase}\` entry backstop after \`${revisionPhase}\` already completed its revision.`;
+}
+function resetSemanticsClause(revisionPhase, reviewPhase, revisionNotDone) {
+  const artifact = revisionPhase === "spec" ? "current spec" : "current implementation";
+  const revisionWork = revisionPhase === "spec" ? "spec revision" : "implementation pass";
+  const resetEffect = `Resetting accepts the ${artifact} as-is, so the next run enters \`${reviewPhase}\` without another ${revisionWork}.`;
+  return revisionNotDone ? `${resetEffect} Raise the cap instead if you want the deferred ${revisionWork} to run before review.` : resetEffect;
+}
+function buildSpecReviewReason(taskIds, count, cap, revisionNotDone) {
+  const resetCommands = taskIds.map((id) => `canon task reset-spec-review ${id}`).join("; ");
+  const timingClause = blockTimingClause("spec", "spec_review", revisionNotDone);
+  const resetClause = resetSemanticsClause("spec", "spec_review", revisionNotDone);
+  const resumeClause = resumeOrderClause("spec", "spec_review", revisionNotDone);
+  return `Spec review hit ${count} changes_requested iterations in a row (limit: ${cap}). ${timingClause} Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. Only rescope if prior iterations no longer apply \u2014 run ${resetCommands} to archive the prior review, clear the loop counters, and drop the stored Claude session. ${resetClause} ${resumeClause}`;
+}
+function buildCodeReviewReason(worst, taskIds, cap, revisionNotDone) {
+  const resetCommands = taskIds.map((id) => `canon task reset-code-review ${id}`).join("; ");
+  const timingClause = blockTimingClause("implement", "code_review", revisionNotDone);
+  const resetClause = resetSemanticsClause("implement", "code_review", revisionNotDone);
+  const resumeClause = resumeOrderClause("implement", "code_review", revisionNotDone);
+  return `Code review hit ${worst.combined} attempts in a row for task ${worst.taskId} (${worst.real} reviewer rounds + ${worst.preflight} pre-flight rejections; limit: ${cap}). ${timingClause} Read tasks/<id>/review.md \u2014 if the same finding keeps recurring, the spec or approach may need revisiting rather than another implementation pass. If the spec itself needs to change, add the next Amendment section to each task's tasks/<id>/spec.md (the task worktree's copy when the task has one) and run canon run ${taskIds.join(" ")} --reroute instead (the reroute pre-flight names the exact heading it expects). If review is still converging, raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. If repeated failures were all pre-flight, the handoff format itself may be wrong (e.g., Validation Outcomes rows using prose labels instead of backticked check keys). To rescope instead, run ${resetCommands} to archive the prior review and clear the loop-local counters. ${resetClause} ${resumeClause}`;
+}
+function evaluateSpecReviewLoop(tasks, cap) {
+  const count = tasks.reduce(
+    (max, task) => Math.max(max, specReviewIterations(task)),
+    0
+  );
+  if (!isUsableCap(cap) || count < cap) return { blocked: false, count };
+  return {
+    blocked: true,
+    count,
+    reason: buildSpecReviewReason(
+      tasks.map((task) => task.taskId),
+      count,
+      cap,
+      revisionPhaseNotDone(tasks, "spec")
+    )
+  };
+}
+function evaluateCodeReviewLoop(tasks, cap) {
+  const perTask = tasks.map((task) => {
+    const preflight = task.status.phases.code_review?.preflight_rejections_current_loop ?? 0;
+    return {
+      taskId: task.taskId,
+      real: task.iterations_current_loop,
+      preflight,
+      combined: task.iterations_current_loop + preflight
+    };
+  });
+  const worst = perTask.reduce(
+    (currentWorst, candidate) => candidate.combined > currentWorst.combined ? candidate : currentWorst,
+    perTask[0] ?? { taskId: "", real: 0, preflight: 0, combined: 0 }
+  );
+  if (!isUsableCap(cap) || worst.combined < cap) {
+    return { blocked: false, count: worst.combined };
+  }
+  return {
+    blocked: true,
+    count: worst.combined,
+    reason: buildCodeReviewReason(
+      worst,
+      tasks.map((task) => task.taskId),
+      cap,
+      revisionPhaseNotDone(tasks, "implement")
+    )
+  };
 }
 
 // src/task/index.ts
@@ -8131,6 +8510,16 @@ function taskPhasePreflightRejected(id, phaseArg) {
 }
 
 // src/orchestrator/phases/code-review.ts
+function writeAgyFindings(dir, findings) {
+  const files = fs21.readdirSync(dir);
+  let last = 0;
+  for (const file of files) {
+    const match = /^review-cold-agy-run-(\d+)\.md$/.exec(file);
+    if (match) last = Math.max(last, Number(match[1]));
+  }
+  fs21.writeFileSync(path19.join(dir, `review-cold-agy-run-${last + 1}.md`), findings, "utf8");
+  fs21.writeFileSync(path19.join(dir, "review-cold-agy.md"), findings, "utf8");
+}
 function findUnjudgedFullSendFilesFromData(changedFiles, allowlist, taskIds, verdicts) {
   if (isFullSendScopeCheckExempt(verdicts)) return [];
   return verifyBaseDriftFromData(changedFiles, allowlist.paths, taskIds, allowlist.prefixes);
@@ -8160,6 +8549,7 @@ var defaultDeps = {
   getPathsInRange,
   getDeltaLineStats,
   resolveCommit,
+  resolveMergeBase,
   isAncestorCommit,
   getEffectiveSize: getEffectiveSize2,
   findColdCodexArchiveForRound,
@@ -8426,58 +8816,84 @@ Add them to the affected task spec's ### Affected Files table in the active chec
     telemetryFiles: PIPELINE_TELEMETRY_FILES
   });
   const deltaDiff = scope.scope === "delta" ? deps.getScopedDiffInRange(`${scope.base}..${headSha}`, activeCwd) : null;
+  const assignment = roleAssignmentFor(state.provider);
+  const coldBackendId = providerRunsColdLens(state.provider) ? assignment.cold_reviewer : null;
+  const roundRecord = { round: roundN, reviewedSha: headSha, scope: scope.scope, base: scope.base, reason: scope.reason };
+  const metricsContext = { taskId: taskIds.join("+"), phase: "code_review", iteration: maxIter, activeCwd };
+  const coldRequest = { role: "cold_reviewer", phase: "code_review", tasks, baseBranch: scope.base, cwd: activeCwd, metricsContext };
   let coldFindings = null;
-  if (providerRunsColdLens(state.provider)) {
-    const coldBackend = deps.agentBackendFor("cold_reviewer", roleAssignmentFor(state.provider));
-    const coldReviewStartMs = Date.now();
-    const coldReview = await coldBackend.coldReview({ role: "cold_reviewer", phase: "code_review", tasks, baseBranch: scope.base, cwd: activeCwd, metricsContext: {
-      taskId: taskIds.join("+"),
-      phase: "code_review",
-      iteration: maxIter,
-      activeCwd
-    } });
-    const coldReviewDurationMs = Date.now() - coldReviewStartMs;
-    if (!coldReview.success) {
-      throw new AgentSessionError({
-        agent: coldBackend.id,
-        kind: "exit_code",
-        reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")} (no findings output / spawn error / stall / signal). Re-run when Codex is available \u2014 the code_review phase has not advanced.`
-      });
+  let pin = null;
+  switch (coldBackendId) {
+    case "codex": {
+      const coldBackend = deps.agentBackendFor("cold_reviewer", assignment);
+      const startMs = Date.now();
+      const review = await coldBackend.coldReview(coldRequest);
+      if (!review.success) {
+        throw new AgentSessionError({
+          agent: coldBackend.id,
+          kind: "exit_code",
+          reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")} (no findings output / spawn error / stall / signal). Re-run when Codex is available \u2014 the code_review phase has not advanced.`
+        });
+      }
+      coldFindings = review.findings;
+      const durationMs = Date.now() - startMs;
+      for (const id of taskIds) {
+        const dir = taskDirFor(id);
+        fs21.writeFileSync(path19.join(dir, "review-cold-codex.md"), review.findings, "utf8");
+        deps.writeColdCodexArchive(dir, roundRecord, review.findings);
+        fs21.rmSync(path19.join(dir, "review-cold-agy.md"), { force: true });
+      }
+      info(`\u2192 cold-codex review (${taskIds.join(", ")}): ${Math.round(durationMs / 1e3)}s`);
+      break;
     }
-    for (const t of tasks) {
-      fs21.writeFileSync(
-        path19.join(taskDirFor(t.taskId), "review-cold-codex.md"),
-        coldReview.findings,
-        "utf8"
-      );
+    case "agy": {
+      const fail = (detail) => {
+        throw new AgentSessionError({
+          agent: "agy",
+          kind: "exit_code",
+          reason: `cold-Gemini review could not be obtained for task(s) ${taskIds.join(", ")}: ${detail} The code_review phase has not advanced.`
+        });
+      };
+      const baseSha = scope.scope === "full" ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
+      if (!baseSha) return fail(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
+      const coldRange = `${baseSha}..${headSha}`;
+      const files = deps.getPathsInRange(coldRange, activeCwd);
+      if (files === null) return fail(`the changed-file list for ${coldRange} could not be read.`);
+      const coldBackend = deps.agentBackendFor("cold_reviewer", assignment);
+      const startMs = Date.now();
+      const review = await coldBackend.coldReview({ ...coldRequest, range: { baseSha, headSha, files } });
+      if (!review.success) fail("agy did not complete a review with findings output. Re-run when agy is available.");
+      coldFindings = review.findings;
+      const durationMs = Date.now() - startMs;
+      for (const id of taskIds) {
+        const dir = taskDirFor(id);
+        writeAgyFindings(dir, review.findings);
+        fs21.rmSync(path19.join(dir, "review-cold-codex.md"), { force: true });
+        deps.writeRoundRecord(dir, roundRecord);
+      }
+      pin = { headSha, coldRange };
+      info(`\u2192 cold-gemini review (${taskIds.join(", ")}): ${Math.round(durationMs / 1e3)}s`);
+      break;
     }
-    coldFindings = coldReview.findings;
-    for (const t of tasks) {
-      deps.writeColdCodexArchive(taskDirFor(t.taskId), {
-        round: roundN,
-        reviewedSha: headSha,
-        scope: scope.scope,
-        base: scope.base,
-        reason: scope.reason
-      }, coldReview.findings);
-    }
-    info(`\u2192 cold-codex review (${taskIds.join(", ")}): ${Math.round(coldReviewDurationMs / 1e3)}s`);
-  } else {
-    for (const t of tasks) {
-      fs21.rmSync(path19.join(taskDirFor(t.taskId), "review-cold-codex.md"), { force: true });
-      deps.writeRoundRecord(taskDirFor(t.taskId), {
-        round: roundN,
-        reviewedSha: headSha,
-        scope: scope.scope,
-        base: scope.base,
-        reason: scope.reason
-      });
+    case null:
+      for (const id of taskIds) {
+        const dir = taskDirFor(id);
+        fs21.rmSync(path19.join(dir, "review-cold-codex.md"), { force: true });
+        fs21.rmSync(path19.join(dir, "review-cold-agy.md"), { force: true });
+        deps.writeRoundRecord(dir, roundRecord);
+      }
+      break;
+    case "claude":
+      throw new Error("Claude does not support an orchestrator-run cold review.");
+    default: {
+      const unreachable = coldBackendId;
+      throw new Error(`Unknown cold-review backend: ${String(unreachable)}`);
     }
   }
-  const backend = deps.agentBackendFor("reviewer", roleAssignmentFor(state.provider));
+  const backend = deps.agentBackendFor("reviewer", assignment);
   const reviewResumeId = maxIter > 0 ? resumeId : null;
-  const scopedDiff = scope.scope === "delta" ? null : deps.getScopedDiff(baseBranch, activeCwd);
-  const result = await backend.run({ role: "reviewer", phase: "code_review", tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles), interactive, resumeId: reviewResumeId, metricsContext: {
+  const scopedDiff = scope.scope === "delta" ? null : PINS_REVIEW_ROUND[state.provider] ? deps.getScopedDiffInRange(`${baseBranch}...${headSha}`, activeCwd) : deps.getScopedDiff(baseBranch, activeCwd);
+  const result = await backend.run({ role: "reviewer", phase: "code_review", tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles, pin), interactive, resumeId: reviewResumeId, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "code_review",
     iteration: maxIter,
@@ -8499,6 +8915,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
 }
 
 // src/orchestrator/phases/implement.ts
+var RESUMES_PARKED_IMPLEMENT = { mixed: false, claude: true, gemini: false };
 function scaffoldCommitHint(baseBranch, unpushedScaffold) {
   if (unpushedScaffold === false) return null;
   return `Scaffold committed to local ${baseBranch}; --pr, --push and full-send push it to origin/${baseBranch} when every unpushed ${baseBranch} commit carries only task artifacts and pipeline telemetry.`;
@@ -8551,7 +8968,7 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
   const backend = agentBackendFor("implementer", roleAssignmentFor(state.provider));
   info(`Phase: implement (${backend.displayName}${state.isBundle ? " bundle" : ""}${phaseLabel})`);
   for (const t of tasks) taskPhase(t.taskId, "implement", "in_progress");
-  const isParkResume = state.provider === "claude" && resumeId !== null && !isRevision && !isRerouted && tasks.some((t) => t.status.phases.implement?.status === "blocked");
+  const isParkResume = RESUMES_PARKED_IMPLEMENT[state.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some((t) => t.status.phases.implement?.status === "blocked");
   const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
   const shouldResume = isRevision || isRerouted || isResume || isParkResume;
   const implementPrompt = isRevision ? promptImplementRevisions(state, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(state, resumeId !== null, affectedFiles, baseBranch) : isParkResume ? promptImplementParkResume(state, affectedFiles, baseBranch) : isResume ? promptImplementResume(state) : promptImplement(state, "fresh", affectedFiles, baseBranch);
@@ -8728,6 +9145,7 @@ async function runSpecPhase(state, interactive, resumeId) {
 // src/orchestrator/phases/spec-review.ts
 import fs24 from "fs";
 import path22 from "path";
+var RESUMED_REVIEW_IS_RE_REVIEW = { mixed: true, claude: false, gemini: true };
 function autoBlockSpecReview(taskIds, iterationCount, reason) {
   autoBlockPhase(taskIds, "spec_review", iterationCount, reason);
 }
@@ -8802,7 +9220,7 @@ async function runSpecReviewPhase(state, interactive, resumeId) {
   }
   info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? "s" : ""})`);
   for (const t of tasks) taskPhase(t.taskId, "spec_review", "in_progress");
-  const isReReview = resumeId !== null && (state.provider !== "claude" || specReviewCheck.count > 0);
+  const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
   const specReviewPrompt = isReReview ? `The spec${state.isBundle ? "s have" : " has"} been revised since your last review. Re-read the current spec.md ${state.isBundle ? "files" : "file"} from disk and produce a completely fresh review \u2014 do not replay or summarise your previous output.
 
 ${promptSpecReview(state)}` : promptSpecReview(state);
@@ -8978,6 +9396,14 @@ function commitSubjectsBody(branch, baseBranch) {
   if (!result.ok) return { ok: false, reason: result.stderr || "git log failed" };
   return { ok: true, body: result.stdout.split("\n").map((line) => line.trim()).filter(Boolean).map((subject) => `- ${subject}`).join("\n") };
 }
+
+// src/cli/deps.ts
+import { spawnSync as spawnSync8 } from "child_process";
+var INSTALL_HINTS = {
+  claude: "npm install -g @anthropic-ai/claude-code",
+  codex: "npm install -g @openai/codex",
+  agy: "Install the Antigravity CLI (agy) from Google, then sign in once with an interactive `agy` session."
+};
 
 // src/orchestrator/detach.ts
 import { spawn as spawn3 } from "child_process";
@@ -9321,7 +9747,12 @@ var cliArgs = {
 };
 var ghAvailable = false;
 var lastSessionId = null;
-var lastCodexExitStatus = 0;
+var EXIT_STATUS_TRACKING = {
+  claude: null,
+  codex: { name: "Codex", crashCauses: "out-of-credits, auth, network, or an MCP crash", completedNote: " (likely MCP warnings)" },
+  agy: { name: "agy", crashCauses: "agy sign-in (run one interactive `agy` session), model availability (check `agy models`), or network", completedNote: "" }
+};
+var lastAgentExit = null;
 function classifyMergeOutcome(opts) {
   if (opts.exitOk) return "tolerate";
   if (opts.mergeConfirmed) return "tolerate";
@@ -10472,7 +10903,7 @@ function commitHumanReviewFiles(taskIds, cwd, createPR) {
   pushScaffoldBaseCommits(taskIds, cwd, createPR);
   const docsRefsScript = path26.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
   if (fs28.existsSync(docsRefsScript)) {
-    const docsRefsResult = spawnSync8("node", [docsRefsScript], {
+    const docsRefsResult = spawnSync9("node", [docsRefsScript], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8"
@@ -11140,7 +11571,7 @@ function shipRealDirectory(dir) {
 }
 function shipWorktreeRegistry() {
   const main2 = shipRealDirectory(REPO_ROOT2);
-  const nul = spawnSync8("git", ["worktree", "list", "--porcelain", "-z"], { cwd: REPO_ROOT2, encoding: "utf8" });
+  const nul = spawnSync9("git", ["worktree", "list", "--porcelain", "-z"], { cwd: REPO_ROOT2, encoding: "utf8" });
   const legacy = nul.status === 129;
   if (!legacy && nul.status !== 0) {
     throw new Error(`git worktree list failed: ${nul.error?.message || nul.stderr?.trim() || "unknown error"}`);
@@ -11206,7 +11637,7 @@ function decodeShipPath(bytes, cwd, probe) {
   }
 }
 function shipGitBytes(cwd, args, env = process.env, input) {
-  const result = spawnSync8("git", args, {
+  const result = spawnSync9("git", args, {
     cwd,
     env: { ...env, GIT_OPTIONAL_LOCKS: "0" },
     input,
@@ -12727,8 +13158,14 @@ function tryEvidenceAdvance(taskId, phase) {
       return { advanced: false, note: `phase '${phase}' has no evidence rule` };
   }
 }
-function shouldParkCrashedReview(phase, codexExitStatus) {
-  return phase === "spec_review" && codexExitStatus !== 0;
+var RETRY_ORCHESTRATOR_COMMITS = "Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:";
+var RETRY_COMMIT_LINE = {
+  mixed: "Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:",
+  claude: RETRY_ORCHESTRATOR_COMMITS,
+  gemini: RETRY_ORCHESTRATOR_COMMITS
+};
+function shouldParkCrashedReview(phase, exitStatus) {
+  return phase === "spec_review" && exitStatus !== 0;
 }
 async function retryAgentForPhase(taskId, phase, evidenceNote) {
   const status = readStatus(taskId);
@@ -12747,7 +13184,7 @@ async function retryAgentForPhase(taskId, phase, evidenceNote) {
     `PIPELINE GUARDRAIL: phases.${phase}.status for task ${taskId} is still '${getPhaseStatus(status, phase)}'.`,
     `Evidence check: ${evidenceNote}.`,
     "",
-    providerForTasks([taskId]) === "claude" ? "Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:" : "Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:",
+    RETRY_COMMIT_LINE[providerForTasks([taskId])],
     `  canon task phase ${taskId} ${phase} done${verdictHint}`,
     "",
     "Reply with tool calls only. No summary, no explanation."
@@ -12803,13 +13240,19 @@ function phaseIterationCount(taskIds, phase) {
     return Math.max(max, entry?.iterations_current_loop ?? entry?.iterations ?? 0);
   }, 0);
 }
+var PARK_CAUSES = {
+  claude: "auth, budget \u2014 raise `CLAUDE_BUDGET`, network",
+  codex: "auth, credits/quota, network",
+  agy: "agy sign-in \u2014 run one interactive `agy` session, model availability \u2014 check `agy models`, network"
+};
+var RETAINS_FAILED_SESSION_ON_PARK = { mixed: false, claude: true, gemini: false };
+var RETAINABLE_SESSION = { claude: true, codex: false, agy: false };
 function parkAgentSessionFailure(phase, taskIds, error) {
   const rerun = `canon run ${taskIds.join(" ")}`;
-  const budget = error.agent === "claude" ? "budget \u2014 raise `CLAUDE_BUDGET`" : "credits/quota";
-  const recovery = `Fix the cause (auth, ${budget}, network), then re-run \`${rerun}\`.`;
-  if (providerForTasks(taskIds) === "claude" && (phase === "implement" || phase === "spec_review") && error.agent === "claude" && error.sessionId) {
+  const recovery = `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`${rerun}\`.`;
+  if (RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && (phase === "implement" || phase === "spec_review") && RETAINABLE_SESSION[error.agent] && error.sessionId) {
     const slot = phaseSessionSlot(phase);
-    if (slot) storeSessionId(taskIds, slot, error.sessionId, "claude");
+    if (slot) storeSessionId(taskIds, slot, error.sessionId, error.agent);
     recordPhaseAgent(taskIds, phase, error.agent);
   }
   autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), `${error.reason}. ${recovery}`, error.reason);
@@ -12855,6 +13298,8 @@ function stopForReviewerBlock(taskIds, blockedIds, statuses) {
   process.exit(2);
 }
 async function checkAndRoute(phase, taskIds) {
+  const exitStatus = lastAgentExit?.status ?? 0;
+  const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
   let statuses = taskIds.map(readStatus);
   if (phase === "code_review") {
     const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], "code_review") === "blocked");
@@ -12888,14 +13333,14 @@ async function checkAndRoute(phase, taskIds) {
       }
     }
     if (phaseStatus !== "done") {
-      if (lastCodexExitStatus !== 0) {
-        warn2(`Codex exited with status ${lastCodexExitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
+      if (exitDetails && exitStatus !== 0) {
+        warn2(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
       }
-      if (shouldParkCrashedReview(phase, lastCodexExitStatus)) {
-        warn2(`Codex spec review exited with status ${lastCodexExitStatus} and did not complete \u2014 no verdict was recorded this round for '${taskIds[i]}'.`);
-        warn2("This is typically caused by out-of-credits, auth, network, or an MCP crash.");
+      if (exitDetails && shouldParkCrashedReview(phase, exitStatus)) {
+        warn2(`${exitDetails.name} spec review exited with status ${exitStatus} and did not complete \u2014 no verdict was recorded this round for '${taskIds[i]}'.`);
+        warn2(`This is typically caused by ${exitDetails.crashCauses}.`);
         warn2(`Fix the cause, then re-run \`canon run ${taskIds.join(" ")}\`.`);
-        const reason = `Codex spec review exited with status ${lastCodexExitStatus} and did not complete for '${taskIds[i]}' \u2014 no verdict was recorded this round. Fix the cause (out-of-credits, auth, network, or an MCP crash), then re-run \`canon run ${taskIds.join(" ")}\`.`;
+        const reason = `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' \u2014 no verdict was recorded this round. Fix the cause (${exitDetails.crashCauses}), then re-run \`canon run ${taskIds.join(" ")}\`.`;
         autoBlockPhase(taskIds, "spec_review", phaseIterationCount(taskIds, "spec_review"), reason);
         setExitReason(reason);
         process.exit(2);
@@ -12958,9 +13403,9 @@ async function checkAndRoute(phase, taskIds) {
       }
     }
   }
-  if (lastCodexExitStatus !== 0) {
-    warn2(`Phase '${phase}' completed despite Codex exit status ${lastCodexExitStatus} (likely MCP warnings). Continuing.`);
-    lastCodexExitStatus = 0;
+  if (exitDetails && exitStatus !== 0) {
+    warn2(`Phase '${phase}' completed despite ${exitDetails.name} exit status ${exitStatus}${exitDetails.completedNote}. Continuing.`);
+    lastAgentExit = null;
   }
   switch (phase) {
     case "spec_review": {
@@ -13121,13 +13566,17 @@ Scope was not checked. Fix the base branch or repository history before choosing
       return;
   }
 }
+var DEP_REQUIREMENTS = {
+  claude: "Claude Code CLI is required",
+  codex: "Codex CLI is required",
+  agy: `Antigravity CLI (agy) is required. ${INSTALL_HINTS.agy}`
+};
 function checkDeps(taskIds, skipAgentDeps = false) {
   if (!skipAgentDeps) {
     for (const dep of requiredAgentBackends(assignmentForTasks(taskIds))) {
-      const result = spawnSync8("which", [dep], { stdio: "ignore" });
+      const result = spawnSync9("which", [dep], { stdio: "ignore" });
       if (result.error || result.status !== 0) {
-        const label = dep === "claude" ? "Claude Code CLI" : dep === "codex" ? "Codex CLI" : dep;
-        die(`${label} is required`);
+        die(DEP_REQUIREMENTS[dep]);
       }
     }
   }
@@ -13197,6 +13646,9 @@ async function main() {
   checkDeps(shipping ? [] : cliArgs.taskIds, skipAgentDeps);
   const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || isOrphanedWorktreeState(cliArgs.taskIds[0]) ? REPO_ROOT2 : getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
   if (!cliArgs.ship || cliArgs.dryRun) requireCodexSection();
+  if (runProvider && requiredAgentBackends(roleAssignmentFor(runProvider)).includes("agy")) {
+    requireAgyConfig();
+  }
   const docsConfig = loadDocsFreshnessConfig(configRoot);
   if (!docsConfig.ok) die2(docsConfig.message);
   if (docsConfig.ok && docsConfig.unknownKeys.length > 0) warn2(formatUnknownKeysWarning(docsConfig.unknownKeys));
@@ -13273,7 +13725,7 @@ async function main() {
     await withAgentSessionPark(currentPhase, taskIds, async () => {
       const phaseResult = await runPhase(currentPhase, state);
       lastSessionId = phaseResult?.sessionId ?? null;
-      lastCodexExitStatus = phaseResult?.agent === "codex" ? phaseResult.exitCode ?? 0 : 0;
+      lastAgentExit = phaseResult?.agent && phaseResult.exitCode && EXIT_STATUS_TRACKING[phaseResult.agent] ? { backend: phaseResult.agent, status: phaseResult.exitCode } : null;
       if (currentPhase !== "complete" && currentPhase !== "human_review") {
         if (phaseResult?.agent) {
           recordPhaseAgent(taskIds, currentPhase, phaseResult.agent);

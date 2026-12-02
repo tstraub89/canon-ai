@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { info, setExitReason, warn } from '../cli.js';
-import { getAffectedFiles, getBaseBranch, getScopedDiff, getScopedDiffInRange, getPathsInRange, getDeltaLineStats, resolveCommit, isAncestorCommit, verifyBranch } from '../git.js';
+import { getAffectedFiles, getBaseBranch, getScopedDiff, getScopedDiffInRange, getPathsInRange, getDeltaLineStats, resolveCommit, resolveMergeBase, isAncestorCommit, verifyBranch } from '../git.js';
 import { getEffectiveSize, getMaxReviewLoops } from '../policy.js';
 import { agentBackendFor } from '../agents/backend.js';
 import { getActiveCwd, PIPELINE_TELEMETRY_FILES } from '../worktree.js';
@@ -13,10 +13,21 @@ import { evaluateCodeReviewLoop } from '../review-loop.js';
 import { buildAdmittedAllowlist, classifyPreflightBlockers, isTemplateUnfilled, verifyBaseDriftFromData, verifyHandoffAgainstDiff } from '../validation.js';
 import type { AffectedFilesAllowlist, ClassifiedBlocker } from '../validation.js';
 import type { PipelineState, PhaseRunResult, TaskContext } from '../types.js';
-import { promptCodeReview, resolveCodeReviewRound } from '../prompts/index.js';
+import { promptCodeReview, resolveCodeReviewRound, PINS_REVIEW_ROUND, type PinnedReviewRound } from '../prompts/index.js';
 import { findColdCodexArchiveForRound, hasMalformedColdCodexArchive, hasConflictingRoundRecords, writeColdCodexArchive, writeRoundRecord } from '../review-archive.js';
 import { resolveCodeReviewScope } from '../../lib/pipeline-policy.js';
 import { taskPhase, taskPhasePreflightRejected } from '../../task/index.js';
+
+function writeAgyFindings(dir: string, findings: string): void {
+    const files = fs.readdirSync(dir);
+    let last = 0;
+    for (const file of files) {
+        const match = /^review-cold-agy-run-(\d+)\.md$/.exec(file);
+        if (match) last = Math.max(last, Number(match[1]));
+    }
+    fs.writeFileSync(path.join(dir, `review-cold-agy-run-${last + 1}.md`), findings, 'utf8');
+    fs.writeFileSync(path.join(dir, 'review-cold-agy.md'), findings, 'utf8');
+}
 
 export type PreflightRoute = 'implement' | 'auto_block';
 
@@ -78,6 +89,7 @@ export type CodeReviewPhaseDeps = {
     getPathsInRange: typeof getPathsInRange;
     getDeltaLineStats: typeof getDeltaLineStats;
     resolveCommit: typeof resolveCommit;
+    resolveMergeBase: typeof resolveMergeBase;
     isAncestorCommit: typeof isAncestorCommit;
     getEffectiveSize: typeof getEffectiveSize;
     findColdCodexArchiveForRound: typeof findColdCodexArchiveForRound;
@@ -100,6 +112,7 @@ const defaultDeps: CodeReviewPhaseDeps = {
     getPathsInRange,
     getDeltaLineStats,
     resolveCommit,
+    resolveMergeBase,
     isAncestorCommit,
     getEffectiveSize,
     findColdCodexArchiveForRound,
@@ -423,57 +436,87 @@ export async function runCodeReviewPhase(
         ? deps.getScopedDiffInRange(`${scope.base}..${headSha}`, activeCwd)
         : null;
 
+    const assignment = roleAssignmentFor(state.provider);
+    const coldBackendId = providerRunsColdLens(state.provider) ? assignment.cold_reviewer : null;
+    const roundRecord = { round: roundN, reviewedSha: headSha, scope: scope.scope, base: scope.base, reason: scope.reason };
+    const metricsContext = { taskId: taskIds.join('+'), phase: 'code_review', iteration: maxIter, activeCwd };
+    const coldRequest = { role: 'cold_reviewer', phase: 'code_review', tasks, baseBranch: scope.base, cwd: activeCwd, metricsContext } as const;
     let coldFindings: string | null = null;
-    if (providerRunsColdLens(state.provider)) {
-        const coldBackend = deps.agentBackendFor('cold_reviewer', roleAssignmentFor(state.provider));
-        const coldReviewStartMs = Date.now();
-        const coldReview = await coldBackend.coldReview({ role: 'cold_reviewer', phase: 'code_review', tasks, baseBranch: scope.base, cwd: activeCwd, metricsContext: {
-            taskId: taskIds.join('+'),
-            phase: 'code_review',
-            iteration: maxIter,
-            activeCwd,
-        } });
-        const coldReviewDurationMs = Date.now() - coldReviewStartMs;
-
-        if (!coldReview.success) {
-            // The cold review reports success only, without a specific failure kind.
-            throw new AgentSessionError({
-                agent: coldBackend.id,
-                kind: 'exit_code',
-                reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')} ` +
-                    `(no findings output / spawn error / stall / signal). Re-run when Codex is available — ` +
-                    `the code_review phase has not advanced.`,
-            });
+    let pin: PinnedReviewRound | null = null;
+    switch (coldBackendId) {
+        case 'codex': {
+            const coldBackend = deps.agentBackendFor('cold_reviewer', assignment);
+            const startMs = Date.now();
+            const review = await coldBackend.coldReview(coldRequest);
+            if (!review.success) {
+                throw new AgentSessionError({
+                    agent: coldBackend.id, kind: 'exit_code',
+                    reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')} ` +
+                        `(no findings output / spawn error / stall / signal). Re-run when Codex is available — ` +
+                        `the code_review phase has not advanced.`,
+                });
+            }
+            coldFindings = review.findings;
+            const durationMs = Date.now() - startMs;
+            for (const id of taskIds) {
+                const dir = taskDirFor(id);
+                fs.writeFileSync(path.join(dir, 'review-cold-codex.md'), review.findings, 'utf8');
+                deps.writeColdCodexArchive(dir, roundRecord, review.findings);
+                fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
+            }
+            info(`→ cold-codex review (${taskIds.join(', ')}): ${Math.round(durationMs / 1000)}s`);
+            break;
         }
-
-        for (const t of tasks) {
-            fs.writeFileSync(
-                path.join(taskDirFor(t.taskId), 'review-cold-codex.md'),
-                coldReview.findings,
-                'utf8',
-            );
+        case 'agy': {
+            const fail = (detail: string): never => {
+                throw new AgentSessionError({
+                    agent: 'agy', kind: 'exit_code',
+                    reason: `cold-Gemini review could not be obtained for task(s) ${taskIds.join(', ')}: ${detail} The code_review phase has not advanced.`,
+                });
+            };
+            const baseSha = scope.scope === 'full' ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
+            if (!baseSha) return fail(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
+            const coldRange = `${baseSha}..${headSha}`;
+            const files = deps.getPathsInRange(coldRange, activeCwd);
+            if (files === null) return fail(`the changed-file list for ${coldRange} could not be read.`);
+            const coldBackend = deps.agentBackendFor('cold_reviewer', assignment);
+            const startMs = Date.now();
+            const review = await coldBackend.coldReview({ ...coldRequest, range: { baseSha, headSha, files } });
+            if (!review.success) fail('agy did not complete a review with findings output. Re-run when agy is available.');
+            coldFindings = review.findings;
+            const durationMs = Date.now() - startMs;
+            for (const id of taskIds) {
+                const dir = taskDirFor(id);
+                writeAgyFindings(dir, review.findings);
+                fs.rmSync(path.join(dir, 'review-cold-codex.md'), { force: true });
+                deps.writeRoundRecord(dir, roundRecord);
+            }
+            pin = { headSha, coldRange };
+            info(`→ cold-gemini review (${taskIds.join(', ')}): ${Math.round(durationMs / 1000)}s`);
+            break;
         }
-        coldFindings = coldReview.findings;
-        for (const t of tasks) {
-            deps.writeColdCodexArchive(taskDirFor(t.taskId), {
-                round: roundN, reviewedSha: headSha, scope: scope.scope, base: scope.base, reason: scope.reason,
-            }, coldReview.findings);
-        }
-        info(`→ cold-codex review (${taskIds.join(', ')}): ${Math.round(coldReviewDurationMs / 1000)}s`);
-
-    } else {
-        for (const t of tasks) {
-            fs.rmSync(path.join(taskDirFor(t.taskId), 'review-cold-codex.md'), { force: true });
-            deps.writeRoundRecord(taskDirFor(t.taskId), {
-                round: roundN, reviewedSha: headSha, scope: scope.scope, base: scope.base, reason: scope.reason,
-            });
+        case null:
+            for (const id of taskIds) {
+                const dir = taskDirFor(id);
+                fs.rmSync(path.join(dir, 'review-cold-codex.md'), { force: true });
+                fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
+                deps.writeRoundRecord(dir, roundRecord);
+            }
+            break;
+        case 'claude':
+            throw new Error('Claude does not support an orchestrator-run cold review.');
+        default: {
+            const unreachable: never = coldBackendId;
+            throw new Error(`Unknown cold-review backend: ${String(unreachable)}`);
         }
     }
 
-    const backend = deps.agentBackendFor('reviewer', roleAssignmentFor(state.provider));
+    const backend = deps.agentBackendFor('reviewer', assignment);
     const reviewResumeId = maxIter > 0 ? resumeId : null;
-    const scopedDiff = scope.scope === 'delta' ? null : deps.getScopedDiff(baseBranch, activeCwd);
-    const result = await backend.run({ role: 'reviewer', phase: 'code_review', tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles), interactive, resumeId: reviewResumeId, metricsContext: {
+    const scopedDiff = scope.scope === 'delta' ? null
+        : PINS_REVIEW_ROUND[state.provider] ? deps.getScopedDiffInRange(`${baseBranch}...${headSha}`, activeCwd)
+            : deps.getScopedDiff(baseBranch, activeCwd);
+    const result = await backend.run({ role: 'reviewer', phase: 'code_review', tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles, pin), interactive, resumeId: reviewResumeId, metricsContext: {
         taskId: taskIds.join('+'),
         phase: 'code_review',
         iteration: maxIter,

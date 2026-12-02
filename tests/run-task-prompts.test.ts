@@ -554,7 +554,7 @@ void test('numbered implement self-check items stay identical across prompt vari
 });
 
 void test('self-check and blast-radius framing stay adopter-neutral across providers', () => {
-    for (const provider of ['mixed', 'claude'] as const) {
+    for (const provider of ['mixed', 'claude', 'gemini'] as const) {
         const state: PipelineState = { ...baseState, provider };
         const prompts = [
             promptImplement(state),
@@ -1687,4 +1687,61 @@ void test('Self-Check authoring prompts retain evidence and whole-branch superse
     assert.match(promptImplementResume(baseState), /the `## Self-Check` evidence table — test integrity, restatement sweep, sibling parity, each with evidence or `N\/A — <reason>`/);
     const foreman = promptCodeReview(codeReviewRoundNState);
     assert.match(foreman, /red-first evidence is read across the whole handoff[^\n]*Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged/);
+});
+
+const AGY_PIN = { headSha: 'f'.repeat(40), coldRange: `${'e'.repeat(40)}..${'f'.repeat(40)}` };
+
+void test('Gemini prompts name their roles without Codex wording', () => {
+    const gemini = (state: PipelineState): PipelineState => ({ ...state, provider: 'gemini' });
+    const initial = gemini(baseState);
+    const reroute = gemini(rerouteState);
+    const reviewed = 'No findings.';
+    const rendered = {
+        gemini_spec_review: promptSpecReview(initial),
+        gemini_implement: promptImplement(initial),
+        gemini_qa: promptQa(initial),
+        gemini_code_review_round1: promptCodeReview(initial, 'main', null, reviewed, null, [], AGY_PIN),
+        gemini_code_review_round2: promptCodeReview(gemini(codeReviewRoundNState), 'main', null, reviewed, null, [], AGY_PIN),
+    };
+    for (const [key, prompt] of Object.entries(rendered)) {
+        assert.doesNotMatch(prompt, /codex/i, key);
+        recordOrAssert(key, normalize(prompt));
+    }
+    for (const prompt of [
+        promptSpecReview(reroute), promptPlan(gemini(planState)), promptPlan(reroute),
+        promptImplementResume(initial), promptImplementRevisions(gemini(iterState), [], 'main'),
+        promptImplementReroute(reroute), promptImplementReroute(reroute, true),
+    ]) assert.doesNotMatch(prompt, /codex/i);
+    assert.match(rendered.gemini_spec_review, /Claude writes specs → Gemini reviews specs/);
+    assert.match(rendered.gemini_implement, /the orchestrator owns commits/);
+    assert.doesNotMatch(rendered.gemini_implement.split('## Relevant Pitfalls')[0], /sandbox/);
+    assert.match(rendered.gemini_code_review_round2, /This is Round 2/);
+    assert.match(rendered.gemini_code_review_round1, /Injected Cold-Gemini Findings/);
+    assert.doesNotMatch(toResumePrompt(rendered.gemini_implement), /the orchestrator owns commits/);
+    assert.doesNotMatch(promptImplementReroute(reroute, true), /the orchestrator owns commits/);
+});
+
+void test('every Gemini foreman range ends at the pinned reviewed head', () => {
+    const state: PipelineState = { ...codeReviewRoundNState, provider: 'gemini' };
+    const deltaBase = 'e'.repeat(40);
+    const fullCommand = `git diff main...${AGY_PIN.headSha}`;
+    assert.throws(() => promptCodeReview(state, 'main'), /need the pinned head SHA/);
+    for (const diff of [null, { diff: 'fixture full diff', truncated: true }]) {
+        const prompt = promptCodeReview(state, 'main', diff, 'No findings.', null, [], AGY_PIN);
+        assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
+        assert.match(prompt, new RegExp(`cold-Gemini reviewed .${AGY_PIN.coldRange.replace('..', '\\.\\.')}.`));
+        assert.ok(prompt.includes(fullCommand));
+        if (diff) assert.match(prompt, /Diff truncated/);
+        assert.ok(prompt.includes(`direct the lens to \`${fullCommand} -- <path>\``));
+        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${fullCommand}\``));
+    }
+    for (const deltaDiff of [null, { diff: 'fixture delta', truncated: false }, { diff: 'fixture delta', truncated: true }]) {
+        const prompt = promptCodeReview(state, 'main', null, 'No findings.', { scope: 'delta', base: deltaBase, reason: 'delta', deltaDiff }, [], AGY_PIN);
+        assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
+        assert.ok(prompt.includes(fullCommand));
+        assert.ok(prompt.includes(`cold-Gemini reviewed \`${AGY_PIN.coldRange}\``));
+        assert.ok(prompt.includes(deltaDiff ? `Delta diff (\`${AGY_PIN.coldRange}\`)` : `Retrieve it with \`git diff ${AGY_PIN.coldRange}\``));
+        if (deltaDiff?.truncated) assert.ok(prompt.includes(`for the remainder, direct it to \`git diff ${AGY_PIN.coldRange}\``));
+        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`git diff ${AGY_PIN.coldRange}\``));
+    }
 });
