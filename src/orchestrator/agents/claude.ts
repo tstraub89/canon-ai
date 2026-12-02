@@ -1,3 +1,4 @@
+import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
 import type { AgentBackend } from './backend.js';
 import { getClaudeConfig } from '../policy.js';
 import { AgentSessionError } from './errors.js';
@@ -312,7 +313,7 @@ export async function runClaude(
 
 export const claudeBackend: AgentBackend = {
     id: 'claude',
-    displayName: 'Claude',
+    displayName: BACKEND_DISPLAY_NAMES.claude,
     resolveConfig(phase, tasks) {
         if (phase !== 'spec' && phase !== 'spec_review' && phase !== 'implement' && phase !== 'plan' && phase !== 'code_review' && phase !== 'qa') {
             throw new Error(`Claude has no config for phase ${phase}`);

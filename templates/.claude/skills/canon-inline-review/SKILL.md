@@ -9,6 +9,8 @@ effort: medium
 
 Use this skill to drive an independent second-model review of below-pipeline work. It is for correctness and quality bugs in inline edits and trivial fixes that are too small for a canon task.
 
+In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+
 ## When to use
 
 - Non-trivial inline edits
@@ -17,7 +19,7 @@ Use this skill to drive an independent second-model review of below-pipeline wor
 
 Claude never self-reviews its own inline code. Use this skill to invoke Codex as the independent reviewer.
 
-This skill needs the Codex CLI. If the project runs `CANON_PROVIDER=claude` and has no Codex, review below-pipeline work in a separate Claude session (fresh context, diff only) instead.
+This skill needs the Codex CLI. If the project uses the `claude` or `gemini` provider and has no Codex, review below-pipeline work in a separate Claude session (fresh context, diff only) instead.
 
 Scope bound: this catches correctness and quality bugs across models. It is not a spec-compliance gate; anything with acceptance criteria goes through `canon run` / `--reroute`, not this skill.
 

@@ -1,6 +1,6 @@
-import { VALID_CODEX_EFFORTS } from '../../lib/pipeline-policy.js';
+import { BACKEND_DISPLAY_NAMES, VALID_CODEX_EFFORTS } from '../../lib/pipeline-policy.js';
 export { VALID_CODEX_EFFORTS } from '../../lib/pipeline-policy.js';
-import type { AgentBackend } from './backend.js';
+import type { AgentBackend, ColdReviewResult } from './backend.js';
 import { getCodexConfig } from '../policy.js';
 import { AgentSessionError } from './errors.js';
 import { REPO_ROOT } from '../env.js';
@@ -10,13 +10,6 @@ import { runCommandOrDie } from '../git.js';
 import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { CodexRunResult } from '../types.js';
-
-export type ColdCodexReviewResult = {
-    success: boolean;
-    findings: string;
-    durationMs: number;
-};
-
 
 export function invalidCodexEffortMessage(effort: string): string | null {
     if ((VALID_CODEX_EFFORTS as readonly string[]).includes(effort)) return null;
@@ -156,7 +149,7 @@ export async function runColdCodexReview(
     activeCwd: string,
     metricsContext?: { taskId: string; phase: string; iteration?: number; activeCwd?: string },
     options: { codexBinary?: string } = {},
-): Promise<ColdCodexReviewResult> {
+): Promise<ColdReviewResult> {
     const startMs = Date.now();
     const invalidEffort = invalidCodexEffortMessage(effort);
     if (invalidEffort) {
@@ -251,7 +244,7 @@ export async function runColdCodexReview(
 
 export const codexBackend: AgentBackend = {
     id: 'codex',
-    displayName: 'Codex',
+    displayName: BACKEND_DISPLAY_NAMES.codex,
     resolveConfig(phase, tasks) {
         if (phase !== 'spec_review' && phase !== 'implement' && phase !== 'code_review') {
             throw new Error(`Codex has no config for phase ${phase}`);

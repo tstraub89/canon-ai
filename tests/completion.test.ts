@@ -32,6 +32,7 @@ void test('completion metadata and shared value sets are attached to declaration
     assert.deepEqual(TASK_SUBCOMMAND_ARGS.set.completion?.positionals?.map(s => s.kind), ['taskId', 'settableField', 'fieldValue']);
     assert.deepEqual(SIZE_ORDER, ['XS', 'S', 'M', 'L', 'XL']);
     assert.deepEqual(ACCEPT_PHASES, ['implement', 'spec_review', 'code_review']);
+    assert.deepEqual(TASK_SET_FIELD_VALUES.provider, ['mixed', 'claude', 'gemini']);
     assert.deepEqual(Object.keys(TASK_SET_FIELD_VALUES).sort(), ['delicate', 'human_spec_gate', 'provider', 'task_size', 'worktree']);
     for (const phase of model.values.phase) assert.doesNotThrow(() => assertValidPhase(phase));
     for (const status of model.values.phaseStatus) assert.doesNotThrow(() => assertValidStatus(status));

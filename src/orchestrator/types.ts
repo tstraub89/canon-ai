@@ -172,7 +172,7 @@ export type CommandResult = {
 export type MetricEntry = {
     taskId: string;
     phase: string;
-    agent: 'claude' | 'codex' | `claude:${string}`;
+    agent: AgentBackendId | `claude:${string}`;
     model: string;
     effort: string;
     iteration?: number;

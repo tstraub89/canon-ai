@@ -1,4 +1,4 @@
-import { requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, type Provider } from '../orchestrator/policy.js';
+import { requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, type Provider, type AgentBackendId } from '../orchestrator/policy.js';
 import { spawnSync } from 'node:child_process';
 
 interface Dep {
@@ -6,10 +6,15 @@ interface Dep {
     installHint: string;
 }
 
+export const INSTALL_HINTS: Record<AgentBackendId, string> = {
+    claude: 'npm install -g @anthropic-ai/claude-code',
+    codex: 'npm install -g @openai/codex',
+    agy: 'Install the Antigravity CLI (agy) from Google, then sign in once with an interactive `agy` session.',
+};
+
 function hardDeps(provider: Provider): Dep[] { return [
     { cmd: 'git', installHint: 'https://git-scm.com/downloads' },
-    ...requiredAgentBackends(roleAssignmentFor(provider)).map(cmd => ({ cmd, installHint: cmd === 'claude'
-        ? 'npm install -g @anthropic-ai/claude-code' : 'npm install -g @openai/codex' })),
+    ...requiredAgentBackends(roleAssignmentFor(provider)).map(cmd => ({ cmd, installHint: INSTALL_HINTS[cmd] })),
 ]; }
 
 const SOFT_DEPS: Dep[] = [

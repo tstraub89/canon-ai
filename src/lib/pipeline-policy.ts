@@ -75,6 +75,15 @@ export function resolveCodeReviewScope(facts: CodeReviewScopeFacts): CodeReviewS
 }
 export type PipelineTier = 'fast' | 'full';
 export type CodexPhase = 'spec_review' | 'implement' | 'code_review';
+export const VALID_AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
+export type AgyEffort = (typeof VALID_AGY_EFFORTS)[number];
+export type AgyPhase = CodexPhase;
+export type AgyModelConfig = { model: string; effort: AgyEffort };
+export const AGY_DEFAULT_FAMILIES = { light: 'gemini-4-hydrogen', strong: 'gemini-4-neon' } as const;
+export type AgyFamilyTier = keyof typeof AGY_DEFAULT_FAMILIES;
+export function isGeminiFamily(value: unknown): value is string {
+    return typeof value === 'string' && value === value.trim() && value.startsWith('gemini-') && value.length > 'gemini-'.length;
+}
 export type ClaudePhase = 'spec' | 'spec_review' | 'plan' | 'implement' | 'code_review' | 'qa';
 export type CodexModelConfig = { model: string; effort: string };
 type ClaudeMatrixConfig = { model: string; effort: string };
@@ -99,6 +108,8 @@ export type PolicyConfig = {
     claudeModelLight: string | null;
     claudeModelStrong: string | null;
     claudeModelLegacy: string | null;
+    agyFamilyLight?: string;
+    agyFamilyStrong?: string;
     codexModelMini: string;
     codexModelFull: string;
     // Per-size implement overrides from the main checkout's codex.implement_effort;
@@ -126,6 +137,7 @@ export type PipelinePolicy = {
     // and plan collapse into one Claude session.
     planCombined: boolean;
     maxReviewLoops: number;
+    agy: (phase: AgyPhase) => AgyModelConfig;
     codex: (phase: CodexPhase) => CodexModelConfig;
     claude: (phase: ClaudePhase) => ClaudeModelConfig;
 };
@@ -268,6 +280,49 @@ function codexMatrix(config: PolicyConfig): Record<CodexPhase, Record<TaskSize, 
     };
 }
 
+type AgyCell = { tier: AgyFamilyTier; effort: AgyEffort };
+
+// Mirrors the built-in Codex cells. Codex implement-effort overrides are independent.
+const AGY_CELLS: Record<AgyPhase, Record<TaskSize, AgyCell>> = {
+    spec_review: {
+        XS: { tier: 'light', effort: 'medium' },
+        S:  { tier: 'light', effort: 'high' },
+        M:  { tier: 'light', effort: 'high' },
+        L:  { tier: 'light', effort: 'high' },
+        XL: { tier: 'strong', effort: 'high' },
+    },
+    implement: {
+        XS: { tier: 'light', effort: 'medium' },
+        S:  { tier: 'light', effort: 'high' },
+        M:  { tier: 'light', effort: 'high' },
+        L:  { tier: 'light', effort: 'xhigh' },
+        XL: { tier: 'strong', effort: 'high' },
+    },
+    code_review: {
+        XS: { tier: 'light', effort: 'high' },
+        S:  { tier: 'light', effort: 'high' },
+        M:  { tier: 'light', effort: 'high' },
+        L:  { tier: 'strong', effort: 'high' },
+        XL: { tier: 'strong', effort: 'high' },
+    },
+};
+
+function resolveAgyCell({ tier, effort }: AgyCell, config: PolicyConfig): AgyModelConfig {
+    const family = tier === 'light' ? config.agyFamilyLight : config.agyFamilyStrong;
+    return { model: `${family ?? AGY_DEFAULT_FAMILIES[tier]}-${effort}`, effort };
+}
+
+export function agyResolvableModels(config: PolicyConfig): { model: string; tier: AgyFamilyTier }[] {
+    const models = new Map<string, { model: string; tier: AgyFamilyTier }>();
+    for (const cells of Object.values(AGY_CELLS)) {
+        for (const cell of Object.values(cells)) {
+            const { model } = resolveAgyCell(cell, config);
+            models.set(`${cell.tier}:${model}`, { model, tier: cell.tier });
+        }
+    }
+    return [...models.values()].sort((a, b) => a.model.localeCompare(b.model));
+}
+
 type ClaudeTier = 'light' | 'strong' | 'qa';
 type ClaudeCell = { tier: ClaudeTier; effort: 'medium' | 'high' };
 
@@ -380,6 +435,7 @@ export function getPipelinePolicy(
         effectiveSize,
         planCombined: tier === 'fast',
         maxReviewLoops,
+        agy: (phase) => resolveAgyCell(AGY_CELLS[phase][effectiveSize], config),
         codex: (phase) => matrix[phase][effectiveSize],
         claude: (phase) => ({
             ...claudeMat[phase][effectiveSize],
@@ -391,7 +447,10 @@ export function getPipelinePolicy(
 
 export type PipelinePhase = 'spec' | 'spec_review' | 'plan' | 'implement' | 'code_review' | 'qa' | 'human_review';
 export type AgentRole = 'author' | 'spec_reviewer' | 'implementer' | 'reviewer' | 'cold_reviewer' | 'qa';
-export type AgentBackendId = 'claude' | 'codex';
+export type AgentBackendId = 'claude' | 'codex' | 'agy';
+export const BACKEND_DISPLAY_NAMES: Readonly<Record<AgentBackendId, string>> = {
+    claude: 'Claude', codex: 'Codex', agy: 'Gemini',
+};
 export type SessionSlot = 'author' | 'spec_reviewer' | 'implementer' | 'reviewer';
 export type RoleAssignment = Readonly<Record<AgentRole, AgentBackendId>>;
 export const AGENT_ROLES: readonly AgentRole[] = ['author', 'spec_reviewer', 'implementer', 'reviewer', 'cold_reviewer', 'qa'];
@@ -417,17 +476,26 @@ export function requiredAgentBackends(assignment: RoleAssignment): AgentBackendI
     return [...new Set(AGENT_ROLES.map(role => roleBackendId(role, assignment)))];
 }
 
-export type Provider = 'mixed' | 'claude';
-export const PROVIDERS: readonly Provider[] = ['mixed', 'claude'];
+export type Provider = 'mixed' | 'claude' | 'gemini';
+export const PROVIDERS: readonly Provider[] = ['mixed', 'claude', 'gemini'];
 const CLAUDE_ROLE_ASSIGNMENT: RoleAssignment = {
     author: 'claude', spec_reviewer: 'claude', implementer: 'claude',
     reviewer: 'claude', cold_reviewer: 'claude', qa: 'claude',
 };
+const ROLE_ASSIGNMENTS: Record<Provider, RoleAssignment> = {
+    mixed: MIXED_ROLE_ASSIGNMENT,
+    claude: CLAUDE_ROLE_ASSIGNMENT,
+    gemini: {
+        author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
+        reviewer: 'claude', cold_reviewer: 'agy', qa: 'claude',
+    },
+};
+const RUNS_COLD_LENS: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
+
 export function parseProvider(value: unknown): Provider {
-    if (value === 'mixed' || value === 'claude') return value;
-    throw new Error(`Invalid provider '${String(value)}'. Accepted values: mixed, claude.${value === 'codex' ? ' Codex-only mode is not supported yet.' : ''}`);
+    const provider = PROVIDERS.find(candidate => candidate === value);
+    if (provider) return provider;
+    throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(', ')}.${value === 'codex' ? ' Codex-only mode is not supported yet.' : ''}`);
 }
-export function roleAssignmentFor(provider: Provider): RoleAssignment {
-    return provider === 'claude' ? CLAUDE_ROLE_ASSIGNMENT : MIXED_ROLE_ASSIGNMENT;
-}
-export function providerRunsColdLens(provider: Provider): boolean { return provider === 'mixed'; }
+export function roleAssignmentFor(provider: Provider): RoleAssignment { return ROLE_ASSIGNMENTS[provider]; }
+export function providerRunsColdLens(provider: Provider): boolean { return RUNS_COLD_LENS[provider]; }

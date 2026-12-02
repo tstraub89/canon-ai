@@ -25,13 +25,16 @@ export const CODEX_STARTUP =
     'Communication: tone is project taste; honest signal is canon discipline — surface real disagreement rather than yielding to politeness.\n' +
     'Branch state: the orchestrator manages it — do not fetch, pull, rebase, or push; read the working tree as-is.';
 
-// Keep the mixed startup byte-identical; Claude has no write sandbox.
+// Claude and Gemini implementers use the startup without a sandbox claim.
 export const CLAUDE_IMPLEMENTER_STARTUP = CODEX_STARTUP.replace(
     'the sandbox blocks `.git` writes by design, and the orchestrator owns the recovery path.',
     'the orchestrator owns commits and the recovery path.',
 );
+const IMPLEMENTATION_STARTUP: Record<Provider, string> = {
+    mixed: CODEX_STARTUP, claude: CLAUDE_IMPLEMENTER_STARTUP, gemini: CLAUDE_IMPLEMENTER_STARTUP,
+};
 export function implementationStartup(provider: Provider): string {
-    return provider === 'claude' ? CLAUDE_IMPLEMENTER_STARTUP : CODEX_STARTUP;
+    return IMPLEMENTATION_STARTUP[provider];
 }
 
 export const CODEX_HEADLESS =

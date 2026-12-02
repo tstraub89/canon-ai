@@ -1,4 +1,5 @@
-import { roleAssignmentFor, type AgentRole } from '../policy.js';
+import { roleAssignmentFor, providerRunsColdLens, type AgentRole, type Provider } from '../policy.js';
+import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
 import { DEFAULT_PROTECTED_DOCS } from '../docs-freshness.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -133,13 +134,20 @@ function buildDocsMapBlock(paths?: Readonly<Record<string, readonly string[]>>):
 }
 
 function roleHolder(state: PipelineState, role: AgentRole): string {
-    return roleAssignmentFor(state.provider)[role] === 'claude' ? 'Claude' : 'Codex';
+    return BACKEND_DISPLAY_NAMES[roleAssignmentFor(state.provider)[role]];
 }
+const TOOL_EXAMPLES: Record<Provider, string> = {
+    mixed: 'Claude, Codex, canon, an LLM',
+    claude: 'Claude, canon, an LLM',
+    gemini: 'Claude, Gemini, canon, an LLM',
+};
+const RESUME_DROPS_REROUTE_STARTUP: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
+
 function roleView(state: PipelineState): object {
     return {
         implementer: roleHolder(state, 'implementer'), specReviewer: roleHolder(state, 'spec_reviewer'),
-        mixedProvider: state.provider !== 'claude',
-        toolExamples: state.provider === 'claude' ? 'Claude, canon, an LLM' : 'Claude, Codex, canon, an LLM',
+        crossFamily: providerRunsColdLens(state.provider),
+        toolExamples: TOOL_EXAMPLES[state.provider],
     };
 }
 
@@ -519,7 +527,7 @@ export function promptImplementReroute(
     const preamble = isResumedSession
         ? 'Your session is being continued with spec amendments. The spec has been updated since your last turn — new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.'
         : 'A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place — new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session — that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.';
-    const startup = isResumedSession && state.provider !== 'claude' ? '' : implementationStartup(state.provider);
+    const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? '' : implementationStartup(state.provider);
     const groundingRule = isResumedSession
         ? 'Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements — do not assume your prior memory of the spec is complete.'
         : 'Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.';
@@ -616,14 +624,82 @@ export type CodeReviewScopeForPrompt = {
     deltaDiff: ScopedDiff | null;
 };
 
+const CODEX_COLD_LENS = {
+    coldLabel: 'cold-Codex', coldHeading: 'Cold-Codex', coldName: 'Codex', coldCli: 'codex',
+    coldRun: 'ran `codex review`', coldArchiveIsRecord: true,
+};
+const COLD_LENS_VIEW: Record<Provider, typeof CODEX_COLD_LENS> = {
+    mixed: CODEX_COLD_LENS,
+    claude: { ...CODEX_COLD_LENS, coldArchiveIsRecord: false },
+    gemini: {
+        coldLabel: 'cold-Gemini', coldHeading: 'Cold-Gemini', coldName: 'Gemini', coldCli: 'agy',
+        coldRun: 'ran a Gemini cold review', coldArchiveIsRecord: false,
+    },
+};
+
+export const PINS_REVIEW_ROUND: Readonly<Record<Provider, boolean>> = { mixed: false, claude: false, gemini: true };
+export type PinnedReviewRound = { headSha: string; coldRange: string };
+export type ColdReviewRange = { baseSha: string; headSha: string; files: readonly string[] };
+
+const COLD_REVIEW_TASK_EXCLUSION = "-- ':(top,exclude)tasks'";
+
+// Leave room for the rest of the prompt in agy's single -p argument.
+const COLD_REVIEW_FILE_LIST_BYTE_CAP = 50_000;
+
+const COLD_REVIEW_AGY_TEMPLATE = `You are a cold code reviewer for {{projectName}}. Review one commit range adversarially. You have no spec, plan, or task context, and you must not look for any.
+
+Review range: \`{{{range}}}\`. Inspect it with \`git diff {{{range}}} {{{taskExclusion}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
+
+Changed files in review scope:
+{{{fileList}}}
+{{#omittedPaths}}
+
+{{omittedPaths}} changed paths omitted from the inline list. Retrieve the full list with \`git diff --name-only --no-renames {{{range}}} {{{taskExclusion}}}\`.
+{{/omittedPaths}}
+
+Rules:
+- Do not open, list, or search anything under \`tasks/\`.
+- This is a read-only review. Do not create, modify, or delete any file. Do not run commands that change the repository or worktree.
+- Report correctness bugs, missed cases, broken contracts, and behavior changes without a test. Skip wording and style.
+- You may search other code files for existing guards, checks, or invariants the changed code should follow.
+
+Report one entry per finding, most severe first. Start each with the format below, then explain the concrete input or state and the wrong result.
+
+[P1] <short title> — <path>:<line>
+
+Use P1 for data loss, security, or a broken core path, P2 for a real bug on a narrower path, and P3 for a minor defect. If you find nothing, reply with exactly: No findings.
+`;
+
+export function promptColdReviewAgy(range: ColdReviewRange): string {
+    const files = range.files.filter(file => file !== 'tasks' && !file.startsWith('tasks/'));
+    const lines: string[] = [];
+    let bytes = 0;
+    for (const file of files) {
+        const line = `- \`${file}\``;
+        bytes += Buffer.byteLength(line, 'utf8') + 1;
+        if (bytes > COLD_REVIEW_FILE_LIST_BYTE_CAP) break;
+        lines.push(line);
+    }
+    return renderTemplate(COLD_REVIEW_AGY_TEMPLATE, {
+        projectName: config.projectName,
+        range: `${range.baseSha}..${range.headSha}`,
+        headSha: range.headSha,
+        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
+        fileList: files.length ? lines.join('\n') : '- (no files in review scope)',
+        omittedPaths: files.length - lines.length,
+    });
+}
+
 export function promptCodeReview(
     state: PipelineState,
     baseBranch?: string,
     scopedDiff: ScopedDiff | null = null,
-    coldCodexFindings: string | null = null,
+    coldFindings: string | null = null,
     scopeInfo: CodeReviewScopeForPrompt | null = null,
     outOfScopeFiles: readonly string[] = [],
+    pin: PinnedReviewRound | null = null,
 ): string {
+    if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error('gemini code_review prompts need the pinned head SHA');
     const { tasks } = state;
     // Force Round 1 if any task's review.md lacks a real prior Stage 1 review —
     // see bundleHasRealPriorReview docstring for the bug class this prevents.
@@ -660,6 +736,11 @@ export function promptCodeReview(
 
     return render('code-review-foreman.md', {
         ...roleView(state),
+        ...COLD_LENS_VIEW[state.provider],
+        rangeEnd: pin?.headSha ?? 'HEAD',
+        coldRangePinned: pin !== null,
+        coldRange: pin?.coldRange ?? '',
+        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
         projectName: config.projectName,
         startup: CLAUDE_STARTUP,
         taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
@@ -681,8 +762,8 @@ export function promptCodeReview(
         deltaDiffContent: scopeInfo?.deltaDiff?.diff ?? '',
         hasDeltaDiff: scopeInfo?.deltaDiff !== null && scopeInfo?.deltaDiff !== undefined,
         deltaDiffTruncated: scopeInfo?.deltaDiff?.truncated ?? false,
-        coldCodexFindings: coldCodexFindings ?? '',
-        hasColdCodexFindings: coldCodexFindings !== null,
+        coldFindings: coldFindings ?? '',
+        hasColdFindings: coldFindings !== null,
         hasOutOfScopeFiles: outOfScopeFiles.length > 0,
         outOfScopeFilesList: outOfScopeFiles.map(file => `- \`${file}\``).join('\n'),
         phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'code_review', 'done', '<verdict>'),

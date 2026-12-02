@@ -1,7 +1,9 @@
 import { roleBackendId, type AgentRole, type AgentBackendId, type PipelinePhase, type RoleAssignment } from '../../lib/pipeline-policy.js';
 import type { TaskContext } from '../types.js';
 import { claudeBackend } from './claude.js';
-import { codexBackend, type ColdCodexReviewResult } from './codex.js';
+import { codexBackend } from './codex.js';
+import { agyBackend } from './agy.js';
+import type { ColdReviewRange } from '../prompts/index.js';
 
 export type AgentMetricsContext = { taskId: string; phase: string; iteration?: number; activeCwd?: string };
 export type AgentRunRequest = {
@@ -27,23 +29,29 @@ export type ColdReviewRequest = {
     phase: PipelinePhase;
     tasks: readonly TaskContext[];
     baseBranch: string;
+    range?: ColdReviewRange;
     cwd: string;
     metricsContext?: AgentMetricsContext;
 };
+export type ColdReviewResult = { success: boolean; findings: string; durationMs: number };
 export type AgentConfig = { model: string; effort: string; budget?: string };
 /**
  * Non-interactive failure semantics are backend-specific. Claude throws AgentSessionError
- * on non-zero exit; Codex warns and returns the exit code. Both throw on spawn error,
- * stall or signal. Interactive failures retain their terminal exit behavior. Cold review mirrors codex exec review --base provisionally;
- * Claude reports that operation unsupported.
+ * on non-zero exit. Codex and agy warn and return a non-zero code. agy also
+ * treats an exit of zero without a SUCCESS event as a failure. All three throw
+ * on spawn error, stall or signal. Interactive failures retain their terminal
+ * exit behavior. Claude does not support an orchestrator-run cold review.
  */
 export interface AgentBackend {
     readonly id: AgentBackendId;
     readonly displayName: string;
     resolveConfig(phase: PipelinePhase, tasks: readonly TaskContext[]): AgentConfig;
     run(request: AgentRunRequest): Promise<AgentRunResult>;
-    coldReview(request: ColdReviewRequest): Promise<ColdCodexReviewResult>;
+    coldReview(request: ColdReviewRequest): Promise<ColdReviewResult>;
 }
+const BACKENDS: Record<AgentBackendId, AgentBackend> = {
+    claude: claudeBackend, codex: codexBackend, agy: agyBackend,
+};
 export function agentBackendFor(role: AgentRole, assignment: RoleAssignment): AgentBackend {
-    return roleBackendId(role, assignment) === 'claude' ? claudeBackend : codexBackend;
+    return BACKENDS[roleBackendId(role, assignment)];
 }

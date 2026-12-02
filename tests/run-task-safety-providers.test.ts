@@ -1,3 +1,4 @@
+import { prepareShipFixture, runCanon } from './run-task-ship-helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,6 +18,7 @@ import {
     runReviewLoopMain,
     runNodeInline,
     makeGitFixture,
+    gitIn,
     combinedOutput,
     prepareReviewEntryMainFixture,
 } from './run-task-safety-helpers.js';
@@ -708,3 +710,121 @@ for (const phase of ['plan', 'implement'] as const) {
         });
     });
 }
+
+void test('Gemini runs spec review, plan, implementation and both code review backends in order', () => {
+    withTempDir('agy-provider-e2e-', dir => {
+        const id = 'agy-pipeline';
+        const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+        const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        status.provider = 'gemini';
+        status.delicate = false;
+        status.task_size = 'L';
+        status.human_spec_gate = false;
+        for (const phase of ['spec_review', 'plan', 'implement', 'code_review', 'qa'] as const) {
+            status.phases[phase]!.status = 'pending';
+        }
+        writeTaskStatus(fixture.tasksRoot, id, status);
+        fs.writeFileSync(path.join(fixture.tasksRoot, id, 'review.md'), '# Review\n\n## Stage 1\n\n## Verdict\n\n- [x] **Approved**\n');
+        fs.writeFileSync(path.join(fixture.tasksRoot, id, 'plan.md'), '# Plan\n\n1. Implement the spec.\n');
+        const argvLog = path.join(dir, 'argv.jsonl');
+        for (const phase of ['spec_review', 'plan', 'implement', 'code_review']) {
+            const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 5, ['--expect', phase], {
+                FAKE_AGENT_COMPLETE_SEQUENCE: 'spec_review,plan,implement,skip,code_review',
+                FAKE_AGENT_ARGV_LOG: argvLog, AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined,
+                CANON_WORKTREES_ROOT: path.dirname(fixture.worktreeDir),
+            });
+            assert.equal(result.status, 0, combinedOutput(result));
+        }
+        assert.deepEqual(readAgentInvocations(path.join(fixture.localDir, 'agent-invocations.log')), ['agy', 'claude', 'agy', 'agy', 'claude']);
+        const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { agent: string; argv: string[] });
+        assert.deepEqual([calls[0], calls[2], calls[3]].map(({ argv }) => argv[argv.indexOf('--model') + 1]),
+            ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high']);
+        assert.match(calls[3].argv.at(-1)!, /Review range: `[a-f0-9]{40}\.\.[a-f0-9]{40}`/);
+        assert.match(calls[4].argv.join('\n'), /Injected Cold-Gemini Findings/);
+        const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        assert.equal(after.status, 'qa');
+        assert.deepEqual(after.session_backends, { spec_reviewer: 'agy', implementer: 'agy' });
+        assert.equal(after.phases.code_review?.status, 'done');
+        assert.equal(fs.readFileSync(path.join(fixture.tasksRoot, id, 'review-cold-agy.md'), 'utf8'), 'No findings.');
+    });
+});
+
+void test('plain ship archives a Gemini task without agy on PATH or valid agy settings', () => {
+    withTempDir('agy-ship-', dir => {
+        const id = 'agy-ship';
+        const { localDir, branch, fakeTools } = prepareShipFixture(dir, [id], {
+            syncBase: true, providers: { [id]: 'gemini' },
+        });
+        gitIn(localDir, 'branch', '-D', branch);
+        fs.renameSync(path.join(fakeTools, 'agy'), path.join(fakeTools, 'unused-agy'));
+        fs.symlinkSync(process.execPath, path.join(fakeTools, 'node'));
+        const agentLog = path.join(dir, 'agent.log');
+        for (const bin of ['claude', 'codex']) writeExecutable(fakeTools, bin, [
+            `echo ${bin} >> "$FAKE_AGENT_LOG"`, 'exit 9',
+        ]);
+        const result = runCanon(localDir, [id, '--ship'], fakeTools, {
+            PATH: `${fakeTools}:/usr/bin:/bin`, AGY_MODEL_STRONG: 'invalid-family', FAKE_AGENT_LOG: agentLog,
+        });
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.equal(fs.existsSync(agentLog), false);
+        assert.equal(fs.existsSync(path.join(localDir, 'tasks', '_archive', id)), true);
+    });
+});
+
+for (const phase of ['spec_review', 'implement'] as const) {
+    void test(`Gemini ${phase} with a stored session follows the mixed prompt branch`, () => {
+        withTempDir('agy-resume-prompts-', dir => {
+            const id = 'agy-resume';
+            const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+            const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            status.provider = 'gemini';
+            status.phases[phase]!.status = 'blocked';
+            status.phases.spec_review!.iterations_current_loop = 0;
+            const slot = phase === 'spec_review' ? 'spec_reviewer' : 'implementer';
+            status.sessions = { [slot]: 'existing-session' };
+            status.session_backends = { [slot]: 'agy' };
+            writeTaskStatus(fixture.tasksRoot, id, status);
+            const log = path.join(dir, 'argv.jsonl');
+            const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+                FAKE_AGENT_ARGV_LOG: log, FAKE_AGENT_COMPLETE_PHASE: phase,
+                CANON_WORKTREES_ROOT: path.dirname(fixture.worktreeDir),
+            });
+            assert.equal(result.status, 0, combinedOutput(result));
+            const { argv } = JSON.parse(fs.readFileSync(log, 'utf8')) as { argv: string[] };
+            const prompt = argv.at(-1)!;
+            if (phase === 'spec_review') {
+                assert.deepEqual(argv.slice(-4, -1), ['--conversation', 'existing-session', '-p']);
+                assert.match(prompt, /has been revised since your last review/);
+            } else {
+                assert.equal(argv.includes('--conversation'), false);
+                assert.match(prompt, /first implementation pass/);
+                assert.doesNotMatch(prompt, /park resume|previous session stopped before finishing/);
+            }
+        });
+    });
+}
+
+void test('Gemini transport failure parks with an agy hint without retaining the failed session', () => {
+    withTempDir('agy-park-', dir => {
+        const tasksRoot = path.join(dir, 'tasks');
+        const id = 'agy-park';
+        const status = makeReviewLoopStatus(id, 'code_review', 0) as StatusJson;
+        status.provider = 'gemini';
+        status.phases.implement!.status = 'in_progress';
+        writeTaskStatus(tasksRoot, id, status);
+        const result = runNodeInline(`
+import { withAgentSessionPark } from '${pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href}';
+import { AgentSessionError } from '${pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/agents/errors.ts')).href}';
+await withAgentSessionPark('implement', ['${id}'], async () => {
+    throw new AgentSessionError({agent:'agy', kind:'stalled', reason:'agy session stalled', sessionId:'unusable'});
+});
+`, { ...process.env, CANON_TASKS_DIR_OVERRIDE: tasksRoot });
+        assert.equal(result.status, 2, combinedOutput(result));
+        const after = JSON.parse(fs.readFileSync(path.join(tasksRoot, id, 'status.json'), 'utf8')) as StatusJson;
+        assert.equal(after.phases.implement?.status, 'blocked');
+        assert.equal(after.sessions?.implementer, undefined);
+        assert.equal(after.session_backends?.implementer, undefined);
+        assert.match(after.escalations?.at(-1)?.reason ?? '', /agy sign-in.*model availability/);
+        assert.doesNotMatch(combinedOutput(result), /credits\/quota/);
+    });
+});

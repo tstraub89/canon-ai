@@ -238,6 +238,7 @@ export function setupFakeGit(scriptDir: string): void {
 export function setupFakeCliTools(scriptDir: string): void {
     writeExecutable(scriptDir, 'claude', ['exit 0']);
     writeExecutable(scriptDir, 'codex', ['exit 0']);
+    writeExecutable(scriptDir, 'agy', ['exit 0']);
     writeExecutable(scriptDir, 'gh', [
         'if [ -n "${FAKE_GH_LOG:-}" ]; then printf "%s\\n" "$*" >> "$FAKE_GH_LOG"; fi',
         'if [ "${1:-}" != api ]; then printf "%s\\n" "HTTP 403: GitHub GraphQL is not available" >&2; exit 1; fi',
@@ -269,7 +270,7 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
         "const logPath = process.env.FAKE_AGENT_LOG;",
         "const invocationCount = logPath && fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').split('\\n').filter(Boolean).length : 0;",
         "const phase = sequence[invocationCount - 1] ?? fixedPhase;",
-        "if (!tasksRoot || !taskId || !phase) process.exit(0);",
+        "if (!tasksRoot || !taskId || !phase || phase === 'skip') process.exit(0);",
         "const statusPath = path.join(tasksRoot, taskId, 'status.json');",
         "const status = JSON.parse(fs.readFileSync(statusPath, 'utf8'));",
         "status.phases[phase].status = 'done';",
@@ -279,17 +280,31 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
         "fs.writeFileSync(statusPath, `${JSON.stringify(status, null, 2)}\\n`);",
         '',
     ].join('\n'), 'utf8');
-    for (const agent of ['claude', 'codex']) {
+    for (const agent of ['claude', 'codex', 'agy']) {
         writeExecutable(scriptDir, agent, [
             'if [ "${1:-}" = "--version" ]; then printf "%s\\n" "fake-agent 1.0"; exit 0; fi',
+            ...(agent === 'agy' ? ['if [ "${1:-}" = models ]; then printf "%s\\n" "${FAKE_AGY_MODELS:-gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh gemini-4-neon-high}" | tr " " "\\n"; exit 0; fi'] : []),
             `printf "%s\\n" "${agent}" >> "$FAKE_AGENT_LOG"`,
         'if [ -n "${FAKE_AGENT_ARGV_LOG:-}" ]; then node -e \'require("fs").appendFileSync(process.env.FAKE_AGENT_ARGV_LOG, JSON.stringify({agent:process.argv[1],argv:process.argv.slice(2),cwd:process.cwd()})+"\\n")\' "' + agent + '" "$@"; fi',
-        'is_resume=0; for arg in "$@"; do case "$arg" in resume|--resume) is_resume=1 ;; esac; done',
+        'is_resume=0; for arg in "$@"; do case "$arg" in resume|--resume|--conversation) is_resume=1 ;; esac; done',
         'if [ -n "${FAKE_AGENT_EDIT_SCRIPT:-}" ]; then node "$FAKE_AGENT_EDIT_SCRIPT" "' + agent + '" "$@" || exit $?; fi',
         'if [ "' + agent + '" = "claude" ] && [ "${FAKE_AGENT_FAIL_RESUME:-0}" = "1" ] && [ "$is_resume" = "1" ]; then exit 7; fi',
         'if [ -n "${FAKE_AGENT_COMPLETE_PHASE:-}${FAKE_AGENT_COMPLETE_SEQUENCE:-}" ] && { [ "${FAKE_AGENT_SKIP_COMPLETE_ON_RESUME:-0}" != "1" ] || [ "$is_resume" != "1" ]; }; then node "$FAKE_AGENT_COMPLETER"; fi',
         'if [ "' + agent + '" = "codex" ] && [ -n "${FAKE_CODEX_THREAD_ID:-}" ]; then printf \'{"type":"thread.started","thread_id":"%s"}\\n\' "$FAKE_CODEX_THREAD_ID"; fi',
         'if [ "' + agent + '" = "claude" ] && [ -n "${FAKE_CLAUDE_SESSION_ID:-}" ]; then printf \'{"type":"result","result":"ok","session_id":"%s"}\\n\' "$FAKE_CLAUDE_SESSION_ID"; fi',
+            ...(agent === 'agy' ? [
+                `node - <<'NODE'`,
+                'const env = process.env;',
+                'const id = env.FAKE_AGY_CONVERSATION_ID || "fake-agy-session";',
+                'console.log(JSON.stringify({event:"init",conversation_id:id,init:{model:"gemini-4-hydrogen-high",cwd:process.cwd(),tools:["read_file"]}}));',
+                'const status = env.FAKE_AGY_RESULT || "SUCCESS";',
+                'if (status === "garbage") console.log(\'{"event":"result",\');',
+                'else if (status === "nonobject") console.log(JSON.stringify({event:"result",result:"x"}));',
+                'else if (status !== "omit") console.log(JSON.stringify({event:"result",result:{conversation_id:id,status,response:env.FAKE_AGY_RESPONSE ?? "No findings.",duration_seconds:1,num_turns:1,usage:{total_tokens:10}}}));',
+                'process.exitCode = Number(env.FAKE_AGY_EXIT || 0);',
+                'NODE',
+                'exit $?',
+            ] : []),
             'exit 0',
         ]);
     }

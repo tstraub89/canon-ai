@@ -4617,3 +4617,59 @@ void test('doctor reports invalid Codex policy separately from docs freshness', 
         assert.equal(checkCodexConfig(root).status, 'pass');
     });
 });
+
+void test('Gemini init and doctor require agy and doctor checks catalog presence only', () => {
+    withTempDir(dir => {
+        const bins = path.join(dir, 'bin');
+        fs.mkdirSync(bins);
+        writeExecutable(bins, 'claude', ['echo "2.1.72 (Claude Code)"']);
+        const env = {
+            ...process.env, PATH: `${bins}:/usr/bin:/bin`, CANON_PROVIDER: 'gemini',
+            HOME: dir, AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined,
+        };
+        for (const command of ['init', 'doctor']) {
+            const missing = runDistCli([command], { cwd: dir, env });
+            assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+            assert.match(missing.stdout + missing.stderr, /Antigravity CLI \(agy\)/);
+        }
+        const light = ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-xhigh'];
+        const neon = 'gemini-4-neon-high';
+        const writeCatalog = (models: string[], code = 0) => writeExecutable(bins, 'agy', [
+            '[ "$1" = models ] || exit 3',
+            ...models.map(model => `printf '%s\\t%s\\n' '${model}' 'Display name'`),
+            'echo "not logged in" >&2',
+            `exit ${code}`,
+        ]);
+        writeCatalog([...light, neon, 'claude-opus-5-5-high']);
+        const init = runDistCli(['init'], { cwd: dir, env });
+        assert.equal(init.status, 0, init.stdout + init.stderr);
+        const doctor = (strong?: string) => runDistCli(['doctor'], { cwd: dir, env: { ...env, AGY_MODEL_STRONG: strong } });
+        const listed = doctor();
+        assert.equal(listed.status, 0, listed.stdout + listed.stderr);
+        assert.match(listed.stdout, /✓ agy model catalog.*listed in agy's model catalog.*sign in once with an interactive `agy` session/);
+        assert.doesNotMatch(listed.stdout + listed.stderr, /not logged in|codex project trust|Codex sandbox network|✗ codex/i);
+        const configFile = path.join(dir, '.canon/config.json');
+        const savedConfig = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
+        fs.writeFileSync(configFile, JSON.stringify({ codex: { implement_effort: { M: 'ultra' } } }));
+        const invalidCodex = doctor();
+        assert.equal(invalidCodex.status, 0, invalidCodex.stdout + invalidCodex.stderr);
+        assert.doesNotMatch(invalidCodex.stdout + invalidCodex.stderr, /Codex config|codex\.implement_effort/);
+        if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);
+        for (const [family, detail] of [
+            ['claude-opus-5-5', /AGY_MODEL_STRONG.*gemini-/],
+            ['gemini-4-neon-high', /gemini-4-neon-high-high.*AGY_MODEL_STRONG/],
+        ] as const) {
+            const result = doctor(family);
+            assert.equal(result.status, 1, result.stdout + result.stderr);
+            assert.match(result.stdout, detail);
+        }
+        writeCatalog(light);
+        const missingModel = doctor();
+        assert.equal(missingModel.status, 1, missingModel.stdout + missingModel.stderr);
+        assert.match(missingModel.stdout, /gemini-4-neon-high.*AGY_MODEL_STRONG.*agy\.models\.strong/);
+        writeCatalog([], 2);
+        const failedList = doctor();
+        assert.equal(failedList.status, 1, failedList.stdout + failedList.stderr);
+        assert.match(failedList.stdout, /agy models exited with status 2/);
+    });
+});

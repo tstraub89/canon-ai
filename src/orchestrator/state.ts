@@ -541,7 +541,7 @@ export function autoBlockPhase(
     }
 }
 
-export function storedSessionBackend(status: StatusJson, slot: SessionSlot): string {
+export function storedSessionBackend(status: StatusJson, slot: SessionSlot): AgentBackendId {
     return status.session_backends?.[slot] ?? MIXED_ROLE_ASSIGNMENT[slot];
 }
 export function clearMismatchedSessions(status: StatusJson, assignment: RoleAssignment): SessionSlot[] {

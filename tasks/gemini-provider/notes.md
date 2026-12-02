@@ -25,3 +25,19 @@ Raw observations from any phase. Prefix with phase name. Distilled into the task
 - [plan] Interpretation: the agy cold review gets no `CODEX_HEADLESS` block (it tells the agent to write the phase artifact and run phase commands, which contradicts the read-only prompt; Codex's `exec review` gets none either). AC-10's headless-block check applies to `run()`.
 - [plan] Interpretation: interactive agy ignores `resumeId` in argv (as interactive Codex does); the AC-7 interactive argv has no `--conversation`.
 - [plan] Live captures this session (agy 1.5.22): SUCCESS stream, tool-step stream, and an unknown-model ERROR (exit 1, no `init`, `result.conversation_id: ""`) are pasted into plan.md for fixtures; `agy models` prints `<id>\t<name>` on stdout, `Fetching available models...` on stderr.
+
+[implement] The cold-review pin resolves two SHAs for agy. The foreman uses the branch name on the left of a full diff, so a base advance that incorporates task commits can still alter that diff. Gemini foreman prompts also give the Claude lenses explicit pinned retrieval commands through their existing charters.
+
+[implement] The internal template inventory has an exact test outside the Affected Files list. The cold-Gemini template is rendered from the existing prompt module to preserve that inventory. The fake-bin effect and prompt behavior are covered by the same tests.
+
+[implement] The default macOS temporary path starts with /var. The pre-change bundled entry returns 0 without running when invoked through that alias and prints help using the canonical /private/var path. This accounted for the worktree ship suite's blank-output failures. The full test rerun uses TMPDIR=/private/tmp.
+
+[implement] With a canonical temp directory, the clean-worktree ship fixture with main-checkout edits still fails under the local pull.rebase=true. The exported base reproduces the same post-merge git pull error. The final validation uses a per-process override of pull.rebase=false.
+
+[implement-revision] A pinned commit range can still include task artifacts committed by an earlier phase. Keep the cold-Gemini inline file list, patch command, and fallback list scoped to the same reviewed files. Budget the inline list in UTF-8 bytes because it travels in one argv element.
+
+[implement-revision] An interactive CLI can exit 0 before opening its UI. The fake agy run reproduced spec-review recovery from an earlier verdict when no terminal was attached. Reject the launch before treating it as a completed invocation.
+
+[implement-revision] A cold-lens task exclusion needs to cover follow-up and truncated-diff retrieval commands. Keep the anchored lens's full pinned command available for its handoff checks.
+
+[2026-12-02] Operator accepted code_review via `canon task accept` — sanctioned (agent verdict overridden). Reason: S1/S2 match mixed-mode behaviour; S3 is spec wording only; S4 (tasks/ filter for spec-blind reviewers) needs one helper shared by all providers, tracked as a follow-up.

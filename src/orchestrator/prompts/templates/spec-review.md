@@ -42,7 +42,7 @@ Review plan.md for each task as well — flag if the approach is unsound.{{/comb
 
 **Batch related nits.** If you have multiple non-blocking observations, include them all in one `approved_with_nits` verdict rather than raising one per round.
 
-{{#mixedProvider}}**Cross-review rule**: No agent reviews its own output. Claude writes specs → Codex reviews specs. Codex writes code → Claude reviews code.{{/mixedProvider}}{{^mixedProvider}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/mixedProvider}}
+{{#crossFamily}}**Cross-review rule**: No agent reviews its own output. Claude writes specs → {{specReviewer}} reviews specs. {{implementer}} writes code → Claude reviews code.{{/crossFamily}}{{^crossFamily}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/crossFamily}}
 
 If you encounter surprising codebase behavior, append to tasks/<id>/notes.md (prefix: [spec_review]).
 

@@ -41,6 +41,12 @@ with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in
 `codex exec review` cold-review lens has no sandbox override and follows your
 own Codex sandbox settings.
 
+## Gemini runs
+
+In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Headless runs pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. The cold lens is read-only by prompt only. Every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) remains yours. Keep canon, git and the project's test commands allowed.
+
+Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode. Check the model agy shows because it can fall back to another model. Doctor checks the model catalog. Sign in once in an interactive `agy` session. Gemini code-review diff ranges end at the reviewed head SHA.
+
 ## Project config (config.json)
 
 config.json in this directory is adopter-owned. `canon init` does not create it,
@@ -52,8 +58,10 @@ optional `ship.merge_method` field selects `squash`, `rebase`, or `merge` for
 configured method against the repository's allowed methods when an open PR exists.
 The optional `codex` section sets `models.mini`/`models.full` and per-size
 `implement_effort`; only the main checkout's copy is read, at startup and each
-Codex resolution. Plain `--ship` skips it. See "Codex settings" in
+Codex resolution. Plain `--ship` and Gemini runs skip it. See "Codex settings" in
 `docs/pipeline-orchestrator.md` for precedence and validation.
+
+Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-4-hydrogen` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
 
 ```json
 {
@@ -63,6 +71,7 @@ Codex resolution. Plain `--ship` skips it. See "Codex settings" in
     "flag_only": ["AGENTS.md"]
   },
   "ship": { "merge_method": "rebase" },
-  "codex": { "implement_effort": { "S": "medium" } }
+  "codex": { "implement_effort": { "S": "medium" } },
+  "agy": { "models": { "strong": "gemini-4-hydrogen" } }
 }
 ```

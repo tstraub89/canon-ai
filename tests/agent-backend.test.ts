@@ -172,12 +172,12 @@ await assert.rejects(author.coldReview({role:'author',phase:'spec',tasks,baseBra
     assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
-for (const missing of ['claude', 'codex']) {
+for (const missing of ['claude', 'codex', 'agy']) {
     void test(`init refuses when required ${missing} binary is unavailable`, () => {
         const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
 import { checkDeps } from './src/cli/deps.ts';
 checkDeps(cmd => cmd !== '${missing}');
-`], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CANON_PROVIDER: undefined, CLAUDE_MODEL_SPEC_REVIEW: undefined, CLAUDE_MODEL_IMPLEMENT: undefined } });
+`], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CANON_PROVIDER: missing === 'agy' ? 'gemini' : undefined, CLAUDE_MODEL_SPEC_REVIEW: undefined, CLAUDE_MODEL_IMPLEMENT: undefined } });
         assert.equal(result.status, 1);
         assert.match(result.stderr, new RegExp(`✗ ${missing}`));
     });
@@ -195,7 +195,7 @@ import { roleAssignmentFor, MIXED_ROLE_ASSIGNMENT } from './src/lib/pipeline-pol
 const root = process.env.CANON_TASKS_DIR_OVERRIDE;
 const pairs = { author:'claude_spec',spec_reviewer:'codex_spec_review',implementer:'codex',reviewer:'claude_review' };
 for (const [slot,legacy] of Object.entries(pairs)) {
-    for (const provider of ['mixed','claude']) for (const form of ['role','legacy','both']) for (const tag of [undefined,'claude','codex','invalid']) {
+    for (const provider of ['mixed','claude','gemini']) for (const form of ['role','legacy','both']) for (const tag of [undefined,'claude','codex','agy','invalid']) {
         const assignment = roleAssignmentFor(provider);
         const status = {id:'task',worktree:false,phases:{},sessions:{unrelated:'keep',...(form !== 'legacy' ? {[slot]:'session'} : {}),...(form !== 'role' ? {[legacy]:'session'} : {})},session_backends:tag ? {[slot]:tag} : {}};
         fs.mkdirSync(path.join(root,'task'),{recursive:true});
@@ -300,3 +300,21 @@ await assert.rejects(()=>runClaude('Complete the phase',false,${scenario.startsW
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 }
+
+void test('Gemini dispatches each role to the expected backend and display name', async () => {
+    const { agentBackendFor } = await import('../src/orchestrator/agents/backend.js');
+    const { roleAssignmentFor } = await import('../src/lib/pipeline-policy.js');
+    const assignment = roleAssignmentFor('gemini');
+    for (const role of ['author', 'reviewer', 'qa'] as const) {
+        assert.equal(agentBackendFor(role, assignment).id, 'claude');
+        assert.equal(agentBackendFor(role, assignment).displayName, 'Claude');
+    }
+    for (const role of ['spec_reviewer', 'implementer', 'cold_reviewer'] as const) {
+        assert.equal(agentBackendFor(role, assignment).id, 'agy');
+        assert.equal(agentBackendFor(role, assignment).displayName, 'Gemini');
+    }
+    const { checkDeps } = await import('../src/cli/deps.js');
+    const probes: string[] = [];
+    checkDeps(cmd => { probes.push(cmd); return cmd !== 'codex'; }, 'gemini');
+    assert.deepEqual(probes, ['git', 'claude', 'agy', 'gh']);
+});

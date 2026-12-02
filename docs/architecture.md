@@ -15,7 +15,7 @@
 - **Test runner**: Node built-in `node --test` with `tsx` import hook for direct TS execution
 - **Type checker**: `tsc --noEmit` for fast validation; `tsup` (via `npm run build`) emits the published CLI bundle in `dist/` from `src/`. `canon run` spawns the built `dist/orchestrator/run-task.js`; `tsx` is used for tests and `scripts/sync-canon-templates.mjs`.
 - **Task management CLI**: `canon task` subcommands (`src/task/index.ts`) for status.json updates and phase transitions
-- **External CLIs the orchestrator drives**: `claude` (Anthropic CLI), `codex` (OpenAI Codex CLI, mixed mode), `git`, `gh`
+- **External CLIs the orchestrator drives**: `claude` (Anthropic CLI), `codex` (OpenAI Codex CLI, mixed mode), `agy` (Google Antigravity CLI, Gemini mode), `git`, `gh`
 - **Persistence**: filesystem only — `status.json` files and markdown artifacts under `tasks/<id>/`
 - **State machine**: `status.json` per task, with phases as nodes (see `.canon/templates/status.json`)
 - **Concurrency model**: one live orchestrator per task (`guardConcurrentRun()` checks the task's pid file and heartbeat). Tasks that must share a review loop run in `bundle mode` (multiple task IDs to one orchestrator invocation).
@@ -44,7 +44,7 @@
 │  Orchestrator (src/orchestrator/main.ts via src/orchestrator/run-task.ts) │
 │   • Reads status.json → determines current phase                          │
 │   • Resolves model/effort/loop-cap via pipeline-policy.ts                 │
-│   • Spawns agent CLIs (claude; codex in mixed mode) with phase prompts    │
+│   • Spawns agent CLIs (claude, codex or agy) with phase prompts          │
 │   • Auto-commits code after implement passes validation                   │
 │   • Validates handoff at code_review entry                                │
 │   • Review loop on changes_requested; auto-blocks on loop cap             │
@@ -60,7 +60,7 @@
 └─────────────────┘  └─────────────────┘   └─────────────────┘  └─────────────────┘
 ```
 
-The Codex CLI box applies in mixed mode; in `claude` mode every role runs on Claude Code.
+The Codex CLI box applies in mixed mode. Gemini mode uses the same roles through agy and pins the code-review head. In `claude` mode every role runs on Claude Code. See [Gemini settings](pipeline-orchestrator.md#gemini-settings).
 
 The orchestrator is a long-running TypeScript process. It spawns agent CLIs as subprocesses, reads their stdout/stderr, parses structured artifacts they wrote to disk, advances phase state, and loops until the task reaches `human_review`. It detaches by default when stdout is not a TTY (the normal case in the operator session); use `canon watch <id>` to block and stream phase transitions.
 
@@ -72,11 +72,11 @@ The orchestrator is a long-running TypeScript process. It spawns agent CLIs as s
 2. **Spec authorship** happens in the conversation. Claude writes `spec.md` and updates status (`phases.spec.status = "done"`).
 3. **Human spec gate**: human reads `spec.md`, signals approval. Claude invokes `canon run <id>`.
 4. **Orchestrator boots**: reads `status.json`, derives current phase (`spec_review`), resolves policy from `pipeline-policy.ts` (tier=full, model+effort per the size/phase matrix, etc.).
-5. **Spec review**: the orchestrator spawns the spec reviewer (in mixed mode, `codex exec`) with the spec-review prompt and the spec file. The spec reviewer writes `spec-review.md`. The orchestrator parses the verdict; if `changes_requested`, it increments the iteration count and routes back to spec; the loop-cap block itself now fires at that next `spec` phase entry, before the revision starts, not here (see "Auto-block / review loop" below).
+5. **Spec review**: the orchestrator spawns the spec reviewer (Codex in mixed mode, agy in Gemini mode, Claude in Claude mode) with the spec-review prompt and the spec file. The spec reviewer writes `spec-review.md`. The orchestrator parses the verdict; if `changes_requested`, it increments the iteration count and routes back to spec; the loop-cap block itself now fires at that next `spec` phase entry, before the revision starts, not here (see "Auto-block / review loop" below).
 6. **Plan**: orchestrator spawns Claude with the plan prompt. Claude writes `plan.md`.
-7. **Implement**: the orchestrator spawns the implementer (Codex in mixed mode, Claude in `claude` mode) with the implement prompt + spec + plan. The implementer edits files in the worktree (or main checkout if `worktree: false`) and writes `handoff.md`. The orchestrator runs a hallucination check.
+7. **Implement**: the orchestrator spawns the implementer (Codex in mixed mode, agy in Gemini mode, Claude in Claude mode) with the implement prompt + spec + plan. The implementer edits files in the worktree (or main checkout if `worktree: false`) and writes `handoff.md`. The orchestrator runs a hallucination check.
 8. **Auto-commit**: `autoCommitCode()` parses every handoff Changes table → `allHandoffFiles` set. Verifies dirty tree matches handoff (every dirty tracked file is listed, and an unlisted untracked file is left out of the commit; the QA-end check rejects it unless the QA-end allowlist admits it; every listed file exists or is already committed, except gitignored build output and the listing task's own artifacts under `tasks/<id>/`). Before staging, the orchestrator runs docs-refs-check and may resume the producing session up to two times to fix broken references in that phase's own artifacts (handoff.md at implement; the same fix-up runs at code_review and qa). Stages and commits with task-titled message.
-9. **Code review**: orchestrator runs the `classifyPreflightBlockers()` pre-flight (no `Fail` rows, AC coverage table populated, baseline Self-Check evidence present and filled, all required validations present). If pass, the orchestrator obtains a cold-Codex diff review (mixed mode), then spawns a Claude foreman that runs an anchored lens (Stage 1 + Stage 2) and a cold-Claude lens, synthesizes all findings, and writes `review.md`. On `changes_requested`, routes back to implement.
+9. **Code review**: orchestrator runs the `classifyPreflightBlockers()` pre-flight (no `Fail` rows, AC coverage table populated, baseline Self-Check evidence present and filled, all required validations present). If pass, the orchestrator obtains a cold-Codex (mixed) or cold-Gemini (Gemini) diff review, then spawns a Claude foreman that runs an anchored lens (Stage 1 + Stage 2) and a cold-Claude lens, synthesizes all findings, and writes `review.md`. On `changes_requested`, routes back to implement.
 10. **QA**: Claude writes `done.md` (including judgment cells for the task-quality-log row) and distills `notes.md` into the task's `lessons.md` fragment. The qa → done transition upserts the task's `quality-log.md` fragment row from `status.json` plus those judgment cells. Task runs write telemetry fragments; `--ship` folds them into the shared docs.
 11. **Human review**: human tests against `done.md`, marks `phases.human_review.status = "done"`.
 
@@ -96,7 +96,7 @@ Every artifact in `tasks/<id>/` is markdown for human consumption; `status.json`
 
 - Top-level `status` is **derived** — it points at the first non-`done` phase. Hand-editing it produces inconsistent state. Use `canon task phase` instead.
 - Each phase has at least `{ status, agent }`. Review phases also have `{ verdict, iterations }`.
-- Optional `provider` (`mixed | claude`) pins role routing; absence means mixed. `canon run` resolves it once per run and refuses mixed-provider bundles (`--ship` without `--dry-run` skips this resolution). Optional `session_backends` records the creating backend for each stored role session; absent tags inherit the mixed assignment. `state.ts` writes and clears tags with session pairs and checks compatibility at slot use. The status template deliberately omits these optional fields; task creation stamps the provider.
+- Optional `provider` (`mixed | claude | gemini`) pins role routing; absence means mixed. `canon run` resolves it once per run and refuses mixed-provider bundles (`--ship` without `--dry-run` skips this resolution). Optional `session_backends` records the creating backend for each stored role session; absent tags inherit the mixed assignment. `state.ts` writes and clears tags with session pairs and checks compatibility at slot use. The status template deliberately omits these optional fields; task creation stamps the provider.
 - `task_size` (`XS | S | M | L | XL`) and `delicate` (boolean) are set at task creation; both feed `pipeline-policy.ts` to choose tier, model, and loop cap.
 
 ### File-based handoff (not in-memory)
@@ -110,7 +110,7 @@ This is deliberate. File-based handoff means:
 
 ### Agent CLI subprocess contract
 
-The orchestrator drives agent CLIs as subprocesses (`claude`, plus `codex` in mixed mode). It does not call APIs directly. This means:
+The orchestrator drives agent CLIs as subprocesses (`claude`, plus `codex` in mixed mode or `agy` in Gemini mode). It does not call APIs directly. This means:
 - Agent prompt construction is the orchestrator's job.
 - Agent output goes to disk; the orchestrator parses files, not stdout.
 - The CLIs handle session continuity, model selection at the CLI level, and credentials.
@@ -119,7 +119,7 @@ The orchestrator drives agent CLIs as subprocesses (`claude`, plus `codex` in mi
 
 When `worktree: true`, the orchestrator creates a git worktree for the task. The supervising `run-task.ts` process runs from the main checkout; agent CLIs (especially the implementer during implement) run with CWD set to the worktree. Edits land in the worktree until merge. The supervisor's view of `scripts/`, `AGENTS.md`, etc. is shielded — this is what makes canon-on-canon work safely.
 
-Task-scoped state is worktree-canonical once a task reaches implement: `tasks/<id>/` artifacts and per-task telemetry rows are read from and written to the worktree while the pipeline is active. REPO_ROOT remains canonical for project-level resources such as `scripts/`, `src/`, root agent files, and for pre-implement task state before the worktree exists. Managed docs and the `.canon/config.json` docs-freshness and `ship` settings are read from the active checkout: the worktree for task phases, QA-end and human-review commits, and the main checkout only for `--ship`. Make docs-freshness/ship config or managed-doc edits for an in-flight task in its worktree. The `codex` section is the exception: it is read only from the main checkout at startup and each Codex resolution; plain `--ship` skips it. A worktree's Codex section is neither validated nor applied.
+Task-scoped state is worktree-canonical once a task reaches implement: `tasks/<id>/` artifacts and per-task telemetry rows are read from and written to the worktree while the pipeline is active. REPO_ROOT remains canonical for project-level resources such as `scripts/`, `src/`, root agent files, and for pre-implement task state before the worktree exists. Managed docs and the `.canon/config.json` docs-freshness and `ship` settings are read from the active checkout: the worktree for task phases, QA-end and human-review commits, and the main checkout only for `--ship`. Make docs-freshness/ship config or managed-doc edits for an in-flight task in its worktree. Canon reads the `codex` and `agy` sections only from the main checkout at startup and when resolving models for the corresponding backend. The `agy` section applies on Gemini runs, which do not read the `codex` section. Plain `--ship` skips both sections.
 
 `--ship` carries task-folder edits made in the worktree into the archive without a commit to the PR. While the PR is open it first refuses uncommitted code outside the task folder, a worktree that is not at the PR branch tip, and main-checkout edits that would conflict with the carry (details in `docs/pipeline-orchestrator.md` §"Shipping & Post-Merge Reconciliation").
 
@@ -165,13 +165,13 @@ Adopters can opt into the docs refs gate by adding `- run: npm run docs-refs-che
 
 ### Session resumption
 
-Anthropic's `claude` CLI supports `--resume <session-id>`. The orchestrator stores per-task session IDs in `status.json` (`sessions` field) so re-runs continue the same conversation rather than starting cold. Codex sessions in mixed mode are similar.
+Anthropic's `claude` CLI supports `--resume <session-id>`. The orchestrator stores per-task session IDs in `status.json` (`sessions` field) so re-runs continue the same conversation rather than starting cold. Codex sessions in mixed mode and agy sessions in Gemini mode also persist. agy resumes headlessly via `--conversation`.
 
 ### Auto-block / review loop
 
 Three mechanisms halt or redirect the pipeline:
 - **`autoBlockPhase()`**: the primary check runs at the next revision phase's entry (`spec` / `implement`), before that revision starts; the review phase keeps the same check as a defense-in-depth backstop. On a block it sets the review phase's status to `blocked`, bumps `auto_block_count`, pushes an escalation; its callers exit with code 2. Recover by raising `MAX_REVIEW_LOOPS` and resuming, via `canon task reset-spec-review <id>` / `canon task reset-code-review <id>` for a genuine rescope, or, for a code_review block whose root cause is the spec, by adding the next Amendment section and running `canon run <id> --reroute` (see recovery below). Lifetime counters (`iterations_total`, `auto_block_count`) are never reset.
-- **Agent-session failure parks** (`parkAgentSessionFailure()`): a non-interactive agent session that fails (spawn error, stall, signal, non-zero Claude exit, or, in mixed mode, an unobtainable cold-Codex lens) in any phase throws `AgentSessionError`; the main loop calls `autoBlockPhase()` on the current phase (review or not) and exits 2. Recover by fixing the cause and re-running `canon run <id>`; no phase reset is needed.
+- **Agent-session failure parks** (`parkAgentSessionFailure()`): a non-interactive agent session that fails (spawn error, stall, signal, non-zero Claude exit, or an unobtainable cold-Codex or cold-Gemini lens) in any phase throws `AgentSessionError`; the main loop calls `autoBlockPhase()` on the current phase (review or not) and exits 2. Recover by fixing the cause and re-running `canon run <id>`; no phase reset is needed.
 - **`routeBackTo()`**: the automatic review loop, on `changes_requested` / `needs_re_review` verdicts; distinct from the operator-invoked `canon run <id> --reroute`. Flips the target phase and all downstream to `pending`. Loop re-enters the routed phase next iteration.
 
 ### Validation gates

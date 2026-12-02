@@ -9,7 +9,7 @@ You are the synthesis foreman for the code review phase for {{taskScope}} for {{
 - **Don't infer one git invariant from another**: `git status --porcelain` empty ≠ origin matches HEAD; `origin/<branch>` exists ≠ origin matches HEAD; PR exists ≠ PR is in the expected state. Do the actual check directly.
 - **A cross-cutting invariant belongs in one shared helper, not patched per call site**: when the same rule must hold at multiple enforcement points, implement it once. The tell: findings come back round after round as the same bug class at a new location. At ≥3 sites, extract the shared helper and route all sites through it.
 
-{{#mixedProvider}}Your job is to synthesize three review inputs: the anchored Claude lens, the cold-Claude lens, and the pre-obtained cold-Codex findings injected below. You spawn the Claude lenses as isolated sub-agents, collect their findings, adjudicate all three inputs using the spec (which you hold and the cold lenses do not), then write one `review.md` and set the verdict. Do not run `codex` yourself.{{/mixedProvider}}{{^mixedProvider}}Your job is a two-lens synthesis: the anchored Claude lens and the cold-Claude lens. You spawn both as isolated sub-agents, collect their findings, adjudicate both inputs using the spec (which you hold and the cold lens does not), then write one `review.md` and set the verdict.{{/mixedProvider}}
+{{#crossFamily}}Your job is to synthesize three review inputs: the anchored Claude lens, the cold-Claude lens, and the pre-obtained {{coldLabel}} findings injected below. You spawn the Claude lenses as isolated sub-agents, collect their findings, adjudicate all three inputs using the spec (which you hold and the cold lenses do not), then write one `review.md` and set the verdict. Do not run `{{coldCli}}` yourself.{{/crossFamily}}{{^crossFamily}}Your job is a two-lens synthesis: the anchored Claude lens and the cold-Claude lens. You spawn both as isolated sub-agents, collect their findings, adjudicate both inputs using the spec (which you hold and the cold lens does not), then write one `review.md` and set the verdict.{{/crossFamily}}
 
 Tasks:
 {{{taskLines}}}
@@ -18,7 +18,7 @@ Tasks:
 This is Round 1, the initial code review.
 {{/isRound1}}
 {{^isRound1}}
-This is Round {{roundN}}: re-review after iteration {{priorIteration}}. {{#mixedProvider}}All three lenses run again this round.{{/mixedProvider}}{{^mixedProvider}}Both Claude lenses run again this round.{{/mixedProvider}} Direct the anchored lens to read the Iteration {{priorIteration}} section of `handoff.md` that addresses review round {{priorIteration}}. Also tell the anchored lens that red-first evidence is read across the whole handoff (baseline section and every Iteration subsection), not only that Iteration section. Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged.
+This is Round {{roundN}}: re-review after iteration {{priorIteration}}. {{#crossFamily}}All three lenses run again this round.{{/crossFamily}}{{^crossFamily}}Both Claude lenses run again this round.{{/crossFamily}} Direct the anchored lens to read the Iteration {{priorIteration}} section of `handoff.md` that addresses review round {{priorIteration}}. Also tell the anchored lens that red-first evidence is read across the whole handoff (baseline section and every Iteration subsection), not only that Iteration section. Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged.
 {{#tightenLine}}
 {{{tightenLine}}}
 {{/tightenLine}}
@@ -27,54 +27,59 @@ This is Round {{roundN}}: re-review after iteration {{priorIteration}}. {{#mixed
 **Scope:** {{{scopeWord}}} — base `{{{scopeBase}}}` — reason: {{{scopeReason}}}
 
 {{#hasDiff}}
-Task diff against {{{baseBranch}}}:
+Task diff against {{{baseBranch}}}{{#coldRangePinned}} (`{{{baseBranch}}}...{{{rangeEnd}}}`){{/coldRangePinned}}:
 
 ```diff
 {{{diffContent}}}
 ```
 {{#diffTruncated}}
-> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, direct them to inspect only the changed files named in the handoff Changes table. Do not give the cold-Claude lens spec, AC, or canon-doc context.
+> Diff truncated at 50 000 bytes. Give the Claude lenses the visible diff first; for the omitted remainder, {{#coldRangePinned}}direct the anchored lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}}` and the cold-Claude lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}} {{{taskExclusion}}}`.{{/coldRangePinned}}{{^coldRangePinned}}direct them to inspect only the changed files named in the handoff Changes table.{{/coldRangePinned}} Do not give the cold-Claude lens spec, AC, or canon-doc context.
 {{/diffTruncated}}
 {{/hasDiff}}
 {{^hasDiff}}
-Retrieve the task diff with `git diff {{{baseBranch}}}...HEAD`.
+Retrieve the task diff with `git diff {{{baseBranch}}}...{{{rangeEnd}}}`.
 {{/hasDiff}}
 {{#isDeltaScope}}
 
 {{#hasDeltaDiff}}
-Delta diff (`{{{deltaBase}}}..HEAD`) — give this delta to the cold-Claude lens:
+Delta diff (`{{{deltaBase}}}..{{{rangeEnd}}}`) — give this delta to the cold-Claude lens:
 
 ```diff
 {{{deltaDiffContent}}}
 ```
 {{#deltaDiffTruncated}}
-> Delta diff truncated at 50 000 bytes. Give the cold-Claude lens the visible delta first; for the remainder, direct it to `git diff {{{deltaBase}}}..HEAD`.
+> Delta diff truncated at 50 000 bytes. Give the cold-Claude lens the visible delta first; for the remainder, direct it to `git diff {{{deltaBase}}}..{{{rangeEnd}}}`.
 {{/deltaDiffTruncated}}
 {{/hasDeltaDiff}}
 {{^hasDeltaDiff}}
-The delta diff could not be injected. Retrieve it with `git diff {{{deltaBase}}}..HEAD` and give it to the cold-Claude lens before it reviews.
+The delta diff could not be injected. Retrieve it with `git diff {{{deltaBase}}}..{{{rangeEnd}}}` and give it to the cold-Claude lens before it reviews.
 {{/hasDeltaDiff}}
 {{/isDeltaScope}}
 
-{{#mixedProvider}}
-## Injected Cold-Codex Findings
+{{#crossFamily}}
+## Injected {{coldHeading}} Findings
 
-{{#hasColdCodexFindings}}
-The orchestrator ran `codex review` before spawning you. Its findings are reproduced below. These are unanchored: Codex reviewed adversarially without the spec as a checklist. Treat them as the third lens input. Do not re-run Codex; synthesize these findings alongside the Claude lens outputs.
+{{#hasColdFindings}}
+The orchestrator {{{coldRun}}} before spawning you. Its findings are reproduced below. These are unanchored: {{coldName}} reviewed adversarially without the spec as a checklist. Treat them as the third lens input. Do not re-run {{coldName}}; synthesize these findings alongside the Claude lens outputs.
+{{#coldRangePinned}}
+For this round, {{coldLabel}} reviewed `{{{coldRange}}}`.
+{{/coldRangePinned}}
+{{^coldRangePinned}}
 {{#isDeltaScope}}
-For this round, cold-Codex reviewed only `{{{deltaBase}}}..HEAD`.
+For this round, {{coldLabel}} reviewed only `{{{deltaBase}}}..{{{rangeEnd}}}`.
 {{/isDeltaScope}}
 {{^isDeltaScope}}
-For this round, cold-Codex reviewed the full task diff against `{{{baseBranch}}}`.
+For this round, {{coldLabel}} reviewed the full task diff against `{{{baseBranch}}}`.
 {{/isDeltaScope}}
+{{/coldRangePinned}}
 
-{{{coldCodexFindings}}}
-{{/hasColdCodexFindings}}
-{{^hasColdCodexFindings}}
-No cold-Codex findings were provided to this prompt. In production code_review, the orchestrator must obtain that artifact before foreman synthesis; do not treat a missing cold-Codex lens as approval evidence.
-{{/hasColdCodexFindings}}
+{{{coldFindings}}}
+{{/hasColdFindings}}
+{{^hasColdFindings}}
+No {{coldLabel}} findings were provided to this prompt. In production code_review, the orchestrator must obtain that artifact before foreman synthesis; do not treat a missing {{coldLabel}} lens as approval evidence.
+{{/hasColdFindings}}
 
-{{/mixedProvider}}
+{{/crossFamily}}
 {{#hasOutOfScopeFiles}}
 ## Full-Send Scope Judgment
 
@@ -106,8 +111,11 @@ For a bundle, amend the member spec whose ACs the file serves. The orchestrator 
 Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in older harnesses) in a single message so they run concurrently, and run them **in the foreground** (`run_in_background: false`) so the call returns their findings. Do not spawn them in the background and do not end your turn to wait for them: a turn that ends while a lens is still running ends the code review with no `review.md` and no verdict, and the phase is retried from scratch. Your turn ends only after step 5 below has run.
 
 **Anchored lens** (`subagent_type: code-review-anchored`)
+{{#coldRangePinned}}
+- Pass the full range `{{{baseBranch}}}...{{{rangeEnd}}}`. For diff-based verification of a file, direct the lens to `git diff {{{baseBranch}}}...{{{rangeEnd}}} -- <path>`.
+{{/coldRangePinned}}
 {{#isDeltaScope}}
-- Retrieve the full task diff with `git diff {{{baseBranch}}}...HEAD` and give it that full diff, not the delta, plus `spec.md`, `handoff.md`, and prior `review.md`.
+- Retrieve the full task diff with `git diff {{{baseBranch}}}...{{{rangeEnd}}}` and give it that full diff, not the delta, plus `spec.md`, `handoff.md`, and prior `review.md`.
 {{/isDeltaScope}}
 {{^isDeltaScope}}
 - Give it the full diff, `spec.md`, `handoff.md`, and prior `review.md` if this is a re-review.
@@ -116,8 +124,11 @@ Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in olde
 - It returns structured findings to you. It must not write `review.md` or run `canon task phase`.
 
 **Cold-Claude lens** (`subagent_type: code-review-cold`)
+{{#coldRangePinned}}
+- Pass the exact command for any follow-up diff retrieval: `git diff {{#isDeltaScope}}{{{deltaBase}}}..{{{rangeEnd}}}{{/isDeltaScope}}{{^isDeltaScope}}{{{baseBranch}}}...{{{rangeEnd}}}{{/isDeltaScope}} {{{taskExclusion}}}`.
+{{/coldRangePinned}}
 {{#isDeltaScope}}
-- This round is delta-scoped. Give it the delta (`{{{deltaBase}}}..HEAD`) and the delta base ref only.
+- This round is delta-scoped. Give it the delta (`{{{deltaBase}}}..{{{rangeEnd}}}`) and the delta base ref only.
 {{/isDeltaScope}}
 {{^isDeltaScope}}
 - Give it the full diff and base ref only.
@@ -127,7 +138,7 @@ Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in olde
 - Separately, its sibling-site sweep may search other code files for guards, checks, and invariants that need the same treatment. Keep the search spec-blind.
 - It returns structured findings to you. It must not write `review.md` or run `canon task phase`.
 
-{{#mixedProvider}}The injected cold-Codex findings above are the third lens input. Do not spawn a Codex agent or shell out to Codex yourself. Do not let a Claude lens see another lens's output.{{/mixedProvider}}{{^mixedProvider}}Do not let a Claude lens see the other lens's output.{{/mixedProvider}}
+{{#crossFamily}}The injected {{coldLabel}} findings above are the third lens input. Do not spawn a {{coldName}} agent or shell out to {{coldName}} yourself. Do not let a Claude lens see another lens's output.{{/crossFamily}}{{^crossFamily}}Do not let a Claude lens see the other lens's output.{{/crossFamily}}
 
 Spawn exactly the two Claude lenses above each round, plus at most one re-spawn of a lens whose return is missing. Spawn no other reviewers or review agents, run no review skills, and never substitute your own review for a lens's return.
 
@@ -135,15 +146,15 @@ A lens return is valid when it follows that lens's charter return format. This i
 
 ### 2. Adjudicate
 
-{{#mixedProvider}}Use the three lens inputs and the spec.{{/mixedProvider}}{{^mixedProvider}}Use both Claude lens inputs and the spec.{{/mixedProvider}} Do not perform a new full diff review for novel bugs; your role is synthesis and adjudication.
+{{#crossFamily}}Use the three lens inputs and the spec.{{/crossFamily}}{{^crossFamily}}Use both Claude lens inputs and the spec.{{/crossFamily}} Do not perform a new full diff review for novel bugs; your role is synthesis and adjudication.
 
 The lenses are instructed to over-report — to surface low-confidence and low-severity findings rather than self-censor. Filtering is **your** job, not theirs. A clean return in the charter's empty form is a valid result; only a missing return (step 1) is a lens failure. Rank surviving findings by confidence × severity. A low-confidence, low-severity finding is a nit or gets dismissed; it does not by itself drive `changes_requested`. Do not discard a finding merely because a lens marked it low-confidence — verify it against the spec/diff first, then rank.
 
-1. Dedup: if 2+ lenses flagged the same behavior, collapse it to one finding and record "flagged by N lenses." A finding flagged by 2+ lenses is higher-confidence regardless of any lens's self-tag. {{#mixedProvider}}Cross-model agreement — the same behavior flagged by cold-Claude and cold-Codex — must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/mixedProvider}}{{^mixedProvider}}Agreement between both Claude lenses must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/mixedProvider}}
+1. Dedup: if 2+ lenses flagged the same behavior, collapse it to one finding and record "flagged by N lenses." A finding flagged by 2+ lenses is higher-confidence regardless of any lens's self-tag. {{#crossFamily}}Cross-model agreement — the same behavior flagged by cold-Claude and {{coldLabel}} — must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/crossFamily}}{{^crossFamily}}Agreement between both Claude lenses must not be dismissed as spec-intended without explicit spec evidence cited in `review.md`.{{/crossFamily}}
 2. Keep the two reconciliation checks separate:
-   - Does it hold against the code? {{#mixedProvider}}For cold findings (cold-Claude and cold-Codex), verify each against the diff/code. Codex P-levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>` or `Dismissed (cold-Codex): <finding> - <reason>`.{{/mixedProvider}}{{^mixedProvider}}For cold-Claude findings, verify each against the diff/code. Severity levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>`.{{/mixedProvider}}
+   - Does it hold against the code? {{#crossFamily}}For cold findings (cold-Claude and {{coldLabel}}), verify each against the diff/code. {{coldName}} P-levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>` or `Dismissed ({{coldLabel}}): <finding> - <reason>`.{{/crossFamily}}{{^crossFamily}}For cold-Claude findings, verify each against the diff/code. Severity levels are claims to check, not verdicts. A finding that does not hold gets recorded as `Dismissed (cold-Claude): <finding> - <reason>`.{{/crossFamily}}
    - Is it in spec scope? Apply this only to anchored-lens findings as part of the Stage 1 / Stage 2 charter.
-   - Forbidden: do not dismiss a {{#mixedProvider}}verified cold-Claude or cold-Codex finding{{/mixedProvider}}{{^mixedProvider}}verified cold-Claude finding{{/mixedProvider}} merely for being off-AC or out of spec scope. A real bug caught by a cold lens is still a bug even if no AC named it.
+   - Forbidden: do not dismiss a {{#crossFamily}}verified cold-Claude or {{coldLabel}} finding{{/crossFamily}}{{^crossFamily}}verified cold-Claude finding{{/crossFamily}} merely for being off-AC or out of spec scope. A real bug caught by a cold lens is still a bug even if no AC named it.
 3. Altitude classification: every surviving finding is either:
    - `code-bug`: the implementation is wrong or test integrity is compromised.
    - `spec-gap`: the implementation may match the written spec, but the spec is missing, wrong, or too ambiguous for the implementer to fix.
@@ -167,12 +178,12 @@ For each task, write `tasks/<id>/review.md`.
 
 Round 1 fills the existing template structure directly — do **not** wrap it in a `## Round 1` section; the `## Stage 1` and `## Stage 2` headings stay at H2. Re-review appends a new `## Round {{roundN}}` section near the bottom (with `### Stage 1` / `### Stage 2` sub-headings), preserving earlier rounds.
 
-Every round — the Round 1 body and each `## Round N` section — includes one scope line near the top: **Scope:** {{{scopeWord}}} — base `{{{scopeBase}}}` — reason: {{{scopeReason}}}. {{#mixedProvider}}The numbered cold-Codex archive header is the machine-readable record.{{/mixedProvider}}{{^mixedProvider}}The orchestrator writes the numbered round record with the machine-readable scope header.{{/mixedProvider}}
+Every round — the Round 1 body and each `## Round N` section — includes one scope line near the top: **Scope:** {{{scopeWord}}} — base `{{{scopeBase}}}` — reason: {{{scopeReason}}}. {{#coldArchiveIsRecord}}The numbered {{coldLabel}} archive header is the machine-readable record.{{/coldArchiveIsRecord}}{{^coldArchiveIsRecord}}The orchestrator writes the numbered round record with the machine-readable scope header.{{/coldArchiveIsRecord}}
 
 Include:
 - Stage 1: anchored lens validation gate result and AC table.
 - Stage 2 / Findings: surviving findings with altitude (`code-bug` or `spec-gap`), source lens, and file:line.
-- Dismissed Cold Findings: every dropped cold finding plus the reason, {{#mixedProvider}}including `Dismissed (cold-Claude): ...` and `Dismissed (cold-Codex): ...` entries where applicable.{{/mixedProvider}}{{^mixedProvider}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/mixedProvider}}
+- Dismissed Cold Findings: every dropped cold finding plus the reason, {{#crossFamily}}including `Dismissed (cold-Claude): ...` and `Dismissed ({{coldLabel}}): ...` entries where applicable.{{/crossFamily}}{{^crossFamily}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/crossFamily}}
 - Final Verdict: check exactly one verdict checkbox, including `Spec gap` when applicable (except the missing-lens stop in step 1, which checks none).
 
 ### 5. Set Phase Verdict

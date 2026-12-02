@@ -643,6 +643,12 @@ export function resolveCommit(ref: string, cwd: string): string | null {
     return result.ok ? result.stdout.trim() : null;
 }
 
+export function resolveMergeBase(baseRef: string, headSha: string, cwd: string): string | null {
+    const result = gitSafeAt(cwd, 'merge-base', baseRef, headSha);
+    const sha = result.stdout.trim();
+    return result.ok && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
+}
+
 export function isAncestorCommit(ancestorRef: string, descendantRef: string, cwd: string): boolean {
     return gitSafeAt(cwd, 'merge-base', '--is-ancestor', ancestorRef, descendantRef).ok;
 }
