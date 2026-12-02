@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { promptColdReviewAgy } from '../src/orchestrator/prompts/index.js';
 import { runAgy, runColdAgyReview } from '../src/orchestrator/agents/agy.js';
 import { runClaude } from '../src/orchestrator/agents/claude.js';
 import { runCodex } from '../src/orchestrator/agents/codex.js';
@@ -113,6 +114,8 @@ void test('agy pins exact argv for fresh, resumed, interactive and cold invocati
         assert.doesNotMatch(argv.at(-1)!, /\bHEAD\b|Headless session:/);
         assert.equal(result.findings, 'No findings.');
         assert.equal(result.success, true);
+        assert.match(argv.at(-1)!, /- `example\.ts`/);
+        assert.doesNotMatch(argv.at(-1)!, /paths omitted|--name-only/);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -164,4 +167,18 @@ void test('cold agy review requires a successful result, zero exit and nonblank 
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+void test('cold agy bounds the inline path list by UTF-8 bytes and gives a pinned scoped fallback', () => {
+    const baseSha = 'a'.repeat(40);
+    const headSha = 'b'.repeat(40);
+    const files = Array.from({ length: 1500 }, (_, i) => `src/${'界'.repeat(55)}-${i}.ts`);
+    const prompt = promptColdReviewAgy({ baseSha, headSha, files: ['tasks/example/spec.md', ...files] });
+    assert.ok(Buffer.byteLength(prompt) < 64_000, 'the prompt must leave headroom below the Linux argv per-argument limit');
+    assert.doesNotMatch(prompt, /tasks\/example\/spec\.md/);
+    const inlinePaths = [...prompt.matchAll(/^- `(src\/[^`]+)`$/gm)].map(match => match[1]);
+    assert.ok(inlinePaths.length > 0 && inlinePaths.length < files.length);
+    assert.deepEqual(inlinePaths, files.slice(0, inlinePaths.length));
+    assert.ok(prompt.includes(`${files.length - inlinePaths.length} changed paths omitted`));
+    assert.ok(prompt.includes(`git diff --name-only --no-renames ${baseSha}..${headSha} -- ':(top,exclude)tasks'`));
 });

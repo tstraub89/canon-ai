@@ -131,6 +131,6 @@ This applies to: spec authorship, code review, handoff writing, QA summaries, an
 
 - **Current state**: canon-ai is an installable npm package with a `canon` CLI (init, doctor, upgrade, update, run, task, watch, stop, completion), bundled Claude Code skills, template overrides via `tasks/_templates/`, and a unit suite run by `npm test`. Development is trunk-based on `main`; releases are cut from `main` (see `docs/release-process.md`). Many canon-on-canon tasks have shipped through the full pipeline (see `tasks/_archive/`). External adopters provide dogfood feedback driving the hardening pass.
 - **Near-term**: Continued hardening of the executable/declared canon boundary surfaced by external dogfooding (per `docs/decisions.md` "Declared Canon vs Executable Canon").
-- **Future**: Additional agent-CLI adapters (Gemini, Aider).
+- **Future**: Additional agent CLI adapters beyond Claude Code, Codex CLI and Antigravity.
 
 (See `docs/pipeline-orchestrator.md` for orchestrator mechanics.)

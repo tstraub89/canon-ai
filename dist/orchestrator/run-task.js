@@ -7482,12 +7482,17 @@ var COLD_LENS_VIEW = {
   }
 };
 var PINS_REVIEW_ROUND = { mixed: false, claude: false, gemini: true };
+var COLD_REVIEW_FILE_LIST_BYTE_CAP = 5e4;
 var COLD_REVIEW_AGY_TEMPLATE = `You are a cold code reviewer for {{projectName}}. Review one commit range adversarially. You have no spec, plan, or task context, and you must not look for any.
 
-Review range: \`{{{baseSha}}}..{{{headSha}}}\`. Inspect it with \`git diff {{{baseSha}}}..{{{headSha}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
+Review range: \`{{{range}}}\`. Inspect it with \`git diff {{{range}}} {{{taskExclusion}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
 
-Changed files in this range:
+Changed files in review scope:
 {{{fileList}}}
+{{#omittedPaths}}
+
+{{omittedPaths}} changed paths omitted from the inline list. Retrieve the full list with \`git diff --name-only --no-renames {{{range}}} {{{taskExclusion}}}\`.
+{{/omittedPaths}}
 
 Rules:
 - Do not open, list, or search anything under \`tasks/\`.
@@ -7502,11 +7507,22 @@ Report one entry per finding, most severe first. Start each with the format belo
 Use P1 for data loss, security, or a broken core path, P2 for a real bug on a narrower path, and P3 for a minor defect. If you find nothing, reply with exactly: No findings.
 `;
 function promptColdReviewAgy(range) {
+  const files = range.files.filter((file) => file !== "tasks" && !file.startsWith("tasks/"));
+  const lines = [];
+  let bytes = 0;
+  for (const file of files) {
+    const line = `- \`${file}\``;
+    bytes += Buffer.byteLength(line, "utf8") + 1;
+    if (bytes > COLD_REVIEW_FILE_LIST_BYTE_CAP) break;
+    lines.push(line);
+  }
   return renderTemplate(COLD_REVIEW_AGY_TEMPLATE, {
     projectName: config.projectName,
-    baseSha: range.baseSha,
+    range: `${range.baseSha}..${range.headSha}`,
     headSha: range.headSha,
-    fileList: range.files.length ? range.files.map((file) => `- \`${file}\``).join("\n") : "- (no files changed in this range)"
+    taskExclusion: "-- ':(top,exclude)tasks'",
+    fileList: files.length ? lines.join("\n") : "- (no files in review scope)",
+    omittedPaths: files.length - lines.length
   });
 }
 function promptCodeReview(state, baseBranch, scopedDiff = null, coldFindings = null, scopeInfo = null, outOfScopeFiles = [], pin = null) {

@@ -2019,7 +2019,13 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
             writeTask(tasksRoot, id);
             fs.writeFileSync(path.join(tasksRoot, id, 'review-cold-codex.md'), 'stale');
         }
-        const head = initReviewRepo(activeCwd);
+        initReviewRepo(activeCwd);
+        fs.mkdirSync(path.join(activeCwd, 'tasks', 'archived-task'), { recursive: true });
+        fs.writeFileSync(path.join(activeCwd, 'tasks/archived-task/spec.md'), 'Spec text from an earlier round\n');
+        fs.writeFileSync(path.join(activeCwd, 'tasks-guide.md'), 'Project guide outside the artifact directory\n');
+        gitAt(activeCwd, 'add', 'tasks', 'tasks-guide.md');
+        gitAt(activeCwd, 'commit', '-m', 'committed task artifacts and project guide');
+        const head = gitAt(activeCwd, 'rev-parse', 'HEAD');
         const base = gitAt(activeCwd, 'rev-parse', 'main');
         const events: string[] = [];
         const findings = '[P2] Example finding — src/a.ts:2\n';
@@ -2044,12 +2050,20 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
             assert.equal(assignment.cold_reviewer, 'agy');
             return { ...backend, id: 'agy', coldReview: async request => {
                 events.push('cold');
-                assert.deepEqual(request.range, { baseSha: base, headSha: head, files: ['src/a.ts'] });
+                assert.deepEqual(request.range, { baseSha: base, headSha: head, files: ['src/a.ts', 'tasks-guide.md', 'tasks/archived-task/spec.md'] });
                 assert.ok(request.range);
                 const { promptColdReviewAgy } = await import('../src/orchestrator/prompts/index.js');
                 const prompt = promptColdReviewAgy(request.range);
-                assert.ok(prompt.includes(`git diff ${base}..${head}`));
-                assert.doesNotMatch(prompt, /\bHEAD\b|added-late/);
+                assert.match(prompt, /- `src\/a\.ts`/);
+                assert.match(prompt, /- `tasks-guide\.md`/);
+                assert.doesNotMatch(prompt, /\bHEAD\b|added-late|tasks\/archived-task/);
+                const command = prompt.match(/Inspect it with `([^`]+)`/)?.[1];
+                assert.equal(command, `git diff ${base}..${head} -- ':(top,exclude)tasks'`);
+                assert.match(gitAt(activeCwd, 'diff', `${base}..${head}`), /Spec text from an earlier round/);
+                const patch = execFileSync('sh', ['-c', command], { cwd: activeCwd, encoding: 'utf8' });
+                assert.match(patch, /src\/a\.ts/);
+                assert.match(patch, /tasks-guide\.md/);
+                assert.doesNotMatch(patch, /tasks\/archived-task|Spec text from an earlier round/);
                 return { success: true, findings, durationMs: 1 };
             } };
         };

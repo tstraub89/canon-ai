@@ -641,12 +641,19 @@ export const PINS_REVIEW_ROUND: Readonly<Record<Provider, boolean>> = { mixed: f
 export type PinnedReviewRound = { headSha: string; coldRange: string };
 export type ColdReviewRange = { baseSha: string; headSha: string; files: readonly string[] };
 
+// Leave room for the rest of the prompt in agy's single -p argument.
+const COLD_REVIEW_FILE_LIST_BYTE_CAP = 50_000;
+
 const COLD_REVIEW_AGY_TEMPLATE = `You are a cold code reviewer for {{projectName}}. Review one commit range adversarially. You have no spec, plan, or task context, and you must not look for any.
 
-Review range: \`{{{baseSha}}}..{{{headSha}}}\`. Inspect it with \`git diff {{{baseSha}}}..{{{headSha}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
+Review range: \`{{{range}}}\`. Inspect it with \`git diff {{{range}}} {{{taskExclusion}}}\`. For surrounding context, read files at the reviewed commit with \`git show {{{headSha}}}:<path>\`. Review only this range.
 
-Changed files in this range:
+Changed files in review scope:
 {{{fileList}}}
+{{#omittedPaths}}
+
+{{omittedPaths}} changed paths omitted from the inline list. Retrieve the full list with \`git diff --name-only --no-renames {{{range}}} {{{taskExclusion}}}\`.
+{{/omittedPaths}}
 
 Rules:
 - Do not open, list, or search anything under \`tasks/\`.
@@ -662,11 +669,22 @@ Use P1 for data loss, security, or a broken core path, P2 for a real bug on a na
 `;
 
 export function promptColdReviewAgy(range: ColdReviewRange): string {
+    const files = range.files.filter(file => file !== 'tasks' && !file.startsWith('tasks/'));
+    const lines: string[] = [];
+    let bytes = 0;
+    for (const file of files) {
+        const line = `- \`${file}\``;
+        bytes += Buffer.byteLength(line, 'utf8') + 1;
+        if (bytes > COLD_REVIEW_FILE_LIST_BYTE_CAP) break;
+        lines.push(line);
+    }
     return renderTemplate(COLD_REVIEW_AGY_TEMPLATE, {
         projectName: config.projectName,
-        baseSha: range.baseSha,
+        range: `${range.baseSha}..${range.headSha}`,
         headSha: range.headSha,
-        fileList: range.files.length ? range.files.map(file => `- \`${file}\``).join('\n') : '- (no files changed in this range)',
+        taskExclusion: "-- ':(top,exclude)tasks'",
+        fileList: files.length ? lines.join('\n') : '- (no files in review scope)',
+        omittedPaths: files.length - lines.length,
     });
 }
 
