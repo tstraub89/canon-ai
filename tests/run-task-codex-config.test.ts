@@ -87,6 +87,23 @@ for (const provider of ['mixed', 'claude'] as const) {
     });
 }
 
+void test('invalid main Codex policy does not stop gemini startup', () => {
+    withTempDir('codex-start-gemini-', dir => {
+        const { localDir } = makeGitFixture(dir);
+        const bins = path.join(dir, 'fake-tools');
+        setupFakeTools(bins);
+        const tasksRoot = writeReviewLoopFixture(localDir, 'codex-gemini', 'code_review', 0);
+        const statusFile = path.join(tasksRoot, 'codex-gemini/status.json');
+        const status = JSON.parse(fs.readFileSync(statusFile, 'utf8')) as Record<string, unknown>;
+        status.provider = 'gemini';
+        fs.writeFileSync(statusFile, JSON.stringify(status));
+        writeRel(localDir, '.canon/config.json', '{"codex":{"implement_effort":{"M":"ultra"}}}');
+        const result = runReviewLoopMain(localDir, tasksRoot, bins, 'codex-gemini', 3, ['--dry-run'], { AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined });
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stderr, /codex\.implement_effort/);
+    });
+});
+
 void test('mid-run invalid main edit stops only the next Codex lookup', () => {
     withTempDir('codex-midrun-', root => {
         writeRel(root, '.canon/config.json', '{}');

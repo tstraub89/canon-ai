@@ -1017,7 +1017,8 @@ export function doctorCmd(args: string[]): void {
         checkLocalSettingsGitignored(cwd),
         checkRuntimeFilesGitignored(cwd),
         checkDocsFreshness(cwd),
-        checkCodexConfig(cwd),
+        // gemini never reads the codex section, so skip it there; mixed, claude and an unparseable provider keep the check.
+        ...(requiredAgents.has('codex') || !requiredAgents.has('agy') ? [checkCodexConfig(cwd)] : []),
         ...(requiredAgents.has('agy') ? checkAgy(cwd) : []),
     ];
 

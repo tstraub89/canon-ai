@@ -13666,8 +13666,10 @@ async function main() {
   const skipAgentDeps = cliArgs.ship || cliArgs.dryRun;
   checkDeps(shipping ? [] : cliArgs.taskIds, skipAgentDeps);
   const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || isOrphanedWorktreeState(cliArgs.taskIds[0]) ? REPO_ROOT2 : getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
-  if (!cliArgs.ship || cliArgs.dryRun) requireCodexSection();
-  if (runProvider && requiredAgentBackends(roleAssignmentFor(runProvider)).includes("agy")) {
+  const runBackends = runProvider ? requiredAgentBackends(roleAssignmentFor(runProvider)) : null;
+  const needsCodexSection = !runBackends || runBackends.includes("codex") || !runBackends.includes("agy");
+  if ((!cliArgs.ship || cliArgs.dryRun) && needsCodexSection) requireCodexSection();
+  if (runBackends?.includes("agy")) {
     requireAgyConfig();
   }
   const docsConfig = loadDocsFreshnessConfig(configRoot);

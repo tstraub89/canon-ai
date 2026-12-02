@@ -4648,6 +4648,13 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         assert.equal(listed.status, 0, listed.stdout + listed.stderr);
         assert.match(listed.stdout, /✓ agy model catalog.*listed in agy's model catalog.*sign in once with an interactive `agy` session/);
         assert.doesNotMatch(listed.stdout + listed.stderr, /not logged in|codex project trust|Codex sandbox network|✗ codex/i);
+        const configFile = path.join(dir, '.canon/config.json');
+        const savedConfig = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
+        fs.writeFileSync(configFile, JSON.stringify({ codex: { implement_effort: { M: 'ultra' } } }));
+        const invalidCodex = doctor();
+        assert.equal(invalidCodex.status, 0, invalidCodex.stdout + invalidCodex.stderr);
+        assert.doesNotMatch(invalidCodex.stdout + invalidCodex.stderr, /Codex config|codex\.implement_effort/);
+        if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);
         for (const [family, detail] of [
             ['claude-opus-5-5', /AGY_MODEL_STRONG.*gemini-/],
             ['gemini-4-neon-high', /gemini-4-neon-high-high.*AGY_MODEL_STRONG/],

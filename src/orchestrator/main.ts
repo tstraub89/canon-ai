@@ -5024,8 +5024,11 @@ export async function main(): Promise<void> {
     checkDeps(shipping ? [] : cliArgs.taskIds, skipAgentDeps);
     const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || splitState.isOrphanedWorktreeState(cliArgs.taskIds[0])
         ? REPO_ROOT : splitWorktree.getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
-    if (!cliArgs.ship || cliArgs.dryRun) splitPolicy.requireCodexSection();
-    if (runProvider && splitPolicy.requiredAgentBackends(splitPolicy.roleAssignmentFor(runProvider)).includes('agy')) {
+    const runBackends = runProvider ? splitPolicy.requiredAgentBackends(splitPolicy.roleAssignmentFor(runProvider)) : null;
+    // gemini never reads the codex section; mixed, claude and runs with no resolved provider still validate it.
+    const needsCodexSection = !runBackends || runBackends.includes('codex') || !runBackends.includes('agy');
+    if ((!cliArgs.ship || cliArgs.dryRun) && needsCodexSection) splitPolicy.requireCodexSection();
+    if (runBackends?.includes('agy')) {
         splitPolicy.requireAgyConfig();
     }
     const docsConfig = loadDocsFreshnessConfig(configRoot);

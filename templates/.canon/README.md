@@ -58,7 +58,7 @@ optional `ship.merge_method` field selects `squash`, `rebase`, or `merge` for
 configured method against the repository's allowed methods when an open PR exists.
 The optional `codex` section sets `models.mini`/`models.full` and per-size
 `implement_effort`; only the main checkout's copy is read, at startup and each
-Codex resolution. Plain `--ship` skips it. See "Codex settings" in
+Codex resolution. Plain `--ship` and Gemini runs skip it. See "Codex settings" in
 `docs/pipeline-orchestrator.md` for precedence and validation.
 
 Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-4-hydrogen` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
