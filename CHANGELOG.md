@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- **Skills no longer suggest the pipeline runs in Gemini mode.** The canon-spec, canon-pipeline, canon-init and canon-inline-review skills opened with a Gemini-only sentence, so agents told people their project used Gemini when it ran `mixed`. The sentence now covers all three providers and says how to check: `canon task status <id>` shows a task's provider and `canon doctor` shows the default for new tasks. Run `canon upgrade` to refresh your installed skills.
+- **Skills no longer suggest the pipeline runs in Gemini mode.** The canon-spec, canon-pipeline, canon-init and canon-inline-review skills opened with a Gemini-only sentence, so agents told people their project used Gemini when it ran `mixed`. The sentence now covers all three providers and says how to check: `canon task status <id>` shows a task's pinned `provider` (a task with no `provider` field runs `mixed`) and `canon doctor` shows the default for new tasks. Run `canon upgrade` to refresh your installed skills.
 
 ## [3.25.0] — 2026-12-02
 
