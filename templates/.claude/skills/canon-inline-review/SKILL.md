@@ -9,7 +9,7 @@ effort: medium
 
 Use this skill to drive an independent second-model review of below-pipeline work. It is for correctness and quality bugs in inline edits and trivial fixes that are too small for a canon task.
 
-In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+Which agents hold which roles depends on the provider, so don't assume one. Claude Code authors, plans, reviews code and runs QA in every provider. Spec review and implementation go to Codex in `mixed` (the default), to Gemini via the Antigravity CLI (`agy`) in `gemini`, and to Claude Code in `claude`. In `mixed` and `gemini` that same agent also runs an extra cold code-review lens alongside Claude's own; `claude` runs no external lens. A task's provider is pinned when it is created: `canon task status <id>` shows it, and a task with no `provider` field runs `mixed`. `canon doctor` reports the default for new tasks. See the “Provider Selection” and “Gemini settings” sections of `docs/pipeline-orchestrator.md`.
 
 ## When to use
 
