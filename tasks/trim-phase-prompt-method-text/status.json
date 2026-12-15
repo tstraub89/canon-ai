@@ -1,15 +1,15 @@
 {
   "id": "trim-phase-prompt-method-text",
   "title": "Trim method-only text from the implement, QA and foreman prompts",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-15",
   "updated": "2026-12-15",
-  "branch": "",
+  "branch": "task/trim-phase-prompt-method-text",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "234d80dbeb977d07809103183f46369546b2306f",
+    "orchestrator_commit": "a2a7df7615a89749c8aee0c8fdf416f1be4debd9",
     "canon_version": "3.25.1",
     "codex_cli": "codex-cli 0.177.3",
     "claude_code": "2.1.346 (Claude Code)"
@@ -41,21 +41,22 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
+      "iterations_total": 1,
       "changes_requested_total": 0,
-      "auto_block_count": 0
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -66,7 +67,9 @@
   "escalations": [],
   "sessions": {
     "spec_reviewer": "01a2778e-e668-7b73-9854-f25b4b263925",
-    "author": "6f014453-b01e-4e16-89a4-7857720c55df"
+    "author": "6f014453-b01e-4e16-89a4-7857720c55df",
+    "implementer": "01a27b14-274f-7521-a494-56c6616b0b45",
+    "reviewer": "eee8d951-6f46-47ea-82f6-61e3fd0e2384"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -74,6 +77,8 @@
   "provider": "mixed",
   "session_backends": {
     "spec_reviewer": "codex",
-    "author": "claude"
+    "author": "claude",
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }

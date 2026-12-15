@@ -99,7 +99,7 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | Canon-managed files whitelist | `src/lib/canon-owned.ts` | `CANON_OWNED` and `DELIMITED` lists — authoritative source for which files `canon upgrade` controls |
 
 Prompt-template content notes:
-- `src/orchestrator/prompts/templates/qa.md` renders the resolved config’s Docs Freshness list and carries two-checkpoint guidance, Handoff Validation, Release Rules, Code-is-Canonical, and Commit Ownership inline.
+- `src/orchestrator/prompts/templates/qa.md` renders the resolved config’s Docs Freshness list and carries two-checkpoint Docs freshness guidance inline.
 
 ## Task Lifecycle Artifacts
 
@@ -165,7 +165,6 @@ These must stay current — the pipeline reads the protected `docs/*` corpus at 
 | Ship and telemetry fold tests | `tests/run-task-ship-*.test.ts` | Shared setup in `tests/run-task-ship-helpers.ts` |
 | Guard hook tests | `tests/canon-guard.test.ts` | PreToolUse deny rules |
 | Docs-freshness tests | `tests/docs-freshness.test.ts` | Protected-set resolution and glob matching |
-| Validation matrix sync | `tests/validation-matrix-sync.test.ts` | |
 | Completion golden | `tests/completion.golden.json` | Regenerate when CLI declarations change |
 
 Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test files import orchestrator modules directly from `src/orchestrator/`.

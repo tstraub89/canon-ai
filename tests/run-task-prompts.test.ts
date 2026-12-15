@@ -1200,12 +1200,12 @@ void test('AC-11 — structural relocation: presence tokens appear in destinatio
     }
 
     const impl = readRepoFile('src/orchestrator/prompts/templates/implement.md');
-    assert.match(impl, /ship the safer guarded behavior first/);
+    assert.doesNotMatch(impl, /ship the safer guarded behavior first/);
     assert.match(impl, /No unauthorized new abstractions/);
     assert.match(impl, /No incidental dependency changes/);
     assert.match(impl, /Suppressing a lint or type error is a last resort/);
-    assert.match(impl, /Parse cell-by-cell with explicit rejection/);
-    assert.match(impl, /Migration runner \+ manual review/);
+    assert.doesNotMatch(impl, /Parse cell-by-cell with explicit rejection/);
+    assert.doesNotMatch(impl, /Migration runner \+ manual review/);
 
     const implRev = readRepoFile('src/orchestrator/prompts/templates/implement-revisions.md');
     assert.match(implRev, /git show origin\//);
@@ -1217,12 +1217,12 @@ void test('AC-11 — structural relocation: presence tokens appear in destinatio
     assert.match(specRevTpl, /Each role owns a checkpoint/);
 
     const qa = readRepoFile('src/orchestrator/prompts/templates/qa.md');
-    assert.match(qa, /Agents do not bump versions/);
-    assert.match(qa, /Handoff Validation/);
-    assert.match(qa, /One-paragraph plain-English summary/);
+    assert.doesNotMatch(qa, /Agents do not bump versions/);
+    assert.doesNotMatch(qa, /Handoff Validation/);
+    assert.doesNotMatch(qa, /One-paragraph plain-English summary/);
     assert.match(qa, /Two-checkpoint/);
     assert.match(qa, /Code is Canonical/);
-    assert.match(qa, /Commit Ownership/);
+    assert.doesNotMatch(qa, /Commit Ownership/);
 
     const specJit = readRepoFile('src/orchestrator/prompts/templates/spec.md');
     assert.match(specJit, /Name effects to DELETE/);

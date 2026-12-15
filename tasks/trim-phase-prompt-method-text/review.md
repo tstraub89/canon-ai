@@ -1,134 +1,90 @@
 # Code Review: trim-phase-prompt-method-text
 
-> Reviewer: Claude | Spec: `tasks/trim-phase-prompt-method-text/spec.md`
->
-> **Per-round sections.** This file is cumulative across review rounds. The Stage 1 / Stage 2 structure below covers Round 1 (initial review). On re-review, append a new `## Round N` section near the bottom rather than rewriting earlier rounds — the implementer reads only the latest round's section to know what to address.
+> Reviewer: Claude (foreman) | Spec: `tasks/trim-phase-prompt-method-text/spec.md`
 
-Code review is synthesized by a foreman from its lenses: an anchored Claude lens that applies the Stage 1 / Stage 2 charter below and a cold-Claude lens that reads only the diff. In mixed and Gemini modes a third lens (cold-Codex or cold-Gemini), pre-obtained by the orchestrator as an unanchored diff review from a different model family, joins them; Claude mode has the anchored and cold-Claude lenses only. The foreman writes this single consolidated artifact and verdict.
+**Scope:** Full — base `main` — reason: Round 1 (initial review). The numbered cold-Codex archive header is the machine-readable record.
 
-The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change.
-
-**Scope:** Full — base `<baseBranch>` — reason: Round 1 (initial review)
+Lenses: anchored Claude (approve), cold-Claude (approve), cold-Codex (one P2). All three returned in charter format.
 
 ## Stage 1 — Spec Compliance (gate)
 
 ### Validation Gate
 
-Did the implementer's `handoff.md` pass all applicable checks?
-
-- [ ] Validation Outcomes table has no `Fail` results
-- [ ] All checks required by the spec's "Validation Required" section were run
-- [ ] No required checks were skipped without justification
-- [ ] Red-first evidence recorded for each red-first AC (Red-First Evidence row against pre-fix code, a [wrong-premise] Blocker, or the environment-bound escape's outcome)
-- [ ] Self-Check evidence in the effective record is not contradicted by the diff
+- [x] Validation Outcomes table has no `Fail` results, except the `npm test` row labeled `Fail – unrelated`. It names failures in the ship/worktree fixture suites, outside Affected Files.
+- [x] All checks required by the spec's "Validation Required" section were run
+- [x] No required checks were skipped without justification
+- [x] Red-first evidence: none required (prompt refactor, no red-first AC)
+- [x] Self-Check evidence is not contradicted by the diff
 
 ### Acceptance Criteria Check
 
-Cross-reference **every** AC from the spec. Missing an AC from this table is itself a Stage 1 failure.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Pass / Fail / Partial | ... |
-| AC-2: ... | Pass / Fail / Partial | ... |
+| AC-1 | Pass | The AC grep on `implement.md` returns no matches. |
+| AC-2 | Pass | All verbatim phrases are present; no diff hunk falls inside the Red-First or `{{#selfCheck}}` blocks. |
+| AC-3 | Pass | The Validation Required pointer and the `docs/architecture.md` §Validation pointer are present; the old N/A clause is gone. |
+| AC-4 | Pass | The flakiness paragraph keeps its contract and is shorter (53 words vs 129). |
+| AC-5 | Pass | `promptImplementResume` points at each spec's Validation Required section; "included below" is gone. |
+| AC-6 | Pass | The AC grep on `qa.md` returns no matches. |
+| AC-7 | Pass | The Write-tool and Bash-tool clauses are present. |
+| AC-8 | Pass | The breaking-change line, the entry-text-only rule and the human-finalizes line are kept. |
+| AC-9 | Pass | The literal `## Judgment Calls to Confirm` heading and the product-level qualifier are in step 1. |
+| AC-10 | Pass | The spec-intent check is present, with unconfirmed items routed to Human Verification Required. |
+| AC-11 | Pass | `Code is Canonical` appears once, on the Docs freshness first line inside `{{#docsEditable}}`. |
+| AC-12 | Pass | The gate-contract phrases survive. |
+| AC-13 | Pass | Only the shared-helper bullet remains; later foreman content is unchanged. |
+| AC-14 | Pass | The AC grep returns no matches. |
+| AC-15 | Pass | The patterns.md section is now its own canonical home; the Trigger Table row and suppression paragraph are unchanged. |
+| AC-16 | Pass | Both changelog skill copies match. |
+| AC-17 | Pass | The removed-phrase assertions are now `doesNotMatch`; the kept-phrase assertions are unchanged. |
+| AC-18 | Pass | The test file is deleted and has no remaining references. |
+| AC-19 | Pass | No deleted rule was relocated into docs. |
+| AC-20 | Pass | Only the allowed golden key families changed. |
+| AC-21 | Pass (handoff claim) | The anchored lens did not rebuild; the handoff reports a reproducible SHA-256 and `dist/` carries matching changes. |
 
 ### Dropped Sections Check
 
-- [ ] Non-goals respected (no out-of-scope work)
-- [ ] Known Risks addressed or documented as accepted
-- [ ] Human Test Plan is satisfiable by the implementation
+- [x] Non-goals respected
+- [x] Known Risks addressed or documented as accepted
+- [x] Human Test Plan is satisfiable by the implementation
 
 ### Stage 1 Verdict
 
-- [ ] **Pass** — proceed to Stage 2
-- [ ] **Fail** — skip Stage 2, final verdict below is `Changes requested`
+- [x] **Pass**
+- [ ] **Fail**
 
-> If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch.
-
-## Stage 2 — Code Quality (only if Stage 1 passed)
+## Stage 2 — Code Quality
 
 ### Summary
 
-One paragraph: overall code quality of the implementation.
+The diff is a clean prompt trim. Every contract a parser or gate keys on survives, the restatements were updated, and the tests were converted as specified. The only surviving issue is a cosmetic formatting nit.
 
 ### Findings
 
 #### Correctness Bugs
 
-> Items that will cause incorrect behavior if shipped.
+(none)
 
-(none / list items)
+#### Nits
 
-#### Risk / Guardrails
-
-> Items that could cause problems under certain conditions or violate repo conventions.
-
-(none / list items)
-
-#### Optional Cleanup / Nit
-
-> Style, naming, or minor improvements. Not blocking.
-
-(none / list items)
-
-#### Spec Gaps
-
-> Things the implementer had to guess at because the spec was ambiguous, silent, or wrong. If a surviving finding's root cause is the spec rather than the code, the final verdict is `spec_gap`.
-
-(none / list items)
+- **Missing blank lines around the Lint & Type Safety block** — `src/orchestrator/prompts/templates/implement.md:27-29` (flagged by 2 lenses: anchored, cold-Claude). I read the file and confirmed it. The header, the suppression line and the `**Bug/Flake-Fix Red-First Checkpoint**` header are on consecutive lines. The base file had a blank line before the Red-First header. Markdown renders the Red-First header as inline bold in the same paragraph as the lint rule. The agent still sees the text, and the Red-First block itself is byte-identical, so AC-2 holds. Altitude: code-bug, low severity, cosmetic. Not blocking. A blank line before `**Bug/Flake-Fix Red-First Checkpoint**` and one before the suppression line would fix it.
+- **No fallback when a spec lists no checked Validation Required rows** — `src/orchestrator/prompts/templates/implement.md:~43` (anchored and cold-Claude, low confidence). The spec accepts this under Known Risks and Judgment Calls; the code_review pre-flight still blocks a spec with no checked row. No action.
 
 ### Dismissed Cold Findings
 
-> Cold-lens findings dropped after verification. Use `Dismissed (cold-Claude): <finding> - <reason>` or use `Dismissed (cold-Codex): <finding> - <reason>` in mixed mode and `Dismissed (cold-Gemini): <finding> - <reason>` in Gemini mode. Include the reason; verified cold findings are not dismissed merely for being off-AC.
+- Dismissed (cold-Codex): [P2] the Trigger Table row for Lint / TS suppression / `any` still points to `implement.md` (`docs/patterns.md:24`; Codex cited line 100, but the row is at 24). The spec's Judgment Calls say to leave that row unchanged. Its third column is the key file for path-scoped pitfall injection, and `tests/pitfalls.test.ts` pins it. The row's key file does not claim the policy lives there. The section header, the thing that did claim a home, was updated (AC-15). Re-keying would widen pitfall injection, which the spec decided against.
+- Dismissed (cold-Claude): the `any`/`unknown` guidance is now only optionally read by the implementer. This is the deliberate trade-off recorded in Judgment Calls and Known Risks.
+- Dismissed (cold-Claude): the `doesNotMatch` assertions are weaker than presence assertions. This is the conversion AC-17 specifies, and the deleted matrix-sync test is redundant with `npm run sync-templates:check`.
+- Dismissed (cold-Claude): the sibling-site sweep found no stale restatements, so there is nothing to act on.
+- Dismissed (cold-Claude): the predicate-gated check depends on a committed-diff block that some prompt variants omit. This is low confidence, and the spec's AC-3 wording was followed as written.
 
-(none / list items)
+### Full-Send Scope Judgment
+
+Not applicable: no files changed outside Affected Files.
 
 ## Final Verdict
 
-- [ ] **Approved** — ship as-is
-- [ ] **Approved with nits** — ship after addressing optional items (or not)
-- [ ] **Changes requested** — must address Stage 1 failures or Stage 2 correctness/risk items before shipping
-- [ ] **Spec gap** - root cause is the spec, not the code; halt for human instead of routing to implement
-
----
-
-<!--
-On re-review, append below this line:
-
-Heading rule for ANY append to this file: only real review rounds may use a
-`## Round N` heading. The verdict parser scopes to the latest `## Round` body —
-an administrative block (pre-flight rejection, halt note, audit stamp) headed
-`## Round …` with no verdict checkbox makes the parser return no verdict and
-breaks routing. Administrative appends use a non-Round heading (e.g.
-`## Pre-Flight Rejection (round N)`) and omit the verdict checkbox entirely.
-
-## Round N — verifying iteration N-1's response to round N-1
-
-**Scope:** Full | Delta — base `<baseBranch or prevSHA>` — reason: <trigger reason, or "delta">
-
-### Stage 1 — Acceptance Criteria Re-Check
-
-Re-fill this table with every AC from spec.md against the latest code. Earlier AC tables were snapshots of earlier iterations, not reusable proof. ACs whose relevant code paths did not change may be marked `Met (unchanged from round N-1)` with a one-line evidence pointer.
-
-| AC | Status | Notes |
-|---|---|---|
-| AC-1: ... | Met / Partial / Not Met | ... |
-| AC-2: ... | Met / Partial / Not Met | ... |
-
-### Verifying Round N-1 findings
-
-- _correctness bug:_ "<one-line summary>" → addressed (file:line; AC-N now Met in table above) ✓ / still open / no longer relevant
-- _risk/guardrail:_ ... → ...
-
-### New findings (only NEW issues introduced by Iteration N's changes)
-
-(none / list)
-
-### Verdict for this round
-
 - [ ] Approved
-- [ ] Approved with nits
+- [x] Approved with nits
 - [ ] Changes requested
 - [ ] Spec gap
-
-> Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
--->

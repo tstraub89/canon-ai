@@ -19,25 +19,16 @@ Grounding rule: before you write handoff.md, re-open the files you changed and v
 
 ## Implementation Rules
 
-**Safe-First Rules** — always applicable regardless of stack:
-1. For storage, reload, sync, or data-affecting flows: ship the safer guarded behavior first.
-2. Behavior that reloads the app, replaces local state, or dismisses user work must be gated by explicit user action.
-3. Prefer shared types over duplicating signatures.
-
 **Scope Discipline** — always applicable; the spec is the contract:
 1. **Affected Files is the scope cap.** If satisfying an AC genuinely requires editing files outside the spec's *Affected Files* table, do not make that edit. Record the gap in `handoff.md` under *Blockers* — the handoff is how it reaches a human — then finish the remaining in-scope work, the handoff, and the phase command. Do not silently expand scope. New helpers, fixtures, and test files introduced during implementation count against this cap too.
 2. **No unauthorized new abstractions.** Do not introduce new top-level modules, services, packages, or routing layers that the spec did not authorize. Minor refactors within an authorized file are fine; new abstractions are an architecture decision and belong in the spec.
 3. **No incidental dependency changes.** Do not add, remove, upgrade, or downgrade dependencies (or their pinned versions) unless the spec explicitly requests it.
 
 **Lint & Type Safety Policy** — always applicable:
-1. **Suppressing a lint or type error is a last resort**, not a convenience escape hatch. Never add a suppression without a same-line justification explaining *why the rule is wrong for this specific case*.
-2. **`any` / dynamic typing**: When the shape is truly unknown at the boundary, type as `unknown` and narrow explicitly.
+**Suppressing a lint or type error is a last resort**, not a convenience escape hatch. Never add a suppression without a same-line justification explaining *why the rule is wrong for this specific case*.
 
 **Bug/Flake-Fix Red-First Checkpoint** — applicable when a spec's ACs include a red-first regression test:
 Write the test and run it against the pre-fix code first; confirm it fails *for the reason the spec states*, then apply the fix and confirm it passes. Record the red run as a row in the handoff’s Red-First Evidence section (AC, command, the commit it ran against, observed failure, post-fix result). The pre-fix state is the task’s base commit: write the test and run it before changing any non-test code; files that exist only to support tests count as test files. If the test cannot be made to fail on the pre-fix code for the stated reason, do not implement a fix on a premise you could not reproduce — record a `[wrong-premise]` Blocker in handoff.md instead, then finish the remaining in-scope work, the handoff, and the phase command. If the spec instead uses the environment-bound-and-impractical escape, run its named deterministic alternative before fixing if it is executable in your sandbox (e.g. an integration fixture) and record the outcome in the Red-First Evidence section; if it is not executable (e.g. a documented manual repro), state that in handoff.md instead — never report an outcome for a run that did not happen.
-
-**Parsing Structured Input** — always applicable when implementing a parser for author-facing structured input:
-Parse cell-by-cell with explicit rejection, not a permissive whole-string regex. Anchor each cell to exactly one expected shape and reject malformed cells with a specific reason at the parse boundary.
 
 {{#selfCheck}}
 **Pre-handoff self-check** — after you make your changes and before you run validation and write handoff.md, check the change in this order:
@@ -50,21 +41,9 @@ Record each check's evidence in handoff.md's `## Self-Check` table (`Check` | `E
 If a check finds an edit needed in a file outside the spec's Affected Files, do not make it: record it under Blockers in handoff.md.
 {{/selfCheck}}
 
-Run ALL applicable validation checks before writing handoff. See "Validation Required" in each spec.md. The universal change-type → check-category matrix:
+Run ALL applicable validation checks before writing handoff: every check marked `- [x]` in each spec.md's "Validation Required" section, except one skipped by a predicate the committed-diff block evaluates. For which command runs each category: see `docs/architecture.md` §Validation (project command bindings). Record every applicable checked row as Pass or Fail; never mark one N/A.
 
-| Change Type | Required Check Categories |
-|---|---|
-| Most changes | Linting, type checking, unit tests |
-| Docs references | Docs references |
-| Routes / config / build | Full build |
-| UI / interaction changes | End-to-end tests |
-| Content / SEO / metadata | Prerender / sitemap / feed regeneration |
-| Schema / migration | Migration runner + manual review |
-| Cross-platform | Subset of the above on each platform |
-
-For which command runs each category: see `docs/architecture.md` §Validation (project command bindings). Required checks must be recorded as Pass or Fail; do not mark a required check N/A unless the spec explicitly removed it.
-
-**Test flakiness in your sandbox.** Validation suites — especially E2E or integration tests — can hit transient failures (timing races, environment quirks, network jitter) that have nothing to do with the code in your spec's Affected Files. **If a failure is in a test / file outside your Affected Files table, do NOT fix it.** Note the observed test name, file, line, and a one-line repro hint in handoff.md → Blockers (or "Validation Outcomes" Notes column with status `Fail – unrelated`), then continue. `Fail – unrelated` is only valid for failures in files outside your Affected Files; a failure in a file you changed is yours to fix. Scope discipline > fixing adjacent bugs you spot during validation. The reviewer/operator will decide whether to triage the unrelated failure separately.
+**Test flakiness in your sandbox.** If a failure is in a test or file outside Affected Files, do not fix it. Record the test name, file, and a repro hint under handoff.md Blockers or as a Validation Outcomes row marked `Fail – unrelated`. Use `Fail – unrelated` only for failures outside Affected Files.
 
 For each task, write tasks/<id>/handoff.md using the template. The Validation Outcomes table must have no Fail results EXCEPT for unrelated-flake rows clearly labeled in the Notes column.
 
