@@ -41,6 +41,8 @@ export function makeGitFixture(dir: string, initialFiles: Record<string, string>
     execFileSync('git', ['clone', originDir, localDir], { stdio: 'ignore' });
     gitIn(localDir, 'config', 'user.email', 'test@example.com');
     gitIn(localDir, 'config', 'user.name', 'Test User');
+    // Pin pull's merge mode so a global `pull.rebase true` can't change how ship's pull behaves here.
+    gitIn(localDir, 'config', 'pull.rebase', 'false');
     gitIn(localDir, 'checkout', '-b', 'main');
     fs.writeFileSync(path.join(localDir, 'README.md'), '# fixture\n', 'utf8');
     fs.writeFileSync(
@@ -639,7 +641,9 @@ export function assertWorktreeShipRefused(f: Fixture, before: string[], result: 
 }
 
 export async function withShipTempDir(prefix: string, run: (dir: string) => Promise<void>): Promise<void> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    // realpath: git shims compare the child's $PWD (always resolved) with fixture
+    // paths, which on macOS would otherwise carry the /var -> /private/var symlink.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     try {
         await run(dir);
     } finally {
@@ -656,7 +660,10 @@ export function useWorktreeShipTestRunner() {
     let bundleDir: string;
     before(async () => {
         const { build } = await import('tsup');
-        bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-bundle-'));
+        // realpath: on macOS os.tmpdir() is a symlink (/var -> /private/var), and
+        // run-task's main-module guard compares import.meta.url (resolved) with
+        // argv[1] (as given), so a symlinked bundle path never runs main().
+        bundleDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canon-ship-bundle-')));
         fs.writeFileSync(path.join(bundleDir, 'package.json'), '{"type":"module"}');
         await build({
             config: path.join(WORKTREE_ROOT, 'tsup.config.ts'),
