@@ -1,157 +1,99 @@
 # Implementation Handoff: trim-phase-prompt-method-text
 
-> Author: implementer | Spec: `tasks/trim-phase-prompt-method-text/spec.md` | Plan: `tasks/trim-phase-prompt-method-text/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
+> Author: Codex | Spec: `tasks/trim-phase-prompt-method-text/spec.md` | Plan: `tasks/trim-phase-prompt-method-text/plan.md`
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
-
-## Canon Governance
-
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
-| Field | Source |
-|---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-The Codex CLI row applies in mixed mode. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+| `src/orchestrator/prompts/templates/implement.md` | Removed method-only instructions and the inline validation matrix; redirected validation requirements to checked rows in each spec; shortened unrelated-flake guidance. |
+| `src/orchestrator/prompts/index.ts` | Updated the implement-resume validation pointer. |
+| `src/orchestrator/prompts/templates/qa.md` | Shortened tool guidance, removed redundant release/checklist/output/ownership blocks, and folded retained guidance into the relevant steps. |
+| `src/orchestrator/prompts/templates/code-review-foreman.md` | Removed three Rules of Thumb bullets; retained the shared-helper rule verbatim. |
+| `dist/orchestrator/run-task.js` | Rebuilt prompt bundle. |
+| `tests/run-task-prompts.test.ts` | Updated relocation assertions for removed prompt text. |
+| [tests/validation-matrix-sync.test.ts](tests/validation-matrix-sync.test.ts) | Deleted redundant matrix-copy test. |
+| `tests/run-task-prompts.golden.json` | Regenerated affected implement, QA, and code-review prompt goldens; no other key families changed. |
+| `docs/architecture.md` | Identified `.canon/templates/spec.md` as the only home of the validation category matrix. |
+| `README.md` | Corrected matrix and implement-prompt guidance descriptions. |
+| `docs/codebase-map.md` | Updated QA prompt description and removed the deleted test row. |
+| `docs/patterns.md` | Made this section the canonical home for lint and type-safety guidance. |
+| `.claude/skills/canon-changelog/SKILL.md`, `templates/.claude/skills/canon-changelog/SKILL.md` | Clarified that QA proposes changelog entry text and the separate version-bump commit belongs to the release skill. |
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+Trim method-only and duplicate instructions from the implement, QA, and code-review foreman prompts while preserving parser and reviewer contracts. The validation matrix now has one canonical copy in the spec scaffold, and prompt tests and documentation reflect that change.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| None | Implemented the spec and plan as written. | None |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | Removed Safe-First, `any`/`unknown`, Parsing Structured Input, and matrix text. |
+| AC-2 | Met | Required phrases remain; Red-First and `{{#selfCheck}}` blocks match the base bytes. |
+| AC-3 | Met | Checked Validation Required rows and the docs/architecture command-binding pointer are explicit. |
+| AC-4 | Met | Paragraph is 53 words vs. 129 before and retains the outside-scope reporting contract. |
+| AC-5 | Met | Resume prompt points to each spec's Validation Required section. |
+| AC-6 | Met | Specified long QA blocks and warnings are absent. |
+| AC-7 | Met | Write tool directions cover `done.md` and `pr-body.md`; phase command names Bash. |
+| AC-8 | Met | Breaking-change instruction and changelog entry-only/human-finalization directions remain. |
+| AC-9 | Met | Literal Judgment Calls heading and product-level How to Test direction remain in step 1. |
+| AC-10 | Met | QA must confirm spec intent and report anything unconfirmed under Human Verification Required. |
+| AC-11 | Met | Code-is-canonical sentence is on the Docs freshness first line within `{{#docsEditable}}`; existing render test passes. |
+| AC-12 | Met | Remaining QA artifact and gate contracts are unchanged. |
+| AC-13 | Met | Only the shared-helper Rules of Thumb bullet remains, verbatim; later foreman content is unchanged. |
+| AC-14 | Met | Architecture, README, and codebase map descriptions match the new prompt/matrix homes. |
+| AC-15 | Met | Patterns section is canonical; its trigger row and suppression paragraph are unchanged. |
+| AC-16 | Met | Root and template changelog skills match and no longer assign the separate bump commit to QA. |
+| AC-17 | Met | Removed-text assertions are negative; retained assertions and the spec-scaffold matrix assertion remain. |
+| AC-18 | Met | Deleted the redundant test; no remaining references found. |
+| AC-19 | Met | Deleted rules were not relocated into docs. |
+| AC-20 | Met | Only the specified implement, QA, and code-review golden key families changed. |
+| AC-21 | Met | Built bundle is reproducible; a second build produced the same SHA-256. |
 
 ## Edge Cases Considered
 
-- ...
+- Predicate-gated checks are evaluated against the committed-diff block; checked rows without a false predicate run and are recorded as Pass or Fail.
+- QA's Code-is-Canonical sentence remains only in the editable-docs branch and on the first physical line of the Docs freshness bullet.
+- The removed phrase assertion was checked red by temporarily restoring `Parse cell-by-cell with explicit rejection`; the focused relocation test failed on its `doesNotMatch` assertion, then passed after the temporary phrase was removed.
+- The golden diff changed only `promptImplement_fresh`, `gemini_implement`, `promptQa`, `promptQa_withTemplate`, `gemini_qa`, and the `promptCodeReview_*`, `claude_code_review_*`, and `gemini_code_review_*` keys.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- None. The full-suite failure is outside the Affected Files and is recorded in Validation Outcomes as unrelated.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| None — no red-first ACs | | | | |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `tests/run-task-prompts.test.ts` relocation assertions now require removed strings to be absent. Temporarily restoring `Parse cell-by-cell with explicit rejection` made the assertion fail with `doesNotMatch`; removing it restored the pass. The 83-test prompt file passed, including the unchanged Docs freshness render check and structural relocation test. Goldens are regenerated snapshots. |
+| Restatement sweep | Searched the prompt templates, resume builder, docs, test references, and both changelog skill copies for the removed method text and matrix/prompt-home claims. Updated all in-scope hits in `docs/architecture.md`, `README.md`, `docs/codebase-map.md`, `docs/patterns.md`, and the skill pair; no required out-of-scope edit remained. Confirmed the validation-matrix-sync reference grep is empty. |
+| Sibling parity | Reviewed fresh/resume implement prompt paths and provider/render variants through the shared templates. The fresh/resume builder uses the same validation section pointer; Claude/Gemini and QA template variants are covered by the regenerated allowed goldens and the prompt test suite. No new guard or branch was added. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run lint` | Pass | Re-run against final source. |
+| `npm run type-check` | Pass | Re-run against final source. |
+| `npm test` | Fail – unrelated | 131 failures in the out-of-scope ship/worktree fixture suites (2,383 passed, 2 skipped). Representative: `tests/run-task-ship-worktree-state-2.test.ts:72`, “red-first AC-5: external merge gates and archives from the synchronized base,” expected nonzero but received exit 0; related fixture failures include `tests/run-task-ship-worktree-state.test.ts:311` receiving empty output where a symlink mode was expected. Repro: `npm test`. Repeated with the same counts. |
+| `npm run build` | Pass | Only `dist/orchestrator/run-task.js` changed; a subsequent clean build left its SHA-256 unchanged. |
+| `npm run docs-refs-check` | Pass | Re-run against final source and docs. |
+| `npm run sync-templates:check` | Pass | Root and generated skill mirror are in sync. |
 
 ## Ready for Review
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
-
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
-
-### Changes
-
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
-| File | What Changed |
-|---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
-
-### Findings addressed
-
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
-
-### AC deltas (if any)
-
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
-
-### Self-Check
-
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
-| Check | Evidence |
-|---|---|
-
-### Re-run validation (only checks that re-ran)
-
-| Check | Result | Notes |
-|---|---|---|
-| `<lint>` | Pass | |
--->
+- [x] All spec ACs met (see AC Coverage table above)
+- [ ] All applicable validation checks pass (full test suite has the unrelated failures above)
+- [x] All deviations from plan documented with rationale
