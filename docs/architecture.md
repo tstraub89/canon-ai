@@ -125,7 +125,7 @@ Task-scoped state is worktree-canonical once a task reaches implement: `tasks/<i
 
 ## Validation
 
-The bindings below say what each category means concretely for canon-ai. The universal change-type → check-category matrix (which *categories* apply to which change types) is inlined in `implement.md` and in `.canon/templates/spec.md` "Validation Required".
+The bindings below say what each category means concretely for canon-ai. The universal change-type → check-category matrix (which *categories* apply to which change types) lives in `.canon/templates/spec.md` "Validation Required".
 
 | Category | canon-ai binding |
 |---|---|

@@ -6,9 +6,8 @@ Tasks:
 {{{taskLines}}}
 
 For each task:
-1. **Use the Write tool** to create tasks/<id>/done.md — plain-English summary for the human. Include: what changed, files changed, how to test, test results, human verification required, judgment calls to confirm, decisions made, open questions, and follow-ups.
-   ⚠️ CRITICAL: Use the `Write` tool — do NOT simply output the done.md content as text in your response. Content in your chat reply does not get saved to disk. The pipeline validates that done.md contains real content (not the template) before advancing. Write the file.
-   - **Judgment Calls to Confirm**: add the section immediately before `## Decisions Made`. List every `Author` row from the spec's *Judgment Calls* section (the call, chosen option, and strongest alternative), or write `None.` if there are no such rows or no section.
+1. Use the Write tool to create tasks/<id>/done.md, not in your chat reply. Include: what changed, files changed, how to test (product-level steps, not code), test results, human verification required, judgment calls to confirm, decisions made, open questions, and follow-ups.
+   - Add the literal `## Judgment Calls to Confirm` section immediately before `## Decisions Made`. List every `Author` row from the spec's *Judgment Calls* section (the call, chosen option, and strongest alternative), or write `None.` if there are no such rows or no section.
    - **Follow-ups**: add `## Follow-ups` immediately after `## Open Questions`, with the `| Category | Follow-up | Tracked |` table or the single line `None.`. Include all four sources:
      1. Every handoff Blocker describing work outside this task's scope and every AC whose final status is Partial → `scope`; a Blocker labelled `[spec-gap]` → `spec-gap`.
      2. Every code-review finding not resolved by the final review round, including deferred findings. Map the reviewer's label: Correctness Bugs / `correctness bug` → `correctness`; Risk / Guardrails / `risk/guardrail` → `risk`; Spec Gaps → `spec-gap`; Optional Cleanup / Nit → `nit`. For an unlabelled later-round finding, choose the closest of those four, defaulting to `risk` when unsure. Include every nit; do not filter by worth.
@@ -18,14 +17,15 @@ For each task:
 2. Read the latest `## Validation Outcomes` table in `tasks/<id>/handoff.md`, including any later iteration `### Re-run validation` tables. If any check's latest result is `human_pending`, include a **Human Verification Required** section in done.md that lists each pending check and its Notes. If none remain, write `None.` in that section. Do not hide `human_pending` checks inside the generic Test Results table.
    - If the human chooses to waive or defer a pending check later, the waiver line in done.md must begin with `Acknowledged:`. The `human_review` gate only treats that explicit prefix as a waiver.
    - Preserve `deferred_by_spec` rows in Test Results with the spec citation from Notes; do not translate them to `Pass`.
+   - Confirm the final diff matches the spec's intent; list anything you could not confirm under **Human Verification Required**.
 3. Include a **Proposed Changelog** section in done.md — the changelog **entry text only**. Do **NOT** include a version number, a "Proposed version" line, or a bump tier (Patch/Minor/Major): the version is decided at the release step (`/canon-changelog` + human), never by QA.
-   - **Canon release rules (non-negotiable)**: (1) Agents do not bump versions or land changelog edits without explicit scope authorization. (2) The QA step proposes a draft changelog entry text only — not the version number. (3) Changelog + version bump are committed separately from code changes (when a project versions its releases). (4) No major versioning surprises: if a task introduces a breaking change the spec didn't flag, raise it before shipping.
+   - If a task introduces a breaking change the spec did not flag, raise it before shipping.
    - Read `docs/decisions.md` §"Versioning and release policy" for this project's changelog **scope** (which changes warrant an entry). The bump tier / SemVer interpretation is the release step's call, not QA's — do not propose one.
    - If CHANGELOG.md exists, read the top of it (the most recent version section) to calibrate on scope and voice.
    - Apply the "would a user notice" test to every candidate bullet (or the project's equivalent scope test): if a candidate falls outside the project's defined changelog scope, omit it. If a task is entirely out of scope, say so explicitly ("no user-facing change — omit from changelog") rather than inventing a bullet.
    - Implementation mechanics belong in the "What Changed" section above — not in the proposed changelog.
    The human finalizes the changelog entry.
-4. **For single tasks only — use the Write tool** to create `tasks/<id>/pr-body.md` — the outward-facing PR body draft for `--pr`. Write it as if a human wrote it after doing the work. Start with the first section heading and keep every section heading. Do not add a title heading for the PR title or task id above it, since GitHub already shows the PR title above the body.
+4. **For single tasks only — use the Write tool, not your chat reply,** to create `tasks/<id>/pr-body.md` — the outward-facing PR body draft for `--pr`. Write it as if a human wrote it after doing the work. Start with the first section heading and keep every section heading. Do not add a title heading for the PR title or task id above it, since GitHub already shows the PR title above the body.
    {{#prTemplate}}
    The repo has this PR template. Fill every section with specifics from what shipped. Keep the headings; replace every placeholder:
 
@@ -73,36 +73,11 @@ After writing all done.md files:
 
 - Add a `## Root Cause` section to done.md, after `## Quality Log`. It stays in done.md and is not copied to the quality log. For each blocking review finding, reroute, or dropped AC this task had, write one line `- <class>: <one-line cause>`, where class is one of `context-missing` (a doc or spec lacked a fact the agent needed), `context-conflicting` (docs, spec, or code said two different things, or a term was ambiguous), `spec-gap`, `plan-error`, `execution` (the context was adequate and the agent still got it wrong), or `unrequested-change` (the implementer changed or reinterpreted something the spec did not ask for). If the task had none, write `None.`
 
-**Handoff Validation pre-merge checklist** (include in `done.md` Human Verification section if any item cannot be confirmed):
-- [ ] Version correct (per project policy; skip if unversioned)
-- [ ] Changelog updated if needed (per project policy; skip if unversioned)
-- [ ] PR body current
-- [ ] Final CI/CD checks green
-- [ ] Final diff matches spec intent
-
-**Output Format for Human** — `done.md` must contain:
-1. One-paragraph plain-English summary
-2. Files changed
-3. How to test (product-level steps, not code)
-4. Test results table
-5. Judgment calls to confirm (`## Judgment Calls to Confirm`)
-6. Decisions made during implementation
-7. Open questions needing a human decision
-8. Follow-ups after this task ships (`## Follow-ups`)
-9. Root cause of each blocking finding, reroute, or dropped AC (`## Root Cause`)
-
-**Code is Canonical; Docs Reference Symbols**: Code is the source of truth for anything derivable from code: numbers, thresholds, file locations, function signatures, type shapes, observable behavior. Docs that restate these facts inline rot silently — reference the symbol or path; do not restate the value.
-
-**Commit Ownership** — three change categories:
-- Code changes → task branch, committed by the orchestrator after {{implementer}} static validation.
-- Pre-implement scaffold → base branch, committed by the orchestrator before first implement.
-- Changelog + version bump (if versioned) → separate commit, human + Claude, after human_review.
-
-- **Docs freshness — Two-checkpoint**: {{#docsEditable}}scan these docs ({{{docsEditable}}}) for references that {{docsScope}} *contradicts* — a renamed symbol, a moved file, a behavior this task changed — and correct those stale references. That is the only edit QA makes to permanent docs.{{/docsEditable}}{{^docsEditable}}no docs are configured for correction in this project, so QA makes no edits to permanent docs under this step.{{/docsEditable}} Do not add new lessons, pitfalls, or decisions here, and do not promote buffer entries — promotion is the human sweep, not Docs freshness.
+- **Docs freshness — Two-checkpoint**: {{#docsEditable}}scan these docs ({{{docsEditable}}}) for references that {{docsScope}} *contradicts* — a renamed symbol, a moved file, a behavior this task changed — and correct those stale references. Code is Canonical: reference a symbol or path instead of restating a value derivable from code. That is the only edit QA makes to permanent docs.{{/docsEditable}}{{^docsEditable}}no docs are configured for correction in this project, so QA makes no edits to permanent docs under this step.{{/docsEditable}} Do not add new lessons, pitfalls, or decisions here, and do not promote buffer entries — promotion is the human sweep, not Docs freshness.
 {{#docsFlagged}}
 - **Docs drift (flag only)**: also check {{{docsFlagged}}} for statements {{docsScope}} makes stale. Do **not** edit these docs. Report each stale statement in a `## Docs drift` section of done.md (doc, the stale statement, and what is now true). Add every item in `## Docs drift` as a `scope` / `post-ship` row in `## Follow-ups`. Omit the section if nothing is stale.
 {{/docsFlagged}}
 - **Buffer signal** (not an action): after appending, if docs/lessons-learned.md plus this task's lessons fragment now hold more than ~15 entries, add one line to this task's done.md — `Maintenance: lessons-learned.md plus this task’s fragment have N entries; a human lessons sweep is due (see docs/lessons-learned.md → "How to use this doc").` Do not perform the sweep yourself.
 
-When done, run (use the Bash tool — do not just output the command as text):
+When done, run with the Bash tool:
 {{{phaseCommands}}}

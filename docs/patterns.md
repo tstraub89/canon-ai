@@ -97,7 +97,7 @@ For breaking changes (renames, type changes), also: add a migration shim that de
 
 ### Lint & Type Safety Policy
 
-> Always-applicable rules. *(Canonical home is the `implement` prompt template (`src/orchestrator/prompts/templates/implement.md`); reproduced here for convenience when a contributor is reading patterns mid-task.)*
+> Always-applicable rules. This section is the canonical home; the implement prompt carries only the lint-suppression rule.
 
 Suppressing lint or type errors is a last resort, not a convenience escape hatch. Each suppression hides a diagnostic that exists to catch real bugs.
 
