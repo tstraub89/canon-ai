@@ -179,3 +179,11 @@ A doctor test mixed two legs: a Claude-mode check the spec required on every pla
 *(date 2026-12-02, source: gemini-provider)*
 
 A rule in `docs/patterns.md` said a code_review diff naturally excludes task artifacts, because they stay uncommitted until the QA-end commit. That holds on the first pass only. A `--reroute` after QA leaves the artifacts committed inside the next review range, so a cold reviewer given the raw diff sees the spec and handoff. Four review rounds then found the same leak at new sites: the cold file list, the cold diff command, two cold-Claude retrieval commands, and the injected diffs. Each per-site fix moved the gap. Prevention: when a rule depends on a workflow ordering (here, when a file gets committed), list the paths that can reach the diff under each route, not only the normal one, and put the exclusion in one shared helper that every spec-blind diff surface calls. Grep for each surface (`git diff`, `getScopedDiffInRange`, retrieval commands in templates) before writing the per-site fix. Canonical example: the `:(top,exclude)tasks` pathspec in the cold-Gemini renderer in `src/orchestrator/prompts/index.ts`.
+
+---
+
+### When a rule's canonical home moves, re-point every index row that names the old file
+
+*(date 2026-12-15, source: trim-phase-prompt-method-text)*
+
+This task moved the Lint & Type Safety rule's canonical home into the `docs/patterns.md` section and cut the implement prompt's copy. It updated the section text and the restatements it could see, but left the Trigger Table row keyed to `implement.md`, so an index lookup for `any` still points at a prompt that no longer carries the rule. The cold review flagged it as P2 and the foreman dismissed it, because the row's key file also drives pitfall injection and a test pins it. The dismissal is defensible, but it leaves a stale pointer. Prevention: when a rule's home moves, grep the trigger and index tables for the old file name, not just the section text. Then either re-point the row or record in the spec's Judgment Calls why it stays. Canonical example: the Lint / TS suppression / `any` row in the Trigger Table of `docs/patterns.md`.

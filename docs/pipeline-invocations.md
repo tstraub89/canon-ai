@@ -1880,3 +1880,14 @@
 | 2026-12-02T17:41:36.763Z | gemini-provider | code_review | claude:code-review-anchored | claude-opus-5-5 | 3 | 344.8s | 5020361 | ok | - |
 | 2026-12-02T17:41:36.769Z | gemini-provider | code_review | claude:code-review-cold | claude-opus-5-5 | 3 | 362.8s | 11742500 | ok | - |
 | 2026-12-02T17:50:36.238Z | gemini-provider | qa | claude | claude-haiku-5-5 | 0 | 304.8s | 3413346 | ok | medium |
+| 2026-12-15T02:38:04.930Z | trim-phase-prompt-method-text | spec_review | codex | gpt-6-luna | 0 | 101.9s | 393419 | ok | high |
+| 2026-12-15T02:38:49.918Z | trim-phase-prompt-method-text | spec | claude | sonnet | 0 | 44.8s | 976790 | ok | medium |
+| 2026-12-15T02:40:21.303Z | trim-phase-prompt-method-text | spec_review | codex | gpt-6-luna | 1 | 91.3s | 921257 | ok | high |
+| 2026-12-15T19:00:45.389Z | trim-phase-prompt-method-text | plan | claude | sonnet | 0 | 80.6s | 1646648 | ok | medium |
+| 2026-12-15T19:12:47.090Z | trim-phase-prompt-method-text | implement | codex | gpt-6-luna | 0 | 719.6s | 4220991 | ok | high |
+| 2026-12-15T19:15:45.375Z | trim-phase-prompt-method-text | code_review | codex | gpt-6-luna | 0 | 150.1s | - | ok | high |
+| 2026-12-15T19:17:29.937Z | trim-phase-prompt-method-text | code_review | claude | sonnet | 0 | 104.5s | 937318 | ok | medium |
+| 2026-12-15T19:17:29.942Z | trim-phase-prompt-method-text | code_review | claude:code-review-cold | claude-sonnet-5-5 | 0 | 23.7s | 506731 | ok | - |
+| 2026-12-15T19:17:29.946Z | trim-phase-prompt-method-text | code_review | claude:code-review-anchored | claude-sonnet-5-5 | 0 | 61.1s | 1550108 | ok | - |
+| 2026-12-15T19:19:09.937Z | trim-phase-prompt-method-text | qa | claude | claude-haiku-5-5 | 0 | 99.1s | 1183919 | ok | medium |
+| 2026-12-15T19:19:24.809Z | trim-phase-prompt-method-text | qa_fixup | claude | claude-haiku-5-5 | - | 14.1s | 769255 | ok | medium |

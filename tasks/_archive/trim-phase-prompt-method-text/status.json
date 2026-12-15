@@ -1,7 +1,7 @@
 {
   "id": "trim-phase-prompt-method-text",
   "title": "Trim method-only text from the implement, QA and foreman prompts",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-15",
   "updated": "2026-12-15",
   "branch": "task/trim-phase-prompt-method-text",
@@ -60,7 +60,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
