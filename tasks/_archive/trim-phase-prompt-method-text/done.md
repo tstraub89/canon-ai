@@ -84,12 +84,12 @@ Pre-merge items QA cannot confirm yet:
 
 | Category | Follow-up | Tracked |
 |---|---|---|
-| risk | The `docs/patterns.md` Trigger Table row for "Lint / TS suppression / `any`" (line 24) still names `implement.md` as its key file. The cold review flagged it as P2 and the foreman dismissed it. Contributors who look up `any` get a pointer to a prompt that no longer carries the rule. | untracked |
-| nit | `src/orchestrator/prompts/templates/implement.md` (around lines 27–29): no blank lines around the Lint & Type Safety block, so the Red-First header renders inline with the suppression rule. Found by the anchored and cold-Claude lenses; not fixed. | untracked |
-| nit | `src/orchestrator/prompts/templates/implement.md` (around line 43): no fallback when a spec lists no checked Validation Required rows. Accepted in Known Risks; the code_review pre-flight blocks such a spec. The reviewer said no action. | untracked |
-| scope | `npm test` fails in 131 ship and worktree fixture tests outside Affected Files (`Fail – unrelated`). The cause is unverified; it may be the Codex-sandbox issue noted in the lessons buffer. | untracked |
-| observation | Watch the first few QA runs after release for done.md being streamed instead of written, since the long Write-tool warning is gone. The phase gate and single-task salvage are the backstops. | untracked |
-| observation | canon-ai's own TypeScript tasks no longer see the `any`→`unknown` rule unless they touch its key file. Revisit if code review starts catching stray `any` values. | untracked |
+| risk | The `docs/patterns.md` Trigger Table row for "Lint / TS suppression / `any`" (line 24) still names `implement.md` as its key file. The cold review flagged it as P2 and the foreman dismissed it. Contributors who look up `any` get a pointer to a prompt that no longer carries the rule. | dropped |
+| nit | `src/orchestrator/prompts/templates/implement.md` (around lines 27–29): no blank lines around the Lint & Type Safety block, so the Red-First header renders inline with the suppression rule. Found by the anchored and cold-Claude lenses; not fixed. | dropped |
+| nit | `src/orchestrator/prompts/templates/implement.md` (around line 43): no fallback when a spec lists no checked Validation Required rows. Accepted in Known Risks; the code_review pre-flight blocks such a spec. The reviewer said no action. | dropped |
+| scope | `npm test` fails in 131 ship and worktree fixture tests outside Affected Files (`Fail – unrelated`). The cause is unverified; it may be the Codex-sandbox issue noted in the lessons buffer. | dropped |
+| observation | Watch the first few QA runs after release for done.md being streamed instead of written, since the long Write-tool warning is gone. The phase gate and single-task salvage are the backstops. | dropped |
+| observation | canon-ai's own TypeScript tasks no longer see the `any`→`unknown` rule unless they touch its key file. Revisit if code review starts catching stray `any` values. | dropped |
 
 ## Quality Log
 
