@@ -6,43 +6,68 @@
 
 | File | What Changed |
 |---|---|
-| `src/orchestrator/main.ts`, `src/task/index.ts` | Pinned all three base pulls to `pull --no-rebase --ff-only origin <base>` and updated the related failure text. |
-| `dist/orchestrator/run-task.js`, `dist/cli/index.js` | Rebuilt bundles from the updated source. |
-| `tests/run-task-ship-worktree-state-2.test.ts`, `tests/task-cli.test.ts` | Added AC-2 through AC-5 regression coverage, updated the old pull shims and AC-21 label, and asserted that both failure shims fired. |
-| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Updated the Base fast-forward command and synchronized its mirror. |
-| `.claude/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | Updated the post-merge-sync symptom command and synchronized its mirror. |
+| `.claude/skills/canon-pipeline/recovery.md` | Updated the post-merge pull command to include `--no-autostash`. |
+| `dist/cli/index.js` | Rebuilt post-merge-sync bundle with the pinned pull argv. |
+| `dist/orchestrator/run-task.js` | Rebuilt orchestrator bundle with the pinned pull argv and A-2 merged-retry guard. |
+| `docs/pipeline-orchestrator.md` | Documented the pinned pull command and the merged-retry keep/discard recovery. |
+| `src/orchestrator/main.ts` | Added `--no-autostash` to both pulls; changed unarchived-edit reporting into a pre-archive refusal for unsafe differing edits. |
+| `src/task/index.ts` | Added `--no-autostash` to post-merge-sync and corrected its comment. |
+| `templates/.claude/skills/canon-pipeline/recovery.md` | Synced mirror of the recovery skill. |
+| `templates/docs/pipeline-orchestrator.md` | Synced mirror of the shipping documentation. |
+| `tests/run-task-ship-worktree-state-2.test.ts` | Added A-1/A-2 red-first regressions; updated pull shims and merged-cleanup expectations affected by A-2. |
+| `tests/run-task-ship-worktree-state.test.ts` | Updated merged-cleanup test to assert refusal preserves omitted task edits while still reporting code edits. |
+| `tests/task-cli.test.ts` | Existing original-pass AC-5 coverage for the post-merge-sync argv; carried forward in the cumulative diff. |
+| `tasks/ship-pull-ignore-user-config/done.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/handoff.md` | Rewritten as the complete current implementation record. |
+| `tasks/ship-pull-ignore-user-config/lessons.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/metrics.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/notes.md` | Existing phase notes, including the reroute mechanism choice. |
+| `tasks/ship-pull-ignore-user-config/plan.md` | Existing plan plus the A-2 mechanism choice and reroute steps. |
+| `tasks/ship-pull-ignore-user-config/pr-body.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/quality-log.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/review-cold-codex-run-1.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/review-cold-codex.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/review-prior-1.md` | Archived prior review supplied for this reroute. |
+| `tasks/ship-pull-ignore-user-config/review.md` | Existing review artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/spec-review.md` | Existing task lifecycle artifact in the cumulative branch diff. |
+| `tasks/ship-pull-ignore-user-config/spec.md` | Human-amended spec for reroute round 1. |
+| `tasks/ship-pull-ignore-user-config/status.json` | Existing task lifecycle artifact in the cumulative branch diff. |
 
 ## Intent & Rationale
 
-All three base pulls now explicitly disable rebase and require fast-forward-only behavior. This prevents `pull.rebase` or `branch.<base>.rebase` from changing ship behavior and ensures a diverged base stops for the existing recovery path. Failure messages name the command canon runs.
+All three base pulls now use `pull --no-rebase --ff-only --no-autostash origin <base>`, so inherited rebase, fast-forward, and autostash settings cannot change the pull outcome. The post-merge error messages and adopter guidance use the same command.
+
+A-2 uses the plan’s mechanism (b): on the merged-live cleanup path, canon refuses before the archive, hook, or worktree teardown if task-folder edits in the live worktree differ from the main checkout. It lists the paths and gives instructions to copy them into the main checkout or deliberately restore/remove them in the worktree. Ignored additions covered by the existing R4 behavior remain allowed, and unreadable worktree state keeps the existing warning path.
 
 ## Deviations from Plan
 
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| None. | The planned argv, tests, documentation updates, and generated bundles were used. | None. |
+| None. | Used the amended plan’s stop-before-teardown mechanism (b), including its ignored-addition exception. | A-2 met. |
 
 ## AC Coverage
 
 | AC | Status | Notes |
 |---|---|---|
-| AC-1 | Met | All three argv lists use `pull`, `--no-rebase`, `--ff-only`, `origin`, and the base. `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` returned no matches. |
-| AC-2 | Met | Added `pull.rebase=true` and `branch.main.rebase=true` variants, both archiving the main-checkout edit successfully. |
-| AC-3 | Met | With `pull.rebase=false` and `--allow-divergent-base`, ship stops after merge, prints the new pull and rebase guidance, and leaves local base at its original tip. Origin's tip remains at its pre-ship merged-PR tip and does not contain the local-only commit. |
-| AC-4 | Met | A behind merged base with `pull.rebase=true` fast-forwards and archives accepted task-folder dirt. |
-| AC-5 | Met | Post-merge-sync fast-forwards with `pull.rebase=true`; the unrelated dirty tracked edit survives. |
-| AC-6 | Met | Updated the R2 exact-argv shim and AC-21 pull shim/step label. Both tests assert a marker created only inside the matching shim branch. |
-| AC-7 | Met | Source diff changes only the three pull argv lists and failure-message text. No control flow or other source strings changed. |
-| AC-8 | Met | Updated the Base fast-forward and post-merge-sync symptom documentation and both generated mirrors. `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills` returned no matches. The exempt task-branch hint remains unchanged. |
-| AC-9 | Met | `npm run build` completed and rebuilt both declared dist artifacts. A post-commit clean-diff check remains part of the orchestrator's commit/CI boundary; this phase does not commit. |
+| AC-1 | Met | All three git argv lists are exactly `'pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', <base>`. `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` returned no matches. |
+| AC-2 | Met | Both `pull.rebase=true` and `branch.main.rebase=true` cases still assert clean completion and archive the accepted main-checkout edit. Original red-first evidence is carried below. |
+| AC-3 | Met | Explicit merge config plus `--allow-divergent-base` stops after merge; local base remains at its pre-ship tip and the new pull command and rebase guidance are named. |
+| AC-4 | Met | Merged-path fast-forward with rebase configured completes and archives accepted main-checkout dirt. |
+| AC-5 | Met | Post-merge-sync fast-forwards with rebase configured and preserves unrelated tracked dirt. |
+| AC-6 | Met | Updated R2 and AC-21 exact-argv shims still write their firing markers; both are exercised. AC-21 also checks the updated step label. |
+| AC-7 | Met | Original pull behavior is unchanged except for the command flags; the amended A-2 adds only the necessary merged-live refusal before teardown. |
+| AC-8 | Met | Updated `docs/pipeline-orchestrator.md`, `.claude/skills/canon-pipeline/recovery.md`, and both canon-managed mirrors. The only remaining `pull --ff-only origin` references are the explicitly exempt task-branch pull hint in `src/orchestrator/main.ts` and its test in `tests/run-task-ship-worktree-state.test.ts`. |
+| AC-9 | Met | `npm run build` rebuilt both declared bundles. They contain the new pull argv and A-2 guard. The orchestrator owns the post-commit `git diff --exit-code -- dist/` check; this phase leaves the generated dist changes for that commit boundary. |
+| A-1 | Met | All three pulls include `--no-autostash`; the regression test uses the specified three config values and overlapping dirty tracked file, verifies the existing pull-failure stop, no stash entry, and no `UU` path. |
+| A-2 | Met | Plan records mechanism (b). The red-first scenario stops at site 1, rebases as instructed, then verifies retry refusal names the worktree-only handoff, gives keep/discard guidance, retains the worktree/edit, and completes after copying the edit to the main checkout. |
+| A-3 | Met | Fresh build updated `dist/`; both managed documentation mirrors pass the sync check. |
 
 ## Edge Cases Considered
 
-- Both supported config keys that select rebase behavior are exercised at site 1.
-- Site 1 divergence is exercised with explicit merge config and the divergent-base override; the local commit is neither merged nor rebased.
-- Site 2 uses task-folder dirt accepted by merged cleanup, so an unrelated dirt refusal cannot mask the pull behavior.
-- Site 3's dirty tracked file is untouched by the incoming fast-forward and is checked after synchronization.
-- The updated failure shims are verified by marker files written only when their exact argv condition matches.
+- Site 1 config has `pull.rebase=true`, `merge.autostash=true`, and `rebase.autostash=false`, with a local tracked status edit overlapping the incoming fast-forward.
+- A-2 uses a valid canon scaffold commit as the unpushed base commit so the first ship reaches the intended pull stop; the retry rebases as directed.
+- The merged-retry refusal excludes ignored additions to preserve R4’s warning-and-complete behavior for a differing ignored main-checkout copy.
+- Existing merged-cleanup tests that deliberately left task-folder edits in the worktree now verify the refusal and retention; tests focused on other behavior clear or resolve those edits before proceeding.
 
 ## Blockers
 
@@ -52,68 +77,36 @@ All three base pulls now explicitly disable rebase and require fast-forward-only
 
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| AC-2 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-2:' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Both config variants stopped after merge with `git pull origin main failed: error: cannot pull with rebase: You have unstaged changes.` | Both variants pass in the focused regression run. |
-| AC-3 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-3: divergent base' tests/run-task-ship-worktree-state-2.test.ts` with the baseline site-1 argv temporarily restored | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Local `main` tip differed from the captured pre-ship tip; the plain pull created a merge commit under `pull.rebase=false`. | With the new argv, local `main` remains at its original tip and ship stops with rebase guidance. |
-| AC-4 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-4: merged cleanup fast-forwards' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Merged cleanup failed before the gate with `git pull --ff-only: error: cannot pull with rebase: You have unstaged changes.` | Fast-forward and archive pass with the new argv. |
-| AC-5 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='task post-merge-sync fast-forwards with pull.rebase true' tests/task-cli.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | `taskPostMergeSync()` threw `Error: git pull failed` after Git reported it could not pull with rebase over unstaged changes. | The base fast-forwards and the unrelated dirty edit survives. |
+| AC-2 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-2:' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Both config variants stopped after merge with `git pull origin main failed: error: cannot pull with rebase: You have unstaged changes.` | Both variants pass with the pinned argv. |
+| AC-3 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-3: divergent base' tests/run-task-ship-worktree-state-2.test.ts` with the baseline site-1 argv temporarily restored | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Local `main` tip changed because the plain pull created a merge commit under `pull.rebase=false`. | Local `main` remains at its original tip; ship stops with rebase guidance. |
+| AC-4 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-4: merged cleanup fast-forwards' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Merged cleanup failed before the gate with `git pull --ff-only: error: cannot pull with rebase: You have unstaged changes.` | Fast-forward and archive pass with the pinned argv. |
+| AC-5 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='task post-merge-sync fast-forwards with pull.rebase true' tests/task-cli.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | `taskPostMergeSync()` threw `Error: git pull failed` after Git refused to pull over unstaged changes. | The base fast-forwards and the unrelated dirty edit survives. |
+| A-1 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='A-1 \(red-first\)\|A-2 \(red-first\)' tests/run-task-ship-worktree-state-2.test.ts` | `42c6743de9c60d1edd586cad93fb930d83ba86bc` | The test observed exit 0, an `autostash` entry, and the merged cleanup completing despite the overlapping conflict. | Pass: ship stops through the pull-failure path, creates no stash entry, and leaves no `UU` path. |
+| A-2 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='A-1 \(red-first\)\|A-2 \(red-first\)' tests/run-task-ship-worktree-state-2.test.ts` | `42c6743de9c60d1edd586cad93fb930d83ba86bc` | After the instructed rebase, retry exited 0; the edit was absent from the archive and the worktree had been removed. | Pass: retry refuses before teardown, names the file and both recovery choices, retains the edit, then completes after copying it to the main checkout. |
 
 ## Self-Check
 
 | Check | Evidence |
 |---|---|
-| Test integrity | AC-2 asserts successful ship, no post-merge stop, and archived dirt; AC-3 asserts the unchanged local tip and stop guidance; AC-4 asserts fast-forward completion and archived dirt; AC-5 asserts origin equality and dirty-edit survival. Their pre-fix failures are recorded above. The R2 and AC-21 failure tests assert marker files created only by their matching shim conditions; the focused run passed those tests. |
-| Restatement sweep | Searched source argv with `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` (no matches); searched doc/skill wording with `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills` (no matches). `tests/run-task-ship-worktree-state.test.ts` contains an unchanged `pull --ff-only` worktree task-branch hint/refusal check, exempt by spec. `docs/release-process.md` pulls are also exempt. |
-| Sibling parity | Checked the three base-pull paths: post-merge pull and merged-path sync in `src/orchestrator/main.ts`, plus post-merge-sync in `src/task/index.ts`. All use the same explicit flags; both `main.ts` failure-message paths name the new command. The separate worktree task-branch hint is outside this contract and remains unchanged. |
+| Test integrity | A-1 pins the pull-failure message, absence of an autostash entry, absence of `UU`, and has the recorded pre-fix exit-0/autostash failure. A-2 pins both recovery choices, the named handoff, retained worktree/edit, and successful archive after copying; its pre-fix run recorded the edit missing from both archive and removed worktree. Existing AC-2 through AC-5 tests keep their result/state assertions. R2 and AC-21 assert marker files written only inside exact-argv shims. Updated merged-cleanup tests assert refusal before archive and preserved worktree state, or explicitly resolve/remove unrelated worktree dirt before testing their original gate/scaffold behavior. |
+| Restatement sweep | Searched source argv with `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` (no hits); searched old command text with `rg -n --fixed-strings "git pull --no-rebase --ff-only origin" src docs templates .claude/skills tests` and `rg -n --fixed-strings "pull --no-rebase --ff-only origin" src docs templates .claude/skills tests` (no hits). Search for `pull --ff-only origin` leaves only the declared task-branch hint in `src/orchestrator/main.ts` and its assertion in `tests/run-task-ship-worktree-state.test.ts`; both are outside the base-pull contract. The command and A-2 recovery text are synchronized in both docs mirrors. |
+| Sibling parity | Checked all three base-pull call sites in `src/orchestrator/main.ts` (site 1 and merged-path site 2) and `src/task/index.ts` (site 3); all use the same argv. The only caller of `checkUnarchivedShipEdits` is the merged-live cleanup loop. The ignored-addition path remains deliberately exempt and R4 passes. |
 
 ## Validation Outcomes
 
 | Check | Result | Notes |
 |---|---|---|
+| Focused ship/worktree/task CLI suites | Pass | 246 tests passed across `tests/run-task-ship-worktree-state.test.ts`, `tests/run-task-ship-worktree-state-2.test.ts`, and `tests/task-cli.test.ts`. |
+| `npm test` | Pass | 2,523 tests; 2,521 passed, 2 skipped, 0 failed. |
 | `npm run lint` | Pass | |
 | `npm run type-check` | Pass | |
-| `npm test` | Pass | 2,520 tests; 2,518 passed, 2 skipped, 0 failed. |
-| `npm run build` | Pass | Rebuilt `dist/orchestrator/run-task.js` and `dist/cli/index.js`. |
+| `npm run build` | Pass | Fresh build generated `dist/orchestrator/run-task.js` and `dist/cli/index.js`; both contain the amended argv. |
 | `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
 | `npm run docs-refs-check` | Pass | All refs OK. |
 | `git diff --check` | Pass | No whitespace errors. |
 
 ## Ready for Review
 
-- [x] All spec ACs met (see AC Coverage table above)
-- [x] All applicable validation checks pass (no failures)
-- [x] All deviations from plan documented with rationale
-
-## Iteration 1 — addressing pre-flight rejection
-
-### Changes
-
-| File | What Changed |
-|---|---|
-| `tasks/ship-pull-ignore-user-config/handoff.md` | Escaped literal regex alternation pipes in the AC Coverage and baseline Self-Check tables so Markdown parses each row into its intended columns. |
-| `tasks/ship-pull-ignore-user-config/done.md`, `tasks/ship-pull-ignore-user-config/metrics.md`, `tasks/ship-pull-ignore-user-config/notes.md`, `tasks/ship-pull-ignore-user-config/plan.md`, `tasks/ship-pull-ignore-user-config/pr-body.md`, `tasks/ship-pull-ignore-user-config/review.md`, `tasks/ship-pull-ignore-user-config/spec-review.md`, `tasks/ship-pull-ignore-user-config/spec.md`, `tasks/ship-pull-ignore-user-config/status.json` | Existing task lifecycle artifacts in the cumulative branch diff; this round changed only the handoff. Listed to reconcile the Changes tables with `git diff origin/main...HEAD --name-only`. |
-
-### Findings addressed
-
-- **Fix the handoff:** escaped literal `|` characters in the AC-1, AC-8, and baseline Self-Check search patterns. The Restatement sweep row now has exactly two cells; no implementation or tests changed.
-
-### AC deltas
-
-- None. The baseline AC coverage remains unchanged.
-
-### Self-Check
-
-| Check | Evidence |
-|---|---|
-| Restatement sweep | Rechecked the baseline table structure and reran `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` and `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills`; both searches returned no matches. The exempt task-branch hint in `tests/run-task-ship-worktree-state.test.ts` and pulls in `docs/release-process.md` remain unchanged. |
-
-### Re-run validation
-
-| Check | Result | Notes |
-|---|---|---|
-| `npm run lint` | Pass | |
-| `npm run type-check` | Pass | |
-| `npm test` | Pass | 2,520 tests; 2,518 passed, 2 skipped, 0 failed. |
-| `npm run build` | Pass | `git diff --exit-code -- dist/` was clean after the fresh build. |
-| `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
-| `npm run docs-refs-check` | Pass | All refs OK, including after the handoff update. |
-| `git diff --check` | Pass | No whitespace errors. |
+- [x] All original and amended ACs are met (see AC Coverage).
+- [x] All required validation checks pass.
+- [x] A-2 mechanism choice is recorded in `tasks/ship-pull-ignore-user-config/plan.md`.

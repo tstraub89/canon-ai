@@ -1335,7 +1335,7 @@ export function taskPostMergeSync(branchArg?: string): void {
         throw new Error(`Error: post-merge-sync expects you to be on '${targetBranch}' (you are on '${current}').`);
     }
     // Note: no blanket dirty-tree check here. `git fetch` doesn't care about
-    // the working tree; `git pull --no-rebase --ff-only` will error on real conflicts
+    // the working tree; `git pull --no-rebase --ff-only --no-autostash` will error on real conflicts
     // itself; the only destructive op is `git reset --hard` below, which we
     // guard specifically before invoking.
 
@@ -1356,7 +1356,7 @@ export function taskPostMergeSync(branchArg?: string): void {
 
     if (ahead === 0 && behind > 0) {
         console.log(`→ ${targetBranch} is ${behind} commit(s) behind origin/${targetBranch}, fast-forwarding...`);
-        const pull = runGit(['pull', '--no-rebase', '--ff-only', 'origin', targetBranch], { stdio: 'inherit' });
+        const pull = runGit(['pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', targetBranch], { stdio: 'inherit' });
         if (pull.error || pull.status !== 0) throw new Error(pull.error?.message ?? 'git pull failed');
         nudgeShippableTasks();
         return;

@@ -1934,10 +1934,10 @@ function assertLocalBaseInSyncWithOrigin(baseBranch: string, fail: (message: str
     }
     if (behind > 0) {
         info(`Local ${baseBranch} is ${behind} commit${behind === 1 ? '' : 's'} behind ${remote}; fast-forwarding...`);
-        const pull = gitSafe('pull', '--no-rebase', '--ff-only', 'origin', baseBranch);
+        const pull = gitSafe('pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', baseBranch);
         if (!pull.ok) {
-            if (strict) failSync('git pull --no-rebase --ff-only', pull.stderr);
-            fail(`git pull --no-rebase --ff-only origin ${baseBranch} failed: ${pull.stderr}`);
+            if (strict) failSync('git pull --no-rebase --ff-only --no-autostash', pull.stderr);
+            fail(`git pull --no-rebase --ff-only --no-autostash origin ${baseBranch} failed: ${pull.stderr}`);
         }
     }
     if (strict) {
@@ -2365,7 +2365,7 @@ function mergeOpenPRsAndPull(
     const anyMerged = mergedBranches.size > 0;
     if (anyMerged) {
         splitCli.info(`Pulling ${baseBranch}...`);
-        const pull = splitGit.gitSafe('pull', '--no-rebase', '--ff-only', 'origin', baseBranch);
+        const pull = splitGit.gitSafe('pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', baseBranch);
         if (!pull.ok) return { pullFailed: pull.stderr || 'unknown error' };
     }
     return { merged: anyMerged };
@@ -2863,9 +2863,14 @@ function restoreShipPatch(changes: readonly ShipPatch['changes'][number][]): voi
 }
 
 function checkUnarchivedShipEdits(taskId: string, cwd: string, exempt: ReadonlySet<string>):
-    { matching: string[]; differing: string[] } {
+    { matching: string[]; differing: string[]; omitted: ShipPatch['changes']; ignoredAdditions: string[] } {
     const folder = `tasks/${taskId}/`;
-    const result = { matching: [] as string[], differing: [] as string[] };
+    const result = {
+        matching: [] as string[],
+        differing: [] as string[],
+        omitted: [] as ShipPatch['changes'],
+        ignoredAdditions: [] as string[],
+    };
     try {
         const worktree = buildShipPatch(cwd, taskId, shipIndexEntries(cwd, folder), exempt);
         if (!worktree.changes.length) return result;
@@ -2876,11 +2881,12 @@ function checkUnarchivedShipEdits(taskId: string, cwd: string, exempt: ReadonlyS
             shipIndexEntries(REPO_ROOT, folder), additions, new Set());
         const different = new Set(shipPathRecords(REPO_ROOT, 'diff-tree', '-r', '-z', '--no-renames',
             '--name-only', worktree.tree, mainTree, '--', folder));
-        const omitted = worktree.changes.filter(({ rel }) => different.has(rel));
-        if (omitted.length) {
-            warn(`These uncommitted task edits in ${cwd} are not archived. The PR has already merged, so cleanup archives the main checkout's copy:\n` +
-                omitted.map(({ rel }) => `    ${rel}`).join('\n'));
-        }
+        result.omitted = worktree.changes.filter(({ rel }) => different.has(rel));
+        const ignored = new Set(shipPathRecords(cwd, '--literal-pathspecs',
+            'ls-files', '--cached', '--ignored', '--exclude-standard', '-z', '--', folder));
+        result.ignoredAdditions = result.omitted
+            .filter(({ rel, kind }) => kind === 'A' && ignored.has(rel))
+            .map(({ rel }) => rel);
         for (const { rel } of additions) (different.has(rel) ? result.differing : result.matching).push(rel);
     } catch (error) {
         warn(`Could not read the worktree's task-folder state in ${cwd} (${shipErrorText(error)}). Its uncommitted task edits, if any, are not archived.`);
@@ -3373,7 +3379,24 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         for (const taskId of mergedLive) {
             mainStatusTasks.add(taskId);
             const cwd = liveWorktreeByTask.get(taskId)!;
-            const { matching, differing } = checkUnarchivedShipEdits(taskId, cwd, exemptByCheckout.get(cwd) ?? new Set());
+            const { matching, differing, omitted, ignoredAdditions } =
+                checkUnarchivedShipEdits(taskId, cwd, exemptByCheckout.get(cwd) ?? new Set());
+            const unsafeOmitted = omitted.filter(({ rel }) => !ignoredAdditions.includes(rel));
+            if (unsafeOmitted.length) {
+                const files = unsafeOmitted.map(({ rel }) => `    ${rel}`).join('\n');
+                const worktreeArg = splitState.shellQuoteArg(cwd);
+                const tracked = unsafeOmitted.filter(({ kind }) => kind !== 'A').map(({ rel }) => splitState.shellQuoteArg(rel));
+                const additions = unsafeOmitted.filter(({ kind }) => kind === 'A').map(({ rel }) => splitState.shellQuoteArg(rel));
+                const discard = [
+                    tracked.length ? `restore tracked edits with \`git -C ${worktreeArg} checkout -- ${tracked.join(' ')}\`` : '',
+                    additions.length ? `remove untracked additions with \`(cd ${worktreeArg} && rm -f -- ${additions.join(' ')})\`` : '',
+                ].filter(Boolean).join(' and ');
+                return restoreThenDie(
+                    `--ship stopped before archive and worktree teardown: These task-folder edits in the live worktree ${cwd} differ from the main checkout:\n${files}\n` +
+                    `To keep them, copy the listed files from the worktree into the same paths in the main checkout (and apply any listed deletions there), then re-run --ship. ` +
+                    `To deliberately discard them, ${discard}, then re-run --ship.`,
+                );
+            }
             for (const rel of matching) trackedArchivePaths.add(shipArchivePath(rel));
             for (const rel of differing) differingArchivePaths.add(shipArchivePath(rel));
             let status: StatusJson;
@@ -3488,7 +3511,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
         }));
     }
     if ('pullFailed' in mergeResult) {
-        return stopShip(`--ship stopped after the PR merge succeeded: git pull --no-rebase --ff-only origin ${baseBranch} failed: ${mergeResult.pullFailed}`);
+        return stopShip(`--ship stopped after the PR merge succeeded: git pull --no-rebase --ff-only --no-autostash origin ${baseBranch} failed: ${mergeResult.pullFailed}`);
     }
     if (!mergeResult.merged) {
         for (const taskId of taskIds) assertNoOpenPRForTask(taskSnapshot(taskId).branch, baseBranch, taskIds, mergeMethod, restoreThenDie);

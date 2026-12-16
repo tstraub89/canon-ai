@@ -16,3 +16,10 @@
 | 2026-12-16T03:08:29.993Z | ship-pull-ignore-user-config | code_review | claude:code-review-cold | claude-sonnet-5-5 | 0 | 18.0s | 327988 | ok | - |
 | 2026-12-16T03:08:29.997Z | ship-pull-ignore-user-config | code_review | claude:code-review-anchored | claude-sonnet-5-5 | 0 | 22.6s | 357326 | ok | - |
 | 2026-12-16T03:09:36.182Z | ship-pull-ignore-user-config | qa | claude | claude-haiku-5-5 | 0 | 65.4s | 1167267 | ok | medium |
+| 2026-12-16T04:02:04.091Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 0 | 60.7s | 224842 | ok | high |
+| 2026-12-16T04:03:51.055Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 1 | 72.1s | 551087 | ok | high |
+| 2026-12-16T04:05:00.231Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 2 | 49.3s | 819365 | ok | high |
+| 2026-12-16T04:06:32.585Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 3 | 71.5s | 1135113 | ok | high |
+| 2026-12-16T04:07:17.819Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 4 | 33.9s | 1569862 | ok | high |
+| 2026-12-16T04:08:07.900Z | ship-pull-ignore-user-config | plan | claude | sonnet | 0 | 50.1s | 827596 | ok | medium |
+| 2026-12-16T04:33:09.741Z | ship-pull-ignore-user-config | implement | codex | gpt-6-luna | 0 | 1500.5s | 22929346 | ok | high |
