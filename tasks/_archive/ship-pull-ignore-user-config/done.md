@@ -87,12 +87,13 @@ Pre-merge checklist, not confirmed by QA:
 
 | Category | Follow-up | Tracked |
 |---|---|---|
-| nit | `src/orchestrator/main.ts` (`checkUnarchivedShipEdits`, around line 2892): if worktree inspection errors, the guard warns and returns empty arrays, so cleanup can proceed and remove unverified task edits. Propagate the error and stop before teardown; AC-18 in `tests/run-task-ship-worktree-state-2.test.ts` pins warn-and-proceed today. | untracked |
-| nit | `src/orchestrator/main.ts` (A-2 discard hint, around lines 3390–3392): `rm -f --` leaves a staged entry for an untracked addition that is also staged in the worktree index, so a retry may refuse again. Use `git rm -f` or add a note. | untracked |
-| nit | `src/orchestrator/main.ts` (around line 3384): `!ignoredAdditions.includes(rel)` is an array scan; a `Set` is cleaner. | untracked |
-| nit | `src/orchestrator/main.ts` A-2 guard: the `M` case (an ignored but force-tracked modified file) has no test. | untracked |
-| nit | `handoff.md` Changes row for `tests/task-cli.test.ts` describes carried-forward coverage. The reviewer found it accurate; no action needed. | untracked |
-| observation | Isolate the ship test helpers from the operator's global git config (a spec non-goal). The AC-8 failure reproduced only with `pull.rebase=true` on the host, so the suite still depends on the machine's git config. | untracked |
+| nit | `src/orchestrator/main.ts` (`checkUnarchivedShipEdits`, around line 2892): if worktree inspection errors, the guard warns and returns empty arrays, so cleanup can proceed and remove unverified task edits. Propagate the error and stop before teardown; AC-18 in `tests/run-task-ship-worktree-state-2.test.ts` pins warn-and-proceed today. | dropped |
+| nit | `src/orchestrator/main.ts` (A-2 discard hint, around lines 3390–3392): `rm -f --` leaves a staged entry for an untracked addition that is also staged in the worktree index, so a retry may refuse again. Use `git rm -f` or add a note. | dropped |
+| nit | `src/orchestrator/main.ts` (around line 3384): `!ignoredAdditions.includes(rel)` is an array scan; a `Set` is cleaner. | dropped |
+| nit | `src/orchestrator/main.ts` A-2 guard: the `M` case (an ignored but force-tracked modified file) has no test. | dropped |
+| nit | `handoff.md` Changes row for `tests/task-cli.test.ts` describes carried-forward coverage. The reviewer found it accurate; no action needed. | dropped |
+| observation | Isolate the ship test helpers from the operator's global git config (a spec non-goal). The AC-8 failure reproduced only with `pull.rebase=true` on the host, so the suite still depends on the machine's git config. | dropped |
+| nit | CodeRabbit on the final head: the skill does not say ignored task-folder files are unprotected by the merged-cleanup stop, and the discard hint restores tracked paths before removing additions. | #226 |
 
 ## Quality Log
 
