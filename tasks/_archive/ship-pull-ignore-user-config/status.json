@@ -1,7 +1,7 @@
 {
   "id": "ship-pull-ignore-user-config",
   "title": "Make the --ship post-merge pull independent of the user's git config",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-15",
   "updated": "2026-12-16",
   "branch": "task/ship-pull-ignore-user-config",
@@ -63,7 +63,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
