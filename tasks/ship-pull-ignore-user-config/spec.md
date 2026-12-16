@@ -247,3 +247,5 @@ Post-PR review of [tstraub89/canon-ai#225](https://github.com/tstraub89/canon-ai
 | `templates/docs/pipeline-orchestrator.md` | Synced mirror |
 | `.claude/skills/canon-pipeline/recovery.md` | New pull command |
 | `templates/.claude/skills/canon-pipeline/recovery.md` | Synced mirror |
+| `.claude/skills/canon-pipeline/SKILL.md` | Describe the A-2 merged-cleanup stops (differing edits; unreadable worktree state), replacing the old warn-and-continue wording |
+| `templates/.claude/skills/canon-pipeline/SKILL.md` | Synced mirror |
