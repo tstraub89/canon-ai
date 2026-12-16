@@ -1,7 +1,7 @@
 {
   "id": "ship-pull-ignore-user-config",
   "title": "Make the --ship post-merge pull independent of the user's git config",
-  "status": "code_review",
+  "status": "human_review",
   "created": "2026-12-15",
   "updated": "2026-12-16",
   "branch": "task/ship-pull-ignore-user-config",
@@ -45,19 +45,19 @@
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
+      "iterations_total": 1,
       "changes_requested_total": 1,
       "auto_block_count": 0,
-      "preflight_rejections_current_loop": 1,
+      "preflight_rejections_current_loop": 0,
       "preflight_rejections_total": 1
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -68,7 +68,8 @@
   "escalations": [],
   "sessions": {
     "spec_reviewer": "01a27c22-8548-7ec1-8713-941b62f74f3c",
-    "implementer": "01a27cc5-0e54-7f73-b32c-d49c2ef92fc1"
+    "implementer": "01a27cc5-0e54-7f73-b32c-d49c2ef92fc1",
+    "reviewer": "5e790277-8e86-44ec-8236-bb2c3aadcf26"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -76,6 +77,7 @@
   "provider": "mixed",
   "session_backends": {
     "spec_reviewer": "codex",
-    "implementer": "codex"
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }

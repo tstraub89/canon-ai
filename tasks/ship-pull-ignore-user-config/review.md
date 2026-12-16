@@ -1,152 +1,62 @@
+- [ ] Approved
+- [x] Approved with nits
+- [ ] Changes requested
+- [ ] Spec gap
+
 # Code Review: ship-pull-ignore-user-config
 
-> Reviewer: Claude | Spec: `tasks/ship-pull-ignore-user-config/spec.md`
->
-> **Per-round sections.** This file is cumulative across review rounds. The Stage 1 / Stage 2 structure below covers Round 1 (initial review). On re-review, append a new `## Round N` section near the bottom rather than rewriting earlier rounds — the implementer reads only the latest round's section to know what to address.
+> Reviewer: Claude foreman | Spec: `tasks/ship-pull-ignore-user-config/spec.md`
 
-Code review is synthesized by a foreman from its lenses: an anchored Claude lens that applies the Stage 1 / Stage 2 charter below and a cold-Claude lens that reads only the diff. In mixed and Gemini modes a third lens (cold-Codex or cold-Gemini), pre-obtained by the orchestrator as an unanchored diff review from a different model family, joins them; Claude mode has the anchored and cold-Claude lenses only. The foreman writes this single consolidated artifact and verdict.
+**Scope:** Full — base `main` — reason: Round 1 (initial review)
 
-The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change.
-
-**Scope:** Full — base `<baseBranch>` — reason: Round 1 (initial review)
+Lenses: anchored Claude (approve), cold-Claude (approve), cold-Codex (no actionable defects).
 
 ## Stage 1 — Spec Compliance (gate)
 
 ### Validation Gate
 
-Did the implementer's `handoff.md` pass all applicable checks?
+- [x] Validation Outcomes table has no `Fail` results
+- [x] All checks required by the spec's "Validation Required" section were run
+- [x] No required checks were skipped without justification
+- [x] Red-first evidence recorded for each red-first AC (AC-2 to AC-5, against `e613554`)
+- [x] Self-Check evidence is not contradicted by the diff
 
-- [ ] Validation Outcomes table has no `Fail` results
-- [ ] All checks required by the spec's "Validation Required" section were run
-- [ ] No required checks were skipped without justification
-- [ ] Red-first evidence recorded for each red-first AC (Red-First Evidence row against pre-fix code, a [wrong-premise] Blocker, or the environment-bound escape's outcome)
-- [ ] Self-Check evidence in the effective record is not contradicted by the diff
+The earlier pre-flight rejection (unescaped pipes in the handoff) was fixed in handoff Iteration 1 and no longer applies.
 
 ### Acceptance Criteria Check
 
-Cross-reference **every** AC from the spec. Missing an AC from this table is itself a Stage 1 failure.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Pass / Fail / Partial | ... |
-| AC-2: ... | Pass / Fail / Partial | ... |
+| AC-1 | Met | All three argvs are `pull --no-rebase --ff-only origin <base>`: `src/orchestrator/main.ts:1937`, `src/orchestrator/main.ts:2368`, `src/task/index.ts:1359`. |
+| AC-2 | Met | `pull.rebase` and `branch.main.rebase` variants both ship and archive dirt. |
+| AC-3 | Met | Divergent base with merge config stops after merge, local tip unchanged, rebase guidance printed. |
+| AC-4 | Met | Merged-path fast-forward with rebase config and accepted dirt. |
+| AC-5 | Met | Post-merge-sync fast-forwards under `pull.rebase=true`, unrelated dirt survives. |
+| AC-6 | Met | R2 and AC-21 shims use the new argv and assert marker files. |
+| AC-7 | Met | Source diff is argv and message text only (plus the stale comment noted below). |
+| AC-8 | Met | Docs and recovery skill updated with `templates/` mirrors. |
+| AC-9 | Met | `dist/` carries the change in both bundles. |
 
-### Dropped Sections Check
+## Stage 2 — Findings
 
-- [ ] Non-goals respected (no out-of-scope work)
-- [ ] Known Risks addressed or documented as accepted
-- [ ] Human Test Plan is satisfiable by the implementation
+Surviving findings (all nits, none blocking):
 
-### Stage 1 Verdict
+1. **nit / code-bug (comment only)** — `src/task/index.ts:1338` still says `git pull --ff-only` will error on real conflicts. The spec's Affected Files row for this file asks for the adjacent comment to be updated. Flagged by anchored and cold-Claude (2 lenses). Comment-only; `tsup` strips it, so it does not reach `dist/`.
+2. **nit** — `tests/run-task-ship-worktree-state-2.test.ts:151` replaced the old default-config "AC-8" test with the rebase-config loop, so the plain-config case lives only in other ship tests. Flagged by anchored and cold-Claude. Default path remains covered elsewhere.
 
-- [ ] **Pass** — proceed to Stage 2
-- [ ] **Fail** — skip Stage 2, final verdict below is `Changes requested`
+## Dismissed Cold Findings
 
-> If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch.
-
-## Stage 2 — Code Quality (only if Stage 1 passed)
-
-### Summary
-
-One paragraph: overall code quality of the implementation.
-
-### Findings
-
-#### Correctness Bugs
-
-> Items that will cause incorrect behavior if shipped.
-
-(none / list items)
-
-#### Risk / Guardrails
-
-> Items that could cause problems under certain conditions or violate repo conventions.
-
-(none / list items)
-
-#### Optional Cleanup / Nit
-
-> Style, naming, or minor improvements. Not blocking.
-
-(none / list items)
-
-#### Spec Gaps
-
-> Things the implementer had to guess at because the spec was ambiguous, silent, or wrong. If a surviving finding's root cause is the spec rather than the code, the final verdict is `spec_gap`.
-
-(none / list items)
-
-### Dismissed Cold Findings
-
-> Cold-lens findings dropped after verification. Use `Dismissed (cold-Claude): <finding> - <reason>` or use `Dismissed (cold-Codex): <finding> - <reason>` in mixed mode and `Dismissed (cold-Gemini): <finding> - <reason>` in Gemini mode. Include the reason; verified cold findings are not dismissed merely for being off-AC.
-
-(none / list items)
+- Dismissed (cold-Claude): `src/orchestrator/main.ts:3220` hint lacks `--no-rebase` - spec §Non-Goals explicitly excludes this task-branch operator hint (spec.md:69).
+- Dismissed (cold-Claude): `src/orchestrator/main.ts:2368` post-merge pull now hard-stops on a diverged local base - this is the intended behavior (AC-3), covered by a test and the existing rebase recovery message.
+- Dismissed (cold-Claude): `--rebase` wording at `src/orchestrator/main.ts:1461` vs `rebase --autostash` hint - low-confidence, self-marked unchecked; those messages are outside this diff and the spec.
+- Dismissed (cold-Claude): untested `pull.ff=only` / `pull.rebase=merges` - `--no-rebase --ff-only` is explicit on the command line, so these configs cannot change the outcome; no contract requires them.
+- Dismissed (cold-Claude): AC-21 shim depends on exact argument order - the fired-marker assertion catches a non-matching shim; acceptable.
+- Dismissed (anchored): AC-3 `remoteBefore` assertion possibly vacuous - the fixture pre-applies the merge on origin; the handoff documents this and the assertion is consistent.
+- Cold-Codex: no findings to dismiss.
 
 ## Final Verdict
 
-- [ ] **Approved** — ship as-is
-- [ ] **Approved with nits** — ship after addressing optional items (or not)
-- [ ] **Changes requested** — must address Stage 1 failures or Stage 2 correctness/risk items before shipping
-- [ ] **Spec gap** - root cause is the spec, not the code; halt for human instead of routing to implement
-
----
-
-<!--
-On re-review, append below this line:
-
-Heading rule for ANY append to this file: only real review rounds may use a
-`## Round N` heading. The verdict parser scopes to the latest `## Round` body —
-an administrative block (pre-flight rejection, halt note, audit stamp) headed
-`## Round …` with no verdict checkbox makes the parser return no verdict and
-breaks routing. Administrative appends use a non-Round heading (e.g.
-`## Pre-Flight Rejection (round N)`) and omit the verdict checkbox entirely.
-
-## Round N — verifying iteration N-1's response to round N-1
-
-**Scope:** Full | Delta — base `<baseBranch or prevSHA>` — reason: <trigger reason, or "delta">
-
-### Stage 1 — Acceptance Criteria Re-Check
-
-Re-fill this table with every AC from spec.md against the latest code. Earlier AC tables were snapshots of earlier iterations, not reusable proof. ACs whose relevant code paths did not change may be marked `Met (unchanged from round N-1)` with a one-line evidence pointer.
-
-| AC | Status | Notes |
-|---|---|---|
-| AC-1: ... | Met / Partial / Not Met | ... |
-| AC-2: ... | Met / Partial / Not Met | ... |
-
-### Verifying Round N-1 findings
-
-- _correctness bug:_ "<one-line summary>" → addressed (file:line; AC-N now Met in table above) ✓ / still open / no longer relevant
-- _risk/guardrail:_ ... → ...
-
-### New findings (only NEW issues introduced by Iteration N's changes)
-
-(none / list)
-
-### Verdict for this round
-
-- [ ] Approved
-- [ ] Approved with nits
-- [ ] Changes requested
-- [ ] Spec gap
-
-> Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
--->
-
----
-
-## Validation Gate
-
-## Pre-Flight Rejection
-
-**BLOCKED — pre-flight rejected before full review:**
-
-### Fix the handoff
-
-- Self-Check row "Restatement sweep" must have exactly two cells — repair the baseline `## Self-Check` table in place and escape literal pipes as `\|`.
-
-Fix the handoff structure called out above, then resubmit.
-
-## Verdict
-
-- [x] **Changes requested** — address the items above and resubmit.
+- [ ] **Approved**
+- [x] **Approved with nits** — the stale comment at `src/task/index.ts:1338` and the dropped default-config test are optional cleanup.
+- [ ] **Changes requested**
+- [ ] **Spec gap**

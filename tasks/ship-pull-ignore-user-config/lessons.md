@@ -1,0 +1,5 @@
+### A git flag that refuses on one config value does not override that config; test the flag against the config that triggers it
+
+*(2026-12-15, source: ship-pull-ignore-user-config)*
+
+Adding `--ff-only` to a pull looked like enough to make it independent of the operator's git config. The repro showed it was not: under `pull.rebase=true`, `git pull --ff-only` still refused a dirty tree with "cannot pull with rebase". Only `--no-rebase` removed that refusal. The ordering inside git was not checked. Prevention: when a command must behave the same under any operator config, list each config key that selects its mode (rebase, ff, merge strategy) and pin each one on the command line. Then run the command once with each key set, against a dirty tree and against a diverged history, before writing the fix. A flag that restricts one outcome can leave another config path open. Canonical example: the three base pulls in `src/orchestrator/main.ts` and `src/task/index.ts`, with the rebase-config tests in `tests/run-task-ship-worktree-state-2.test.ts`.
