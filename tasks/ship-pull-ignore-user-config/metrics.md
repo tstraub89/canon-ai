@@ -23,3 +23,8 @@
 | 2026-12-16T04:07:17.819Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 4 | 33.9s | 1569862 | ok | high |
 | 2026-12-16T04:08:07.900Z | ship-pull-ignore-user-config | plan | claude | sonnet | 0 | 50.1s | 827596 | ok | medium |
 | 2026-12-16T04:33:09.741Z | ship-pull-ignore-user-config | implement | codex | gpt-6-luna | 0 | 1500.5s | 22929346 | ok | high |
+| 2026-12-16T04:33:56.473Z | ship-pull-ignore-user-config | code_review | codex | gpt-6-luna | 0 | 45.2s | - | ok | high |
+| 2026-12-16T04:35:41.220Z | ship-pull-ignore-user-config | code_review | claude | sonnet | 0 | 104.7s | 1063741 | ok | medium |
+| 2026-12-16T04:35:41.224Z | ship-pull-ignore-user-config | code_review | claude:code-review-cold | claude-sonnet-5-5 | 0 | 31.3s | 490917 | ok | - |
+| 2026-12-16T04:35:41.228Z | ship-pull-ignore-user-config | code_review | claude:code-review-anchored | claude-sonnet-5-5 | 0 | 44.0s | 699091 | ok | - |
+| 2026-12-16T04:37:20.985Z | ship-pull-ignore-user-config | qa | claude | claude-haiku-5-5 | 0 | 99.0s | 1603393 | ok | medium |
