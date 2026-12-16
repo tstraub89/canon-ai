@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [3.25.2] — 2026-12-16
+
+### Changed
+
+- **Implement, QA and code-review prompts are shorter.** The implement prompt drops the Safe-First, `any`→`unknown` and parsing guidance, and points each run at the checked rows in the spec's Validation Required section instead of carrying its own copy of the validation matrix. The QA prompt drops repeated release rules, the pre-merge checklist and the output-format list; every done.md, Follow-ups and waiver contract stays. The code-review foreman keeps only its shared-helper rule. If you relied on the removed Safe-First or parsing guidance, add it to your own `docs/patterns.md`.
+
+### Fixed
+
+- **`--ship` no longer stops after the merge because of your git pull settings.** With `pull.rebase`, `branch.<base>.rebase` or `merge.autostash` set, the base pull could refuse whenever the main checkout had unstaged edits, or leave a conflicted file behind, so ship stopped after the PR merged without archiving or cleaning up. The base pull now never rebases, merges or autostashes. A base that has diverged from origin stops ship with the rebase steps instead of creating a merge commit or rebasing silently.
+- **A `--ship` retry no longer deletes task edits that exist only in the worktree.** After a stop, cleanup now refuses before archiving if a task-folder file in the worktree differs from the main checkout's copy, or if the worktree can't be read. It names each file, says how to keep or discard it, and leaves the worktree on disk.
+
 ## [3.25.1] — 2026-12-05
 
 ### Fixed
