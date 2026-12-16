@@ -1,157 +1,119 @@
 # Implementation Handoff: ship-pull-ignore-user-config
 
 > Author: implementer | Spec: `tasks/ship-pull-ignore-user-config/spec.md` | Plan: `tasks/ship-pull-ignore-user-config/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
-
-## Canon Governance
-
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
-| Field | Source |
-|---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-The Codex CLI row applies in mixed mode. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+| `src/orchestrator/main.ts`, `src/task/index.ts` | Pinned all three base pulls to `pull --no-rebase --ff-only origin <base>` and updated the related failure text. |
+| `dist/orchestrator/run-task.js`, `dist/cli/index.js` | Rebuilt bundles from the updated source. |
+| `tests/run-task-ship-worktree-state-2.test.ts`, `tests/task-cli.test.ts` | Added AC-2 through AC-5 regression coverage, updated the old pull shims and AC-21 label, and asserted that both failure shims fired. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Updated the Base fast-forward command and synchronized its mirror. |
+| `.claude/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | Updated the post-merge-sync symptom command and synchronized its mirror. |
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+All three base pulls now explicitly disable rebase and require fast-forward-only behavior. This prevents `pull.rebase` or `branch.<base>.rebase` from changing ship behavior and ensures a diverged base stops for the existing recovery path. Failure messages name the command canon runs.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| None. | The planned argv, tests, documentation updates, and generated bundles were used. | None. |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | All three argv lists use `pull`, `--no-rebase`, `--ff-only`, `origin`, and the base. `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` returned no matches. |
+| AC-2 | Met | Added `pull.rebase=true` and `branch.main.rebase=true` variants, both archiving the main-checkout edit successfully. |
+| AC-3 | Met | With `pull.rebase=false` and `--allow-divergent-base`, ship stops after merge, prints the new pull and rebase guidance, and leaves local base at its original tip. Origin's tip remains at its pre-ship merged-PR tip and does not contain the local-only commit. |
+| AC-4 | Met | A behind merged base with `pull.rebase=true` fast-forwards and archives accepted task-folder dirt. |
+| AC-5 | Met | Post-merge-sync fast-forwards with `pull.rebase=true`; the unrelated dirty tracked edit survives. |
+| AC-6 | Met | Updated the R2 exact-argv shim and AC-21 pull shim/step label. Both tests assert a marker created only inside the matching shim branch. |
+| AC-7 | Met | Source diff changes only the three pull argv lists and failure-message text. No control flow or other source strings changed. |
+| AC-8 | Met | Updated the Base fast-forward and post-merge-sync symptom documentation and both generated mirrors. `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills` returned no matches. The exempt task-branch hint remains unchanged. |
+| AC-9 | Met | `npm run build` completed and rebuilt both declared dist artifacts. A post-commit clean-diff check remains part of the orchestrator's commit/CI boundary; this phase does not commit. |
 
 ## Edge Cases Considered
 
-- ...
+- Both supported config keys that select rebase behavior are exercised at site 1.
+- Site 1 divergence is exercised with explicit merge config and the divergent-base override; the local commit is neither merged nor rebased.
+- Site 2 uses task-folder dirt accepted by merged cleanup, so an unrelated dirt refusal cannot mask the pull behavior.
+- Site 3's dirty tracked file is untouched by the incoming fast-forward and is checked after synchronization.
+- The updated failure shims are verified by marker files written only when their exact argv condition matches.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- None.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-2 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-2:' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Both config variants stopped after merge with `git pull origin main failed: error: cannot pull with rebase: You have unstaged changes.` | Both variants pass in the focused regression run. |
+| AC-3 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-3: divergent base' tests/run-task-ship-worktree-state-2.test.ts` with the baseline site-1 argv temporarily restored | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Local `main` tip differed from the captured pre-ship tip; the plain pull created a merge commit under `pull.rebase=false`. | With the new argv, local `main` remains at its original tip and ship stops with rebase guidance. |
+| AC-4 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='AC-4: merged cleanup fast-forwards' tests/run-task-ship-worktree-state-2.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | Merged cleanup failed before the gate with `git pull --ff-only: error: cannot pull with rebase: You have unstaged changes.` | Fast-forward and archive pass with the new argv. |
+| AC-5 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='task post-merge-sync fast-forwards with pull.rebase true' tests/task-cli.test.ts` | `e613554038ef4464fa4e49056d6ca5561ad7876e` | `taskPostMergeSync()` threw `Error: git pull failed` after Git reported it could not pull with rebase over unstaged changes. | The base fast-forwards and the unrelated dirty edit survives. |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | AC-2 asserts successful ship, no post-merge stop, and archived dirt; AC-3 asserts the unchanged local tip and stop guidance; AC-4 asserts fast-forward completion and archived dirt; AC-5 asserts origin equality and dirty-edit survival. Their pre-fix failures are recorded above. The R2 and AC-21 failure tests assert marker files created only by their matching shim conditions; the focused run passed those tests. |
+| Restatement sweep | Searched source argv with `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` (no matches); searched doc/skill wording with `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills` (no matches). `tests/run-task-ship-worktree-state.test.ts` contains an unchanged `pull --ff-only` worktree task-branch hint/refusal check, exempt by spec. `docs/release-process.md` pulls are also exempt. |
+| Sibling parity | Checked the three base-pull paths: post-merge pull and merged-path sync in `src/orchestrator/main.ts`, plus post-merge-sync in `src/task/index.ts`. All use the same explicit flags; both `main.ts` failure-message paths name the new command. The separate worktree task-branch hint is outside this contract and remains unchanged. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run lint` | Pass | |
+| `npm run type-check` | Pass | |
+| `npm test` | Pass | 2,520 tests; 2,518 passed, 2 skipped, 0 failed. |
+| `npm run build` | Pass | Rebuilt `dist/orchestrator/run-task.js` and `dist/cli/index.js`. |
+| `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
+| `npm run docs-refs-check` | Pass | All refs OK. |
+| `git diff --check` | Pass | No whitespace errors. |
 
 ## Ready for Review
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
+- [x] All spec ACs met (see AC Coverage table above)
+- [x] All applicable validation checks pass (no failures)
+- [x] All deviations from plan documented with rationale
 
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
+## Iteration 1 — addressing pre-flight rejection
 
 ### Changes
 
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
 | File | What Changed |
 |---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
+| `tasks/ship-pull-ignore-user-config/handoff.md` | Escaped literal regex alternation pipes in the AC Coverage and baseline Self-Check tables so Markdown parses each row into its intended columns. |
+| `tasks/ship-pull-ignore-user-config/done.md`, `tasks/ship-pull-ignore-user-config/metrics.md`, `tasks/ship-pull-ignore-user-config/notes.md`, `tasks/ship-pull-ignore-user-config/plan.md`, `tasks/ship-pull-ignore-user-config/pr-body.md`, `tasks/ship-pull-ignore-user-config/review.md`, `tasks/ship-pull-ignore-user-config/spec-review.md`, `tasks/ship-pull-ignore-user-config/spec.md`, `tasks/ship-pull-ignore-user-config/status.json` | Existing task lifecycle artifacts in the cumulative branch diff; this round changed only the handoff. Listed to reconcile the Changes tables with `git diff origin/main...HEAD --name-only`. |
 
 ### Findings addressed
 
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
+- **Fix the handoff:** escaped literal `|` characters in the AC-1, AC-8, and baseline Self-Check search patterns. The Restatement sweep row now has exactly two cells; no implementation or tests changed.
 
-### AC deltas (if any)
+### AC deltas
 
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
+- None. The baseline AC coverage remains unchanged.
 
 ### Self-Check
 
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
 | Check | Evidence |
 |---|---|
+| Restatement sweep | Rechecked the baseline table structure and reran `rg -n "'pull', 'origin'\|'pull', '--ff-only'" src` and `rg -n "pull --ff-only origin\|git pull origin <base>" docs templates .claude/skills`; both searches returned no matches. The exempt task-branch hint in `tests/run-task-ship-worktree-state.test.ts` and pulls in `docs/release-process.md` remain unchanged. |
 
-### Re-run validation (only checks that re-ran)
+### Re-run validation
 
 | Check | Result | Notes |
 |---|---|---|
-| `<lint>` | Pass | |
--->
+| `npm run lint` | Pass | |
+| `npm run type-check` | Pass | |
+| `npm test` | Pass | 2,520 tests; 2,518 passed, 2 skipped, 0 failed. |
+| `npm run build` | Pass | `git diff --exit-code -- dist/` was clean after the fresh build. |
+| `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
+| `npm run docs-refs-check` | Pass | All refs OK, including after the handoff update. |
+| `git diff --check` | Pass | No whitespace errors. |

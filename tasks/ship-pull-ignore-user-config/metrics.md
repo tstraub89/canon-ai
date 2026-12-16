@@ -9,3 +9,5 @@
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-15T23:57:25.229Z | ship-pull-ignore-user-config | spec_review | codex | gpt-6-luna | 0 | 78.9s | 417926 | ok | high |
 | 2026-12-16T02:53:36.718Z | ship-pull-ignore-user-config | plan | claude | sonnet | 0 | 75.1s | 1005203 | ok | medium |
+| 2026-12-16T03:01:51.751Z | ship-pull-ignore-user-config | implement | codex | gpt-6-luna | 0 | 493.3s | 5114500 | ok | high |
+| 2026-12-16T03:06:47.151Z | ship-pull-ignore-user-config | implement | codex | gpt-6-luna | 0 | 293.3s | 8138367 | ok | high |
