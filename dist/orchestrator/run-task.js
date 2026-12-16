@@ -11200,10 +11200,10 @@ function assertLocalBaseInSyncWithOrigin(baseBranch, fail, strict) {
   }
   if (behind > 0) {
     info2(`Local ${baseBranch} is ${behind} commit${behind === 1 ? "" : "s"} behind ${remote}; fast-forwarding...`);
-    const pull = gitSafe2("pull", "--ff-only", "origin", baseBranch);
+    const pull = gitSafe2("pull", "--no-rebase", "--ff-only", "origin", baseBranch);
     if (!pull.ok) {
-      if (strict) failSync("git pull --ff-only", pull.stderr);
-      fail(`git pull --ff-only origin ${baseBranch} failed: ${pull.stderr}`);
+      if (strict) failSync("git pull --no-rebase --ff-only", pull.stderr);
+      fail(`git pull --no-rebase --ff-only origin ${baseBranch} failed: ${pull.stderr}`);
     }
   }
   if (strict) {
@@ -11447,7 +11447,7 @@ function mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch
   const anyMerged = mergedBranches.size > 0;
   if (anyMerged) {
     info(`Pulling ${baseBranch}...`);
-    const pull = gitSafe("pull", "origin", baseBranch);
+    const pull = gitSafe("pull", "--no-rebase", "--ff-only", "origin", baseBranch);
     if (!pull.ok) return { pullFailed: pull.stderr || "unknown error" };
   }
   return { merged: anyMerged };
@@ -12474,7 +12474,7 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
     }));
   }
   if ("pullFailed" in mergeResult) {
-    return stopShip(`--ship stopped after the PR merge succeeded: git pull origin ${baseBranch} failed: ${mergeResult.pullFailed}`);
+    return stopShip(`--ship stopped after the PR merge succeeded: git pull --no-rebase --ff-only origin ${baseBranch} failed: ${mergeResult.pullFailed}`);
   }
   if (!mergeResult.merged) {
     for (const taskId of taskIds) assertNoOpenPRForTask(taskSnapshot(taskId).branch, baseBranch, taskIds, mergeMethod, restoreThenDie);

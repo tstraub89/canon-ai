@@ -1356,7 +1356,7 @@ export function taskPostMergeSync(branchArg?: string): void {
 
     if (ahead === 0 && behind > 0) {
         console.log(`→ ${targetBranch} is ${behind} commit(s) behind origin/${targetBranch}, fast-forwarding...`);
-        const pull = runGit(['pull', '--ff-only', 'origin', targetBranch], { stdio: 'inherit' });
+        const pull = runGit(['pull', '--no-rebase', '--ff-only', 'origin', targetBranch], { stdio: 'inherit' });
         if (pull.error || pull.status !== 0) throw new Error(pull.error?.message ?? 'git pull failed');
         nudgeShippableTasks();
         return;

@@ -2582,6 +2582,34 @@ void test('task post-merge-sync rejects dirty tracked files when about to reset 
     });
 });
 
+void test('task post-merge-sync fast-forwards with pull.rebase true and preserves unrelated dirt', () => {
+    withTempDir('post-merge-sync-rebase-config-', root => {
+        const origin = path.join(root, 'origin.git');
+        const work = path.join(root, 'work');
+        git(root, ['init', '--bare', origin]);
+        git(root, ['init', '-b', 'main', work]);
+        git(work, ['config', 'user.email', 'test@example.com']);
+        git(work, ['config', 'user.name', 'Test User']);
+        fs.writeFileSync(path.join(work, 'src.txt'), 'base\n', 'utf8');
+        git(work, ['add', 'src.txt']);
+        git(work, ['commit', '-m', 'initial']);
+        git(work, ['remote', 'add', 'origin', origin]);
+        git(work, ['push', '-u', 'origin', 'main']);
+        git(work, ['config', 'pull.rebase', 'true']);
+        fs.writeFileSync(path.join(work, 'remote.txt'), 'incoming\n', 'utf8');
+        git(work, ['add', 'remote.txt']);
+        git(work, ['commit', '-m', 'advance origin']);
+        git(work, ['push', 'origin', 'main']);
+        git(work, ['reset', '--hard', 'HEAD^']);
+        fs.writeFileSync(path.join(work, 'src.txt'), 'local dirty edit\n', 'utf8');
+
+        withCwd(work, () => { captureStdout(() => { taskPostMergeSync(); }); });
+
+        assert.equal(git(work, ['rev-parse', 'HEAD']), git(work, ['rev-parse', 'origin/main']));
+        assert.equal(fs.readFileSync(path.join(work, 'src.txt'), 'utf8'), 'local dirty edit\n');
+    });
+});
+
 void test('findUntrackedClobberPaths: case A — exact path match', () => {
     const target = new Set(['src.txt', 'docs/a.md', 'lib/b.ts']);
     assert.deepEqual(findUntrackedClobberPaths([], target), []);

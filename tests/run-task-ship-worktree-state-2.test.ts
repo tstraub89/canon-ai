@@ -150,14 +150,48 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     }
 
-    void test('AC-8: main task dirt is archived for a clean worktree', async () => {
-        await withShipTempDir('ship-main-clean-worktree-', async dir => {
-            const f = prepareWorktreeShipFixture(dir, [id], { syncBase: true });
-            assert.equal(gitIn(f.worktreeDir, 'status', '--porcelain', '--', folder), '');
-            fs.appendFileSync(path.join(f.localDir, handoff), '\nMain checkout edit.\n');
+    for (const config of [['pull.rebase', 'true'], ['branch.main.rebase', 'true']] as const) {
+        void test(`AC-2: main task dirt is archived with ${config[0]} configured`, async () => {
+            await withShipTempDir('ship-main-clean-worktree-', async dir => {
+                const f = prepareWorktreeShipFixture(dir, [id], { syncBase: true });
+                gitIn(f.localDir, 'config', config[0], config[1]);
+                assert.equal(gitIn(f.worktreeDir, 'status', '--porcelain', '--', folder), '');
+                fs.appendFileSync(path.join(f.localDir, handoff), '\nMain checkout edit.\n');
+                const result = await ship(f);
+                assert.equal(result.status, 0, result.stderr);
+                assert.doesNotMatch(result.stderr, /--ship stopped after the PR merge succeeded/);
+                assert.match(readRel(f.localDir, `${archive}/handoff.md`), /Main checkout edit/);
+            });
+        });
+    }
+
+    void test('AC-3: divergent base with merge config stops after merge without reconciling', async () => {
+        await withShipTempDir('ship-diverged-base-pull-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id]);
+            const localTip = commitLocalShipBase(f, 'local-only base commit', { 'local-only.txt': 'private\n' });
+            gitIn(f.localDir, 'config', 'pull.rebase', 'false');
+            const remoteBefore = gitIn(f.originDir, 'rev-parse', 'main');
+            const stopped = await run(f.localDir, [id, '--ship', '--allow-divergent-base'], f.fakeTools, f.env);
+            assert.equal(gitIn(f.localDir, 'rev-parse', 'main'), localTip, 'the pull must not create a local merge or rebase');
+            assert.notEqual(stopped.status, 0);
+            assert.match(stopped.stderr, /--ship stopped after the PR merge succeeded/);
+            assert.match(stopped.stderr, /git pull --no-rebase --ff-only origin main/);
+            assert.match(stopped.stderr, /git rebase --autostash origin\/main/);
+            assert.equal(gitIn(f.originDir, 'rev-parse', 'main'), remoteBefore);
+            assert.equal(gitIn(f.originDir, 'rev-list', '--parents', '-n', '1', 'main').split(' ').length, 2);
+            assert.throws(() => gitIn(f.originDir, 'merge-base', '--is-ancestor', localTip, 'main'));
+        });
+    });
+
+    void test('AC-4: merged cleanup fast-forwards with rebase configured and archives accepted dirt', async () => {
+        await withShipTempDir('ship-merged-pull-dirty-', async dir => {
+            const f = prepareWorktreeShipFixture(dir, [id], { merged: true, syncBase: false });
+            gitIn(f.localDir, 'config', 'pull.rebase', 'true');
+            fs.appendFileSync(path.join(f.localDir, handoff), '\nAccepted main checkout edit.\n');
             const result = await ship(f);
             assert.equal(result.status, 0, result.stderr);
-            assert.match(readRel(f.localDir, `${archive}/handoff.md`), /Main checkout edit/);
+            assert.equal(gitIn(f.localDir, 'rev-parse', 'HEAD'), gitIn(f.originDir, 'rev-parse', 'main'));
+            assert.match(readRel(f.localDir, `${archive}/handoff.md`), /Accepted main checkout edit/);
         });
     });
 
@@ -497,9 +531,10 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             makeCarry(f);
             preserveSibling(f);
             const worktree = checkoutState(f.worktreeDir);
-            writeWorktreeShipGitShim(f, '[ "$*" = "pull origin main" ]', 'printf "%s\\n" "failed post-merge pull" >&2; exit 1');
+            writeWorktreeShipGitShim(f, '[ "$*" = "pull --no-rebase --ff-only origin main" ]', `printf "%s\\n" "failed post-merge pull" >&2; touch "${path.join(dir, 'pull-shim-fired')}"; exit 1`);
             const stopped = await ship(f);
             assert.notEqual(stopped.status, 0);
+            assert.ok(fs.existsSync(path.join(dir, 'pull-shim-fired')), 'the pull failure shim must fire');
             assert.match(stopped.stderr, /PR merge succeeded[\s\S]*failed post-merge pull[\s\S]*were not carried[\s\S]*Re-running --ship takes the merged path/);
             assert.match(stopped.stderr, mergedBaseHint);
             const forgeLog = readRel(dir, 'gh.log');
@@ -637,15 +672,16 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
     for (const [step, check] of [
         ['git fetch', '[ "${1:-} ${2:-}" = "fetch origin" ] && [ "${3:-}" = "+refs/heads/main:refs/remotes/origin/main" ]'],
         ['git rev-list --count', '[ "${1:-} ${2:-} ${3:-}" = "rev-list --count HEAD..origin/main" ]'],
-        ['git pull --ff-only', '[ "${1:-} ${2:-}" = "pull --ff-only" ]'],
+        ['git pull --no-rebase --ff-only', '[ "${1:-} ${2:-} ${3:-} ${4:-} ${5:-}" = "pull --no-rebase --ff-only origin main" ]'],
     ] as const) {
         void test(`AC-21: merged cleanup refuses before the gate when ${step} fails`, async () => {
             await withShipTempDir('ship-merged-sync-probe-', async dir => {
                 const f = prepareWorktreeShipFixture(dir, [id], { merged: true, syncBase: false, pending: true });
                 const before = checkoutState(f.localDir);
-                writeWorktreeShipGitShim(f, check, 'printf "%s\\n" "failed sync probe" >&2; exit 1');
+                writeWorktreeShipGitShim(f, check, `printf "%s\\n" "failed sync probe" >&2; touch "${path.join(dir, 'failure-shim-fired')}"; exit 1`);
                 const result = await ship(f);
                 assertWorktreeShipRefused(f, before, result, /before the gate[\s\S]*failed sync probe/);
+                assert.ok(fs.existsSync(path.join(dir, 'failure-shim-fired')), 'the git failure shim must fire');
                 assert.ok(result.stderr.includes(step));
                 assert.doesNotMatch(result.stderr, /unresolved human_pending check/);
             });
