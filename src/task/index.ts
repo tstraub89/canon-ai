@@ -1335,7 +1335,7 @@ export function taskPostMergeSync(branchArg?: string): void {
         throw new Error(`Error: post-merge-sync expects you to be on '${targetBranch}' (you are on '${current}').`);
     }
     // Note: no blanket dirty-tree check here. `git fetch` doesn't care about
-    // the working tree; `git pull --ff-only` will error on real conflicts
+    // the working tree; `git pull --no-rebase --ff-only` will error on real conflicts
     // itself; the only destructive op is `git reset --hard` below, which we
     // guard specifically before invoking.
 

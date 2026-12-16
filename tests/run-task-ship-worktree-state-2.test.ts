@@ -150,11 +150,14 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     }
 
-    for (const config of [['pull.rebase', 'true'], ['branch.main.rebase', 'true']] as const) {
-        void test(`AC-2: main task dirt is archived with ${config[0]} configured`, async () => {
+    for (const config of [null, ['pull.rebase', 'true'], ['branch.main.rebase', 'true']] as const) {
+        const name = config
+            ? `AC-2: main task dirt is archived with ${config[0]} configured`
+            : 'AC-8: main task dirt is archived for a clean worktree';
+        void test(name, async () => {
             await withShipTempDir('ship-main-clean-worktree-', async dir => {
                 const f = prepareWorktreeShipFixture(dir, [id], { syncBase: true });
-                gitIn(f.localDir, 'config', config[0], config[1]);
+                if (config) gitIn(f.localDir, 'config', config[0], config[1]);
                 assert.equal(gitIn(f.worktreeDir, 'status', '--porcelain', '--', folder), '');
                 fs.appendFileSync(path.join(f.localDir, handoff), '\nMain checkout edit.\n');
                 const result = await ship(f);
