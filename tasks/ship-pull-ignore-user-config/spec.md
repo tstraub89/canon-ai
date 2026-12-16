@@ -37,6 +37,20 @@ Sites 2 and 3 already refuse divergence through `--ff-only`, and canon's `--pr`/
   - On a base that is only behind, with a dirty tracked file and `pull.rebase=true`, `git pull --ff-only` still exits 128 with "cannot pull with rebase: You have unstaged changes".
   - In the same state, `git pull --no-rebase --ff-only` fast-forwards and keeps the dirty edit.
 
+**Mechanisms confirmed after the first PR review (amendment round 1).**
+
+- **Inherited autostash (A-1), executed repro.** This was run in a throwaway repo with git 2.56.1.
+  - Config: `pull.rebase=true`, `merge.autostash=true`, `rebase.autostash=false`.
+  - Setup: a dirty tracked file that the incoming fast-forward also changes.
+  - Result: `git pull --no-rebase --ff-only origin main` exits 0. It prints "Created autostash" and "applying them resulted in conflicts", and leaves the file `UU` with an `autostash` entry in `git stash list`.
+  - Effect: at sites 1 and 2, ship would treat this as success and continue with a conflicted main checkout.
+- **Worktree-only edits lost after a site 1 stop (A-2), deterministic code trace.**
+  - Trigger values: an open-PR ship with `--allow-divergent-base`, a live worktree with uncommitted task-folder edits, and a local base with one unpushed commit.
+  - The pull refuses, and `pullFailed` returns through `stopShip` in `src/orchestrator/main.ts` (around line 3490). That happens before the `carryCandidates` block (around line 3498), so the carry never runs.
+  - The operator rebases as the guidance says and re-runs `--ship`. The task then takes the `mergedLive` path (around line 3371). There, `checkUnarchivedShipEdits` (around lines 2865–2882) only warns about the differing worktree edits.
+  - Ship archives the main checkout's folder, and `git worktree remove --force` (`src/orchestrator/worktree.ts:449`) deletes the worktree with the edits.
+  - Every branch is fixed on these inputs. The A-2 red-first test is the executed confirmation.
+
 ## Decision
 
 Replace the argv at all three pull sites with `git pull --no-rebase --ff-only origin <base>`. After the change, every pull canon runs on a base:
@@ -152,7 +166,8 @@ End-to-end, prerender and migration checks are N/A per `docs/architecture.md` §
 - **Behavior change for `--allow-divergent-base` users with merge or rebase config.** Today, `pull.rebase=false` gets a published merge commit and `pull.rebase=true` gets a silent rebase. Both now stop after the merge with rebase guidance. This is intended, since it matches git's default and canon's rule against reconciling divergence, but an operator who relied on the old behavior sees a new stop. The PR is already merged at that point, and the documented resume path completes cleanup.
 - **Test-shim coupling.** Shims match exact argv strings. A shim that silently stops matching lets a failure-path test pass for the wrong reason. AC-6 requires each updated shim to be shown to fire.
 - **AC-4 dirt choice.** The merged path refuses some kinds of main-checkout dirt for its own reasons. The test must use dirt that merged cleanup accepts, or a refusal could be mistaken for the bug.
-- **Other config that affects `git pull`.** Settings such as `merge.autoStash` or `merge.verifySignatures` stay inherited. Only the config that decides rebase vs. merge and fast-forward policy is pinned.
+- **Other config that affects `git pull`.** Rebase vs. merge, fast-forward policy and autostash are pinned on the command line (`--no-rebase --ff-only --no-autostash`). Other settings such as `merge.verifySignatures` stay inherited.
+- **A-2 mechanism choice.** Preserving the carry across the stop touches the carry and mismatch checks. Stopping before teardown adds a refusal on the merged retry path, which an operator must then resolve by hand. Either choice must leave the existing merged-cleanup tests (for example R4, the warning about a differing ignored main file) passing, or update them deliberately.
 
 ## Human Test Plan
 
@@ -178,3 +193,59 @@ End-to-end, prerender and migration checks are N/A per `docs/architecture.md` §
 - [x] (Bug fix) *Problem* states the confirmed mechanism with executed repros; AC-2 through AC-5 are red-first
 - [x] (Refactors) N/A
 - [x] *Judgment Calls* lists every judgment call with its strongest alternative and Decided by
+
+## Amendment
+
+Post-PR review of [tstraub89/canon-ai#225](https://github.com/tstraub89/canon-ai/pull/225) found two problems. This amendment supersedes the following parts of the original spec:
+
+- **The pull command, wherever the spec names it** (the Decision, AC-1's exact argv and grep, AC-3's stop-message assertion, AC-5 and AC-8's quoted command). Read `git pull --no-rebase --ff-only origin <base>` there as `git pull --no-rebase --ff-only --no-autostash origin <base>`, and the argv as `'pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', <base>`. AC-1's no-match greps still apply.
+- **The Non-Goal "Changing when any of the three pulls runs, or the stop and resume logic around them" and AC-7's scope bound**, but only as far as A-2 needs.
+
+**Finding 1 — inherited autostash hides a conflict (confirmed).** With `pull.rebase=true`, `merge.autostash=true` and `rebase.autostash=false`, and a dirty tracked file that the incoming fast-forward also changes, `git pull --no-rebase --ff-only origin main` exits 0. It leaves the file conflicted (`UU`) and its edit parked in an `autostash` stash entry. This was reproduced in a throwaway repository. At site 1 and site 2, ship would treat that as success and continue with a conflicted main checkout.
+
+**Finding 2: a site 1 stop can lose worktree-only task edits (deterministic, confirmed by code trace).**
+- **Trigger:** an open-PR ship admitted with `--allow-divergent-base`, a live worktree holding uncommitted task-folder edits (a carry candidate), and a local base with an unpushed commit, so it cannot fast-forward after the merge.
+- **Before this task:** a merge-config `git pull origin <base>` reconciled the base, and the carry ran in the same invocation.
+- **Now:** the trace in `src/orchestrator/main.ts` runs as follows.
+  1. The pull refuses. `mergeResult` returns `pullFailed` (site 1, around line 2369).
+  2. `stopShip` returns at around line 3490, before the `carryCandidates` block that applies the worktree patch (around line 3498). So the carry never runs.
+  3. The operator follows the stop guidance (`git rebase --autostash origin/<base>`) and re-runs `--ship`. The PR is now merged, so the task takes the `mergedLive` path (around line 3371).
+  4. On that path, `checkUnarchivedShipEdits` (around lines 2865–2882) computes the worktree edits that differ from the main checkout's copy and only calls `warn` ("…are not archived. The PR has already merged, so cleanup archives the main checkout's copy").
+  5. Ship then archives the main checkout's folder and tears down the worktree with `git worktree remove --force` (`src/orchestrator/worktree.ts:449`).
+- **Result:** the edits that existed only in the worktree are deleted. Every step is a fixed branch on these inputs, with no timing or environment dependence. The A-2 red-first test is the executed confirmation.
+
+### Acceptance Criteria (amendment)
+
+- [ ] A-1: add `--no-autostash` to all three pulls. They become `git pull --no-rebase --ff-only --no-autostash origin <base>`. The failure messages and the docs and skill text that name the command (AC-1, AC-3, AC-8) use the new form. Verify:
+  - every `'pull'` argv in `src/` is exactly `'pull', '--no-rebase', '--ff-only', '--no-autostash', 'origin', <base>`;
+  - a red-first test with the three config values above and an overlapping dirty tracked file in the main checkout makes ship stop through the existing pull-failure path. It must not exit 0, and no `autostash` stash entry may be created. On the pre-fix code, the pull exits 0 and the test fails.
+- [ ] A-2: after a site 1 stop, no task-folder edit that exists only in the live worktree may be lost on the retry. Either the pending carry is preserved before the stop, or the retry stops before archive and teardown, names each differing worktree file, and says how to preserve or deliberately discard it. Plan chooses the mechanism; record the choice in plan.md. Verify with a red-first test:
+  - set up the scenario from Finding 2, with a worktree-only edit to a task-folder file;
+  - run ship; it stops at the pull;
+  - reconcile the base the way the stop guidance says;
+  - re-run ship;
+  - assert the outcome that matches the mechanism plan.md chose:
+    - **(a) carry preserved:** the retry completes (exit 0) and the worktree-only edit's content is in the archived task folder;
+    - **(b) stop before teardown:** the retry exits non-zero before archive and teardown, its message names the differing file and gives recovery guidance (assert it names a way to keep the edit, such as copying it into the main checkout's task folder, and a way to discard it deliberately), and the worktree and the edit are still on disk.
+
+  On the pre-fix code, the retry exits 0, the edit is in neither the archive nor the worktree, and the test fails under either branch.
+- [ ] A-3: rebuild `dist/` and keep the `templates/` mirrors in sync (as AC-8 and AC-9).
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `src/orchestrator/main.ts` | Sites 1 and 2: add `--no-autostash` to the argv and messages; A-2 preservation or stop on the post-stop retry |
+| `src/task/index.ts` | Site 3: add `--no-autostash` to the argv and comment |
+| `dist/orchestrator/run-task.js` | Rebuilt bundle |
+| `dist/cli/index.js` | Rebuilt bundle |
+| `tests/run-task-ship-worktree-state-2.test.ts` | A-1 and A-2 tests; update the assertions that name the pull command |
+| `tests/run-task-ship-worktree-state.test.ts` | Only if A-2 changes behavior that an existing merged-cleanup test pins |
+| `tests/task-cli.test.ts` | Update the AC-5 expectation if it names the argv |
+| `tests/run-task-ship-helpers.ts` | Only if needed for the A-1 or A-2 fixtures |
+| `docs/pipeline-orchestrator.md` | Name the new pull command; describe the A-2 behavior in the `--ship` recovery text |
+| `templates/docs/pipeline-orchestrator.md` | Synced mirror |
+| `.claude/skills/canon-pipeline/recovery.md` | New pull command |
+| `templates/.claude/skills/canon-pipeline/recovery.md` | Synced mirror |
+| `.claude/skills/canon-pipeline/SKILL.md` | Describe the A-2 merged-cleanup stops (differing edits; unreadable worktree state), replacing the old warn-and-continue wording |
+| `templates/.claude/skills/canon-pipeline/SKILL.md` | Synced mirror |

@@ -581,7 +581,7 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
         });
     });
 
-    void test('merged-PR cleanup warns about omitted task and code edits', async () => {
+    void test('merged-PR cleanup stops before losing omitted task edits and reports code edits', async () => {
         await withShipTempDir('ship-merged-code-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], { merged: true });
             editHandoff(f);
@@ -590,12 +590,13 @@ void describe('ship worktree carry and recovery', { concurrency: 4 }, () => {
             writeRel(f.worktreeDir, 'embedded/evidence.md', 'embedded repo file\n');
             assert.match(checkoutState(f.worktreeDir)[1], /^\?\? embedded\/$/m);
             const result = await ship(f);
-            assert.equal(result.status, 0, result.stderr);
+            assert.notEqual(result.status, 0, result.stderr);
             assert.match(result.stderr, /not part of the merged PR[\s\S]*README.md[\s\S]*embedded\//);
-            assert.match(result.stderr, /not archived[\s\S]*handoff\.md/);
-            assert.doesNotMatch(archived(f, 'handoff.md'), /Worktree-only edit/);
+            assert.match(result.stderr, /These task-folder edits in the live worktree[\s\S]*handoff\.md/);
+            assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
+            assert.match(readRel(f.worktreeDir, handoff), /Worktree-only edit/);
             assert.equal(readRel(f.localDir, 'README.md'), '# fixture\n');
-            assert.ok(!fs.existsSync(f.worktreeDir));
+            assert.ok(fs.existsSync(f.worktreeDir));
             assertNoPrMergeInvoked(f.log);
         });
     });

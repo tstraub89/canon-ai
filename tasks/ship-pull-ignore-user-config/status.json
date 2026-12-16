@@ -1,18 +1,18 @@
 {
   "id": "ship-pull-ignore-user-config",
   "title": "Make the --ship post-merge pull independent of the user's git config",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-15",
   "updated": "2026-12-16",
-  "branch": "",
+  "branch": "task/ship-pull-ignore-user-config",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "15ccca4d2f7ff8a622a2751a2d76e562abc9c8d2",
+    "orchestrator_commit": "e613554038ef4464fa4e49056d6ca5561ad7876e",
     "canon_version": "3.25.1",
     "codex_cli": "codex-cli 0.177.3",
-    "claude_code": "2.1.346 (Claude Code)"
+    "claude_code": "2.1.348 (Claude Code)"
   },
   "task_size": "S",
   "delicate": false,
@@ -31,9 +31,9 @@
       "verdict": "approved",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 1,
-      "changes_requested_total": 0,
-      "auto_block_count": 0,
+      "iterations_total": 6,
+      "changes_requested_total": 4,
+      "auto_block_count": 1,
       "preflight_rejections_current_loop": 0
     },
     "plan": {
@@ -41,21 +41,25 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
-      "agent": "codex"
+      "status": "done",
+      "agent": "codex",
+      "rerouted": true,
+      "reroute_count": 1
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 2,
+      "changes_requested_total": 1,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0,
+      "preflight_rejections_total": 1
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -63,15 +67,26 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2026-12-16",
+      "phase": "spec_review",
+      "iteration_count": 3,
+      "reason": "Spec review hit 3 changes_requested iterations in a row (limit: 3). Pipeline auto-blocked at the `spec_review` entry backstop after `spec` already completed its revision. Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue — MAX_REVIEW_LOOPS=<n> canon run ship-pull-ignore-user-config. Only rescope if prior iterations no longer apply — run canon task reset-spec-review ship-pull-ignore-user-config to archive the prior review, clear the loop counters, and drop the stored Claude session. Resetting accepts the current spec as-is, so the next run enters `spec_review` without another spec revision. Resuming after raising the cap runs `spec_review` directly; `spec` already completed its revision."
+    }
+  ],
   "sessions": {
-    "spec_reviewer": "01a27c22-8548-7ec1-8713-941b62f74f3c"
+    "implementer": "01a27cc5-0e54-7f73-b32c-d49c2ef92fc1",
+    "spec_reviewer": "01a27d02-c6f1-77b3-ae6e-6c429fc5f1a9",
+    "reviewer": "a0d085b4-568d-442c-84ba-186dd7032aa2"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
   "provider": "mixed",
   "session_backends": {
-    "spec_reviewer": "codex"
+    "implementer": "codex",
+    "spec_reviewer": "codex",
+    "reviewer": "claude"
   }
 }

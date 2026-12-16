@@ -143,7 +143,7 @@ Read the refusal; it names the file or path. Common cases:
 
 For a task ship refusal, use the rebase instructions in §"`--ship` refuses: local base diverged after a PR merge".
 
-Symptom: `git pull --ff-only origin <base>` fails. Local has pipeline-telemetry commits that the squash or rebase merge absorbed.
+Symptom: `git pull --no-rebase --ff-only --no-autostash origin <base>` fails. Local has pipeline-telemetry commits that the squash or rebase merge absorbed.
 
 Fix:
 ```bash
