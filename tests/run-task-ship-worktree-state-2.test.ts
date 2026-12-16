@@ -592,15 +592,18 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
         });
     }
 
-    void test('AC-18: a merged-state patch-build failure warns and proceeds', async () => {
+    void test('AC-18: a merged-state patch-build failure stops before archive and teardown', async () => {
         await withShipTempDir('ship-merged-patch-probe-', async dir => {
             const f = prepareWorktreeShipFixture(dir, [id], { merged: true });
             makeCarry(f);
-            writeWorktreeShipGitShim(f, '[ "${1:-}" = write-tree ]', 'exit 1');
+            writeWorktreeShipGitShim(f, '[ "${1:-}" = write-tree ]', `touch "${path.join(dir, 'write-tree-shim-fired')}"; exit 1`);
             const result = await ship(f);
-            assert.equal(result.status, 0, result.stderr);
-            assert.match(result.stderr, /Could not read the worktree's task-folder state[\s\S]*git write-tree[\s\S]*not archived/);
-            assert.doesNotMatch(readRel(f.localDir, `${archive}/handoff.md`), /Carried handoff edit/);
+            assert.notEqual(result.status, 0, result.stderr);
+            assert.ok(fs.existsSync(path.join(dir, 'write-tree-shim-fired')));
+            assert.match(result.stderr, /--ship stopped before archive and worktree teardown: could not read the worktree's task-folder state[\s\S]*git write-tree[\s\S]*git worktree remove --force/);
+            assert.ok(fs.existsSync(f.worktreeDir));
+            assert.match(readRel(f.worktreeDir, handoff), /Carried handoff edit/);
+            assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
             assertNoPrMergeInvoked(f.log);
         });
     });

@@ -11930,7 +11930,7 @@ function checkUnarchivedShipEdits(taskId, cwd, exempt) {
     result.ignoredAdditions = result.omitted.filter(({ rel, kind }) => kind === "A" && ignored.has(rel)).map(({ rel }) => rel);
     for (const { rel } of additions) (different.has(rel) ? result.differing : result.matching).push(rel);
   } catch (error) {
-    warn2(`Could not read the worktree's task-folder state in ${cwd} (${shipErrorText(error)}). Its uncommitted task edits, if any, are not archived.`);
+    throw new Error(`could not read the worktree's task-folder state in ${cwd} (${shipErrorText(error)})`);
   }
   return result;
 }
@@ -12379,7 +12379,15 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
     for (const taskId of mergedLive) {
       mainStatusTasks.add(taskId);
       const cwd = liveWorktreeByTask.get(taskId);
-      const { matching, differing, omitted, ignoredAdditions } = checkUnarchivedShipEdits(taskId, cwd, exemptByCheckout.get(cwd) ?? /* @__PURE__ */ new Set());
+      let unarchived;
+      try {
+        unarchived = checkUnarchivedShipEdits(taskId, cwd, exemptByCheckout.get(cwd) ?? /* @__PURE__ */ new Set());
+      } catch (error) {
+        return restoreThenDie(
+          `--ship stopped before archive and worktree teardown: ${shipErrorText(error)}. Its uncommitted task edits cannot be checked against the main checkout, so the worktree is left in place. Fix the problem and re-run --ship, or, if the worktree holds nothing you need, remove it with \`git worktree remove --force ${shellQuoteArg(cwd)}\` and re-run --ship.`
+        );
+      }
+      const { matching, differing, omitted, ignoredAdditions } = unarchived;
       const unsafeOmitted = omitted.filter(({ rel }) => !ignoredAdditions.includes(rel));
       if (unsafeOmitted.length) {
         const files = unsafeOmitted.map(({ rel }) => `    ${rel}`).join("\n");
