@@ -220,7 +220,7 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
                 `retry exited ${retry.status}; archive has edit=${archiveHasEdit}; worktree exists=${worktreeStillExists}; worktree has edit=${worktreeStillHasEdit}\n${retry.stderr}`);
             assert.match(retry.stderr, /These task-folder edits in the live worktree[\s\S]*tasks\/ship-edits\/handoff\.md/);
             assert.match(retry.stderr, /copy the listed files from the worktree into the same paths in the main checkout/i);
-            assert.match(retry.stderr, /git -C .* checkout -- tasks\/ship-edits\/handoff\.md/);
+            assert.match(retry.stderr, /git -C .* checkout HEAD -- tasks\/ship-edits\/handoff\.md/);
             assert.ok(worktreeStillExists);
             assert.ok(worktreeStillHasEdit);
             assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
@@ -309,6 +309,24 @@ void describe('ship merged cleanup and failures', { concurrency: 4 }, () => {
             });
         });
     }
+
+    void test('A-2: merged cleanup stops for an ignored worktree addition with no main copy', async () => {
+        await withShipTempDir('ship-ignored-absent-', async dir => {
+            const log = `${folder}/run.log`;
+            const f = prepareWorktreeShipFixture(dir, [id], {
+                merged: true, syncBase: true, taskFiles: { [`${folder}/.gitignore`]: '*.log\n' },
+            });
+            writeRel(f.worktreeDir, log, 'task copy\n');
+            gitIn(f.worktreeDir, 'add', '-f', '--', log);
+            assert.ok(!fs.existsSync(path.join(f.localDir, log)));
+            const result = await ship(f);
+            assert.notEqual(result.status, 0, result.stderr);
+            assert.match(result.stderr, /--ship stopped before archive and worktree teardown[\s\S]*run\.log/);
+            assert.equal(readRel(f.worktreeDir, log), 'task copy\n');
+            assert.ok(!fs.existsSync(path.join(f.localDir, archive)));
+            assertNoPrMergeInvoked(f.log);
+        });
+    });
 
     void test('B2: open carry accepts a matching ignored main file', async () => {
         await withShipTempDir('ship-identical-main-', async dir => {

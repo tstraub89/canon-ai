@@ -11734,6 +11734,9 @@ function shipWorkingBlob(cwd, rel, stat, oldMode, fileMode) {
     };
   }
 }
+function isShipFileCopy(stat) {
+  return !!stat && (stat.isFile() || stat.isSymbolicLink());
+}
 function shipPathStat(cwd, rel) {
   try {
     return fs28.lstatSync(path26.join(cwd, rel), { throwIfNoEntry: false });
@@ -11927,7 +11930,7 @@ function checkUnarchivedShipEdits(taskId, cwd, exempt) {
       "--",
       folder
     ));
-    result.ignoredAdditions = result.omitted.filter(({ rel, kind }) => kind === "A" && ignored.has(rel)).map(({ rel }) => rel);
+    result.ignoredAdditions = result.omitted.filter(({ rel, kind }) => kind === "A" && ignored.has(rel) && isShipFileCopy(shipPathStat(REPO_ROOT2, rel))).map(({ rel }) => rel);
     for (const { rel } of additions) (different.has(rel) ? result.differing : result.matching).push(rel);
   } catch (error) {
     throw new Error(`could not read the worktree's task-folder state in ${cwd} (${shipErrorText(error)})`);
@@ -12395,7 +12398,7 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
         const tracked = unsafeOmitted.filter(({ kind }) => kind !== "A").map(({ rel }) => shellQuoteArg(rel));
         const additions = unsafeOmitted.filter(({ kind }) => kind === "A").map(({ rel }) => shellQuoteArg(rel));
         const discard = [
-          tracked.length ? `restore tracked edits with \`git -C ${worktreeArg} checkout -- ${tracked.join(" ")}\`` : "",
+          tracked.length ? `restore tracked edits with \`git -C ${worktreeArg} checkout HEAD -- ${tracked.join(" ")}\`` : "",
           additions.length ? `remove untracked additions with \`(cd ${worktreeArg} && rm -f -- ${additions.join(" ")})\`` : ""
         ].filter(Boolean).join(" and ");
         return restoreThenDie(

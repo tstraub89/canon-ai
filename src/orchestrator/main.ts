@@ -2717,6 +2717,10 @@ function shipWorkingBlob(cwd: string, rel: string, stat: fs.Stats, oldMode: Ship
     }
 }
 
+function isShipFileCopy(stat: fs.Stats | undefined): boolean {
+    return !!stat && (stat.isFile() || stat.isSymbolicLink());
+}
+
 function shipPathStat(cwd: string, rel: string): fs.Stats | undefined {
     try {
         return fs.lstatSync(path.join(cwd, rel), { throwIfNoEntry: false });
@@ -2884,8 +2888,11 @@ function checkUnarchivedShipEdits(taskId: string, cwd: string, exempt: ReadonlyS
         result.omitted = worktree.changes.filter(({ rel }) => different.has(rel));
         const ignored = new Set(shipPathRecords(cwd, '--literal-pathspecs',
             'ls-files', '--cached', '--ignored', '--exclude-standard', '-z', '--', folder));
+        // Exempt an ignored addition only when the main checkout holds its own
+        // copy; that copy is reported as excluded from the archive. Without
+        // one, teardown would delete the only copy, so the guard must stop.
         result.ignoredAdditions = result.omitted
-            .filter(({ rel, kind }) => kind === 'A' && ignored.has(rel))
+            .filter(({ rel, kind }) => kind === 'A' && ignored.has(rel) && isShipFileCopy(shipPathStat(REPO_ROOT, rel)))
             .map(({ rel }) => rel);
         for (const { rel } of additions) (different.has(rel) ? result.differing : result.matching).push(rel);
     } catch (error) {
@@ -3398,7 +3405,7 @@ function shipTasks(taskIds: string[], mergeMethod: ShipMergeMethod): void {
                 const tracked = unsafeOmitted.filter(({ kind }) => kind !== 'A').map(({ rel }) => splitState.shellQuoteArg(rel));
                 const additions = unsafeOmitted.filter(({ kind }) => kind === 'A').map(({ rel }) => splitState.shellQuoteArg(rel));
                 const discard = [
-                    tracked.length ? `restore tracked edits with \`git -C ${worktreeArg} checkout -- ${tracked.join(' ')}\`` : '',
+                    tracked.length ? `restore tracked edits with \`git -C ${worktreeArg} checkout HEAD -- ${tracked.join(' ')}\`` : '',
                     additions.length ? `remove untracked additions with \`(cd ${worktreeArg} && rm -f -- ${additions.join(' ')})\`` : '',
                 ].filter(Boolean).join(' and ');
                 return restoreThenDie(
