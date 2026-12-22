@@ -283,7 +283,7 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
     for (const agent of ['claude', 'codex', 'agy']) {
         writeExecutable(scriptDir, agent, [
             'if [ "${1:-}" = "--version" ]; then printf "%s\\n" "fake-agent 1.0"; exit 0; fi',
-            ...(agent === 'agy' ? ['if [ "${1:-}" = models ]; then printf "%s\\n" "${FAKE_AGY_MODELS:-gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh gemini-4-neon-high}" | tr " " "\\n"; exit 0; fi'] : []),
+            ...(agent === 'agy' ? ['if [ "${1:-}" = models ]; then printf "%s\\n" "${FAKE_AGY_MODELS:-gemini-helium-medium gemini-helium-high gemini-4-neon-high}" | tr " " "\\n"; exit 0; fi'] : []),
             `printf "%s\\n" "${agent}" >> "$FAKE_AGENT_LOG"`,
         'if [ -n "${FAKE_AGENT_ARGV_LOG:-}" ]; then node -e \'require("fs").appendFileSync(process.env.FAKE_AGENT_ARGV_LOG, JSON.stringify({agent:process.argv[1],argv:process.argv.slice(2),cwd:process.cwd()})+"\\n")\' "' + agent + '" "$@"; fi',
         'is_resume=0; for arg in "$@"; do case "$arg" in resume|--resume|--conversation) is_resume=1 ;; esac; done',
@@ -296,7 +296,7 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
                 `node - <<'NODE'`,
                 'const env = process.env;',
                 'const id = env.FAKE_AGY_CONVERSATION_ID || "fake-agy-session";',
-                'console.log(JSON.stringify({event:"init",conversation_id:id,init:{model:"gemini-4-hydrogen-high",cwd:process.cwd(),tools:["read_file"]}}));',
+                'console.log(JSON.stringify({event:"init",conversation_id:id,init:{model:"gemini-helium-high",cwd:process.cwd(),tools:["read_file"]}}));',
                 'const status = env.FAKE_AGY_RESULT || "SUCCESS";',
                 'if (status === "garbage") console.log(\'{"event":"result",\');',
                 'else if (status === "nonobject") console.log(JSON.stringify({event:"result",result:"x"}));',

@@ -61,7 +61,7 @@ The optional `codex` section sets `models.mini`/`models.full` and per-size
 Codex resolution. Plain `--ship` and Gemini runs skip it. See "Codex settings" in
 `docs/pipeline-orchestrator.md` for precedence and validation.
 
-Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-4-hydrogen` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
+Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-helium` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
 
 ```json
 {
@@ -72,6 +72,6 @@ Gemini validates the optional `agy` section in the main checkout. Defaults are `
   },
   "ship": { "merge_method": "rebase" },
   "codex": { "implement_effort": { "S": "medium" } },
-  "agy": { "models": { "strong": "gemini-4-hydrogen" } }
+  "agy": { "models": { "strong": "gemini-helium" } }
 }
 ```

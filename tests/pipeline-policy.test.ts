@@ -791,9 +791,9 @@ void test('Gemini provider uses the literal cross-family preset', async () => {
 void test('Gemini matrix resolves every phase and size independently of Codex effort', () => {
     const sizes = ['XS', 'S', 'M', 'L', 'XL'] as const;
     const expected = {
-        spec_review: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high'],
-        implement: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high'],
-        code_review: ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', 'gemini-4-neon-high'],
+        spec_review: ['gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high'],
+        implement: ['gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high'],
+        code_review: ['gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high', 'gemini-4-neon-high'],
     };
     for (const phase of ['spec_review', 'implement', 'code_review'] as const) {
         for (const [index, task_size] of sizes.entries()) {
@@ -809,10 +809,9 @@ void test('Gemini matrix resolves every phase and size independently of Codex ef
             { model: 'gemini-4-neon-high', effort: 'high' });
     }
     assert.deepEqual(agyResolvableModels(TEST_CONFIG), [
-        { model: 'gemini-4-hydrogen-high', tier: 'light' },
-        { model: 'gemini-4-hydrogen-medium', tier: 'light' },
-        { model: 'gemini-4-hydrogen-xhigh', tier: 'light' },
         { model: 'gemini-4-neon-high', tier: 'strong' },
+        { model: 'gemini-helium-high', tier: 'light' },
+        { model: 'gemini-helium-medium', tier: 'light' },
     ]);
     for (const invalid of ['', ' ', 'gemini-', 'Gemini-4-neon', ' gemini-4-neon', 'gemini-4-neon ', 'claude-opus-5-5', 42]) {
         assert.equal(isGeminiFamily(invalid), false, JSON.stringify(invalid));

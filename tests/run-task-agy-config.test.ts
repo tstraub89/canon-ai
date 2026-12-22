@@ -17,8 +17,8 @@ void test('agy config resolves default, main-checkout config, then call-time env
             delete process.env.AGY_MODEL_LIGHT;
             delete process.env.AGY_MODEL_STRONG;
             const light = [{ taskId: 'light', title: 'Light', iterations: 0, iterations_current_loop: 0, iterations_total: 0, specReviewVerdict: '', rerouteCount: 0, status: { id: 'light', task_size: 'S', phases: {} } }] as const;
-            assert.equal(getAgyConfig('implement', light, root).model, 'gemini-4-hydrogen-high');
-            assert.equal(getAgyConfig('code_review', [], root).model, 'gemini-4-hydrogen-high');
+            assert.equal(getAgyConfig('implement', light, root).model, 'gemini-helium-high');
+            assert.equal(getAgyConfig('code_review', [], root).model, 'gemini-helium-high');
             fs.mkdirSync(path.join(root, '.canon'));
             fs.writeFileSync(path.join(root, '.canon/config.json'), JSON.stringify({
                 agy: { models: { light: 'gemini-config-light', strong: 'gemini-config-strong' } },
@@ -92,6 +92,6 @@ void test('only Gemini startup validates agy overrides from env and the main che
         assert.equal(good.status, 0, combinedOutput(good));
         assert.match(good.stderr, /unknown key.*agy\.typo/);
         assert.doesNotMatch(good.stderr, /agy\.models\.strong/);
-        assert.match(good.stdout, /implement: Gemini \/ gemini-4-/);
+        assert.match(good.stdout, /implement: Gemini \/ gemini-/);
     });
 });

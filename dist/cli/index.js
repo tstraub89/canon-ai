@@ -2,7 +2,7 @@
 
 // src/lib/pipeline-policy.ts
 var VALID_CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-var AGY_DEFAULT_FAMILIES = { light: "gemini-4-hydrogen", strong: "gemini-4-neon" };
+var AGY_DEFAULT_FAMILIES = { light: "gemini-helium", strong: "gemini-4-neon" };
 function isGeminiFamily(value) {
   return typeof value === "string" && value === value.trim() && value.startsWith("gemini-") && value.length > "gemini-".length;
 }
@@ -22,7 +22,7 @@ var AGY_CELLS = {
     XS: { tier: "light", effort: "medium" },
     S: { tier: "light", effort: "high" },
     M: { tier: "light", effort: "high" },
-    L: { tier: "light", effort: "xhigh" },
+    L: { tier: "light", effort: "high" },
     XL: { tier: "strong", effort: "high" }
   },
   code_review: {
