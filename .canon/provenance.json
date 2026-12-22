@@ -1,7 +1,7 @@
 {
-  "source": "canon-ai@3.25.2",
+  "source": "canon-ai@3.26.0",
   "channel": "stable",
-  "resolved_sha": "c7762b860b36461dbf7d1ed4e1caf7dc2cbf6f77",
-  "updated_at": "2026-12-16T07:17:17.701Z",
-  "version": "3.25.2"
+  "resolved_sha": "113f4fc4ab2616991a975428a5112f2e594859ce",
+  "updated_at": "2026-12-22T04:08:18.540Z",
+  "version": "3.26.0"
 }
