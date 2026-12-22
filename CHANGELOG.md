@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [3.26.0] — 2026-12-21
+
 ### Changed
 
 - **Gemini mode's light model is now Gemini Helium.** `agy.models.light` defaults to `gemini-helium` instead of `gemini-4-hydrogen`; the strong default stays `gemini-4-neon`. If `canon doctor` reports that `agy` does not list a `gemini-helium` model, update `agy`. To stay on Hydrogen, set `agy.models.light` or `AGY_MODEL_LIGHT` to `gemini-4-hydrogen`.
