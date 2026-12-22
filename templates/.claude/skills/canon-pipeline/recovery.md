@@ -2,7 +2,7 @@
 
 Patterns from real production use for when the pipeline gets stuck. Use them as first response, not last resort.
 
-An unavailable cold-Gemini review parks code review before Claude starts. Sign in with an interactive `agy` session and check model availability with `agy models`. If Neon fails, set `AGY_MODEL_STRONG=gemini-4-hydrogen` before re-running the task. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+An unavailable cold-Gemini review parks code review before Claude starts. Sign in with an interactive `agy` session and check model availability with `agy models`. If Neon fails, set `AGY_MODEL_STRONG=gemini-helium` before re-running the task. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
 
 ## Contents
 

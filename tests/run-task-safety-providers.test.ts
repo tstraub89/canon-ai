@@ -738,7 +738,7 @@ void test('Gemini runs spec review, plan, implementation and both code review ba
         assert.deepEqual(readAgentInvocations(path.join(fixture.localDir, 'agent-invocations.log')), ['agy', 'claude', 'agy', 'agy', 'claude']);
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { agent: string; argv: string[] });
         assert.deepEqual([calls[0], calls[2], calls[3]].map(({ argv }) => argv[argv.indexOf('--model') + 1]),
-            ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high']);
+            ['gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high']);
         assert.match(calls[3].argv.at(-1)!, /Review range: `[a-f0-9]{40}\.\.[a-f0-9]{40}`/);
         assert.match(calls[4].argv.join('\n'), /Injected Cold-Gemini Findings/);
         const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;

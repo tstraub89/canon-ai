@@ -84,10 +84,10 @@ void test('agy pins exact argv for fresh, resumed, interactive and cold invocati
         fs.writeFileSync(agyBinary, [
             `#!${process.execPath}`,
             `require('node:fs').appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }) + '\\n');`,
-            'console.log(JSON.stringify({event:"init",conversation_id:"agy-session",init:{model:"gemini-4-hydrogen-high"}}));',
+            'console.log(JSON.stringify({event:"init",conversation_id:"agy-session",init:{model:"gemini-helium-high"}}));',
             'console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:"No findings.",usage:{total_tokens:10}}}));',
         ].join('\n'), { mode: 0o755 });
-        const model = 'gemini-4-hydrogen-high';
+        const model = 'gemini-helium-high';
         const expectedFlags = ['--output-format', 'stream-json', '--dangerously-skip-permissions', '--mode', 'accept-edits', '--model', model];
         const prompt = 'Review this diff\0please.';
         const safe = makePromptArgSafe(prompt);
@@ -138,7 +138,7 @@ void test('interactive agy inherits supplied stdin and headless agy reads EOF', 
             const result = spawnSync(process.execPath, [
                 '--import', './tests/md-loader-register.mjs', '--import', 'tsx', '--input-type=module', '-e',
                 `import { runAgy } from './src/orchestrator/agents/agy.ts';
-                const result = await runAgy('input fixture', ${interactive}, null, 'gemini-4-hydrogen-high', 'high', undefined, ${JSON.stringify(dir)}, true, {
+                const result = await runAgy('input fixture', ${interactive}, null, 'gemini-helium-high', 'high', undefined, ${JSON.stringify(dir)}, true, {
                     agyBinary: ${JSON.stringify(binary)}, hasTerminal: () => ${interactive},
                 });
                 process.exitCode = result.exitCode;`,
@@ -165,7 +165,7 @@ void test('cold agy review requires a successful result, zero exit and nonblank 
                 ...(status ? [`console.log(${JSON.stringify(JSON.stringify({ event: 'result', result: { status, response } }))});`] : []),
                 `process.exitCode = ${exit};`,
             ].join('\n'), { mode: 0o755 });
-            const result = await runColdAgyReview(range, 'gemini-4-hydrogen-high', 'high', dir, undefined, { agyBinary });
+            const result = await runColdAgyReview(range, 'gemini-helium-high', 'high', dir, undefined, { agyBinary });
             assert.equal(result.success, false, JSON.stringify({ status, response, exit }));
         }
     } finally {

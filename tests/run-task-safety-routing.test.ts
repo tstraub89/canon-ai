@@ -1870,7 +1870,7 @@ void test('agy parses final result response and usage and fails headless runs wi
         fs.writeFileSync(fake, [
             `#!${process.execPath}`,
             'const scenario = process.env.AGY_SCENARIO;',
-            'console.log(JSON.stringify({event:"init",conversation_id:"agy-id",init:{model:"gemini-4-hydrogen-high",tools:["read_file"]}}));',
+            'console.log(JSON.stringify({event:"init",conversation_id:"agy-id",init:{model:"gemini-helium-high",tools:["read_file"]}}));',
             'console.log(JSON.stringify({event:"future_event",type:"thread.started",thread_id:"wrong-id"}));',
             'console.log(JSON.stringify({event:"step_update",step_update:{step_type:"tool",state:"ACTIVE",tool_name:"read_file"}}));',
             'console.log(JSON.stringify({event:"step_update",step_update:{step_type:"tool",state:"DONE",tool_name:"read_file"}}));',
@@ -1889,7 +1889,7 @@ void test('agy parses final result response and usage and fails headless runs wi
         ] as const) {
             const result = runNodeInline([
                 "import { runAgy } from './src/orchestrator/agents/agy.ts';",
-                `const result = await runAgy('prompt', false, null, 'gemini-4-hydrogen-high', 'high', {taskId:${JSON.stringify(`agy-${scenario}-${childExit}`)},phase:'implement'}, process.cwd(), true, {agyBinary:${JSON.stringify(fake)}});`,
+                `const result = await runAgy('prompt', false, null, 'gemini-helium-high', 'high', {taskId:${JSON.stringify(`agy-${scenario}-${childExit}`)},phase:'implement'}, process.cwd(), true, {agyBinary:${JSON.stringify(fake)}});`,
                 'console.log("RESULT " + JSON.stringify({ exitCode: result.exitCode, sessionId: result.sessionId, text: result.text }));',
             ].join('\n'), { ...process.env, AGY_SCENARIO: scenario, AGY_EXIT: String(childExit), CANON_METRICS_FILE_OVERRIDE: metricsFile });
             assert.equal(result.status, 0, combinedOutput(result));
@@ -1904,7 +1904,7 @@ void test('agy parses final result response and usage and fails headless runs wi
             else assert.doesNotMatch(result.stderr, /will verify phase completion/);
             const rows = fs.readFileSync(metricsFile, 'utf8').split('\n').filter(line => line.includes(`| agy-${scenario}-${childExit} |`));
             assert.equal(rows.length, 1);
-            assert.match(rows[0], /\| implement \| agy \| gemini-4-hydrogen-high \|/);
+            assert.match(rows[0], /\| implement \| agy \| gemini-helium-high \|/);
             assert.match(rows[0], /\| high \|$/);
             assert.ok(rows[0].includes(expectedExit === 0 ? '| ok |' : '| failed |'));
             if (hasResponse) assert.match(rows[0], /\| 42 \| (?:ok|failed) \| high \|$/);

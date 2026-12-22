@@ -441,11 +441,11 @@ configured. Without a config, the default protected set applies.
 
 ### Configuring Gemini models
 
-Set `agy.models.light` or `agy.models.strong` in the main checkout's `.canon/config.json`. The defaults are `gemini-4-hydrogen` and `gemini-4-neon`. Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` take precedence. Use a `gemini-` family and let canon append the effort.
+Set `agy.models.light` or `agy.models.strong` in the main checkout's `.canon/config.json`. The defaults are `gemini-helium` and `gemini-4-neon`. Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` take precedence. Use a `gemini-` family and let canon append the effort.
 
 ```json
 {
-  "agy": { "models": { "strong": "gemini-4-hydrogen" } }
+  "agy": { "models": { "strong": "gemini-helium" } }
 }
 ```
 

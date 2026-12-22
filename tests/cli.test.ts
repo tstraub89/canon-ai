@@ -4632,7 +4632,7 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
             assert.equal(missing.status, 1, missing.stdout + missing.stderr);
             assert.match(missing.stdout + missing.stderr, /Antigravity CLI \(agy\)/);
         }
-        const light = ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-xhigh'];
+        const light = ['gemini-helium-high', 'gemini-helium-medium'];
         const neon = 'gemini-4-neon-high';
         const writeCatalog = (models: string[], code = 0) => writeExecutable(bins, 'agy', [
             '[ "$1" = models ] || exit 3',
