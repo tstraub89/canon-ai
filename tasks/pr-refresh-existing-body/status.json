@@ -8,7 +8,7 @@
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "<unavailable>",
+    "upstream_commit": "d66a080fc4b6f937d3b2f96a8f5f84b0b173badd",
     "orchestrator_commit": "d66a080fc4b6f937d3b2f96a8f5f84b0b173badd",
     "canon_version": "3.26.0",
     "codex_cli": "codex-cli 0.177.4",

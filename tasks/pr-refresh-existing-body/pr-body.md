@@ -19,3 +19,5 @@
 - Live GitHub behavior is not yet checked. The tests use a fake `gh`. Before relying on it, run the Human Test Plan in the spec against a throwaway task with an open draft PR.
 - Judgment calls: the existing-PR output keeps the `Existing draft PR: #<n> (<url>)` line unchanged and adds a second line for updated vs. left unchanged. I didn't change the wording of the existing line because callers and tests depend on it.
 - Judgment calls: the PATCH sends only `body`. I didn't also sync the title from `status.json`, so a retitled PR keeps its title.
+
+Closes #220
