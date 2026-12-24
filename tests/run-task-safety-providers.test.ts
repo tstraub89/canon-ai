@@ -487,7 +487,11 @@ for (const entry of ['revision', 'reroute'] as const) {
             status.provider = 'claude'; status.phases.implement!.status = 'blocked';
             status.sessions = { implementer: 'park-session' }; status.session_backends = { implementer: 'claude' };
             if (entry === 'revision') status.phases.code_review!.iterations_current_loop = 1;
-            else { status.phases.implement!.rerouted = true; status.phases.implement!.reroute_count = 1; }
+            else {
+                status.phases.implement!.rerouted = true;
+                fs.appendFileSync(path.join(fixture.worktreeDir, 'initial-fixture.txt'), 'reroute edit\n');
+                status.phases.implement!.reroute_count = 1;
+            }
             writeTaskStatus(fixture.tasksRoot, id, status);
             const log = path.join(dir, 'argv');
             const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], { FAKE_AGENT_ARGV_LOG: log, FAKE_AGENT_COMPLETE_PHASE: 'implement' });
@@ -597,7 +601,10 @@ for (const phase of ['plan', 'implement'] as const) {
                 status.phases.plan!.status = phase === 'plan' ? 'pending' : 'done';
                 status.phases.implement!.status = 'pending';
                 status.phases.code_review!.status = 'pending';
-                if (phase === 'implement') status.phases.implement!.rerouted = true;
+                if (phase === 'implement') {
+                    status.phases.implement!.rerouted = true;
+                    fs.appendFileSync(path.join(fixture.worktreeDir, 'initial-fixture.txt'), 'reroute edit\n');
+                }
                 writeTaskStatus(fixture.tasksRoot, id, status);
                 const row = mode === 'clean' ? '| `initial-fixture.txt` | x |' : '| `a.ts` | x || `b.ts` | y |';
                 const design = '# Spec: entry\n## Design\n### Affected Files\n| File | Change |\n|---|---|\n| `initial-fixture.txt` | update |\n';

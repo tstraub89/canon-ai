@@ -1,10 +1,15 @@
-import { lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
+import path from 'node:path';
+import {
+    evaluateImplementChangeGate, isChangeGateIgnoredPath, lintSpecManifestForTasks,
+    manifestPreflightMessage, parseAffectedFilesFromSpec, type ChangeGateTask,
+} from '../validation.js';
 import { roleAssignmentFor, type Provider } from '../policy.js';
-import { info, warn } from '../cli.js';
+import { info, setExitReason, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
-import { agentBackendFor } from '../agents/backend.js';
+import { agentBackendFor, type AgentRunResult } from '../agents/backend.js';
 import { promptImplement, promptImplementResume, promptImplementParkResume, promptImplementReroute, promptImplementRevisions } from '../prompts/index.js';
-import { commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch } from '../git.js';
+import { collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, resolveCommit } from '../git.js';
+import { formatHealthCell } from '../metrics.js';
 import { getActiveCwd, TASK_ARTIFACT_FILES } from '../worktree.js';
 import { autoBlockPhase, clearSessionPair, readStatus, writeStatus } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
@@ -33,6 +38,100 @@ export function shouldUseImplementRevision(
         const preflightCount = t.status.phases.code_review?.preflight_rejections_current_loop ?? 0;
         return t.iterations_current_loop > 0 || preflightCount > 0;
     });
+}
+
+function buildChangeGateReason(input: {
+    pass: 'first' | 'reroute';
+    taskIds: string[];
+    unchangedTaskIds: string[];
+    otherChanged: string[];
+    result: AgentRunResult;
+    backendName: string;
+    dirtyOutside: string[];
+    baseBranch: string;
+    committed: 'present' | 'empty' | 'unreadable';
+    manifestProblem: boolean;
+    delicateFullSend: boolean;
+}): string {
+    const { pass, taskIds, unchangedTaskIds, otherChanged, result, backendName, dirtyOutside,
+        baseBranch, committed, manifestProblem, delicateFullSend } = input;
+    const exitCode = result.exitCode ?? 'unknown';
+    const sentences: string[] = [];
+    const listFiles = (files: string[]) => files.slice(0, 20).map(file => JSON.stringify(file)).join(', ') +
+        (files.length > 20 ? ` (+${files.length - 20} more)` : '');
+    if (result.exitCode !== 0) sentences.push(`${backendName} exited with status ${exitCode}. The session failed.`);
+    sentences.push(pass === 'first'
+        ? `No Affected Files changed for: ${unchangedTaskIds.join(', ')}.`
+        : `This reroute changed no Affected Files for any gated task: ${unchangedTaskIds.join(', ')}.`);
+    if (otherChanged.length > 0) sentences.push(`Other files that did change: ${listFiles(otherChanged)}.`);
+    sentences.push(`Session exit code ${exitCode}${result.health ? `; ${formatHealthCell(result.health)}` : ''}.`);
+    sentences.push(`Check Blockers in ${taskIds.map(id => `tasks/${id}/handoff.md`).join(', ')}.`);
+
+    const rerunForce = manifestProblem || delicateFullSend;
+    sentences.push(`Re-run \`canon run ${taskIds.join(' ')}${rerunForce ? ' --force' : ''}\` for a fresh implementer session.`);
+    if (manifestProblem) sentences.push("The re-run needs --force because an Affected Files manifest has problems. Fix the spec's Affected Files to remove that requirement.");
+    if (delicateFullSend) sentences.push('The re-run needs --force because a delicate task has full-send on. Turn full-send off to remove that requirement.');
+
+    const acceptForce = committed === 'unreadable' || (committed === 'empty' && dirtyOutside.length === 0);
+    const acceptCommand = `canon task accept ${taskIds.join(' ')} implement${acceptForce ? ' --force' : ''}`;
+    sentences.push("If no change is correct, fill in handoff.md before accepting. Code review's pre-flight still checks it.");
+    if (dirtyOutside.length > 0) {
+        sentences.push(`Commit or discard the uncommitted files first: ${listFiles(dirtyOutside)}. Accept refuses a dirty tree, and using --force on it would leave those files uncommitted and outside the code-review diff.`);
+    }
+    sentences.push(`Run \`${acceptCommand}\` to accept.`);
+    if (acceptForce) {
+        sentences.push(`Accept needs --force because the committed diff against ${baseBranch} is ${committed}.`);
+    }
+    if (dirtyOutside.length > 0) {
+        sentences.push(`Use --force only if the committed diff against ${baseBranch} is still empty or unreadable after that step.`);
+    }
+    return sentences.join(' ');
+}
+
+function enforceImplementChangeGate(input: {
+    tasks: readonly TaskContext[];
+    taskIds: string[];
+    gated: ChangeGateTask[];
+    pass: 'first' | 'reroute';
+    activeCwd: string;
+    baseBranch: string;
+    preSessionHead: string | null;
+    backendName: string;
+    result: AgentRunResult;
+}): void {
+    const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+    if (gated.length === 0) return;
+
+    const changed = pass === 'first'
+        ? collectImplementChangeSet(activeCwd, { kind: 'branch', baseRef: baseBranch })
+        : preSessionHead
+            ? collectImplementChangeSet(activeCwd, { kind: 'session', fromSha: preSessionHead })
+            : { ok: false as const, detail: 'could not resolve HEAD before the session' };
+    if (!changed.ok) {
+        warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
+        return;
+    }
+    const decision = evaluateImplementChangeGate(pass, gated, changed.paths, taskIds);
+    if (!decision.blocked) return;
+
+    const branchDiff = pass === 'first' ? { ok: true as const, files: changed.committed } : getAffectedFiles(baseBranch, activeCwd);
+    // The next run reads the spec and status again, including any edits made during this session.
+    const manifestProblem = lintSpecManifestForTasks(taskIds).length > 0;
+    const statuses = taskIds.map(taskId => ({ taskId, status: readStatus(taskId) }));
+    const reason = buildChangeGateReason({
+        pass, taskIds, ...decision, result, backendName, baseBranch, manifestProblem,
+        dirtyOutside: changed.uncommitted.filter(file => !isChangeGateIgnoredPath(file, taskIds)),
+        committed: !branchDiff.ok ? 'unreadable' : branchDiff.files.length > 0 ? 'present' : 'empty',
+        delicateFullSend: statuses.some(({ status }) => status.delicate === true && status.full_send === true),
+    });
+    for (const { taskId, status } of statuses) {
+        clearSessionPair(status, 'implementer');
+        writeStatus(taskId, status);
+    }
+    warn(reason);
+    autoBlockPhase(taskIds, 'implement', tasks[0].iterations_current_loop, reason);
+    setExitReason(reason);
+    process.exit(2);
 }
 
 export async function runImplementPhase(
@@ -119,12 +218,35 @@ export async function runImplementPhase(
                 : isResume
                     ? promptImplementResume(state)
                     : promptImplement(state, 'fresh', affectedFiles, baseBranch);
+    const gated: ChangeGateTask[] = [];
+    if (!isRevision) {
+        const manifestFailureIds = new Set(manifestFailures.map(failure => failure.taskId));
+        for (const { taskId, status } of tasks) {
+            if (manifestFailureIds.has(taskId)) {
+                warn(`Change gate skipped for ${taskId}: its spec's Affected Files has manifest problems and --force is set.`);
+                continue;
+            }
+            if (isRerouted && (status.phases.implement as { reroute_exempt?: unknown } | undefined)?.reroute_exempt === true) continue;
+            const affected = parseAffectedFilesFromSpec(taskId).files
+                .map(entry => path.posix.normalize(entry))
+                .filter(entry => !isChangeGateIgnoredPath(entry, taskIds));
+            if (affected.length > 0) gated.push({ taskId, affected });
+        }
+    }
+    const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit('HEAD', activeCwd) : null;
     const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
             taskId: taskIds.join('+'),
             phase: 'implement',
             iteration: tasks[0].iterations_current_loop,
             activeCwd,
         }, cwd: activeCwd, wrapForResume: !isRerouted });
+
+    if (!isRevision) {
+        enforceImplementChangeGate({
+            tasks, taskIds, gated, pass: isRerouted ? 'reroute' : 'first', activeCwd, baseBranch,
+            preSessionHead, backendName: backend.displayName, result,
+        });
+    }
 
     if (isRevision) {
         const dirtyResult = gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');

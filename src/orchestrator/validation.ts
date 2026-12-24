@@ -1510,6 +1510,32 @@ export function isPipelineOwnedTaskArtifact(filePath: string, taskIds: readonly 
     return taskIds.some(id => filePath === `tasks/${id}` || filePath.startsWith(`tasks/${id}/`));
 }
 
+export function isChangeGateIgnoredPath(filePath: string, taskIds: readonly string[]): boolean {
+    return isPipelineOwnedTaskArtifact(filePath, taskIds) || HANDOFF_DIFF_EXEMPT_PATHS.has(filePath);
+}
+
+export type ChangeGateTask = { taskId: string; affected: readonly string[] };
+
+export function evaluateImplementChangeGate(
+    pass: 'first' | 'reroute',
+    gated: readonly ChangeGateTask[],
+    changed: readonly string[],
+    taskIds: readonly string[],
+): { blocked: boolean; unchangedTaskIds: string[]; otherChanged: string[] } {
+    const relevant = changed.filter(file => !isChangeGateIgnoredPath(file, taskIds));
+    const matchedPaths = new Set<string>();
+    const unchangedTaskIds: string[] = [];
+    for (const task of gated) {
+        const matches = relevant.filter(file => task.affected.some(entry =>
+            entry.endsWith('/') ? entry === './' || file.startsWith(entry) : file === entry));
+        if (matches.length === 0) unchangedTaskIds.push(task.taskId);
+        for (const file of matches) matchedPaths.add(file);
+    }
+    const blocked = unchangedTaskIds.length > 0 &&
+        (pass === 'first' || unchangedTaskIds.length === gated.length);
+    return { blocked, unchangedTaskIds, otherChanged: relevant.filter(file => !matchedPaths.has(file)) };
+}
+
 export type HandoffDiffInputs = {
     diffFiles: readonly string[];
     renamePairs?: readonly (readonly [string, string])[];

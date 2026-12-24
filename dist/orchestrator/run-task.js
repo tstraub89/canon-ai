@@ -1891,19 +1891,33 @@ function parseNameStatusOutput(raw) {
   return [...paths].sort();
 }
 function getAffectedFiles(baseRef, cwd) {
-  const result = gitSafeAtRaw(cwd, "diff", `${baseRef}...HEAD`, "--name-status", "-M", "-z");
+  return diffPathSet(cwd, `${baseRef}...HEAD`);
+}
+function diffPathSet(cwd, range) {
+  const result = gitSafeAtRaw(cwd, "diff", range, "--name-status", "-M", "-z");
   if (!result.ok) return { ok: false, stderr: result.stderr };
   return { ok: true, files: parseNameStatusOutput(result.stdout) };
 }
 function getPathsInRange(rangeExpr, cwd) {
-  const result = gitSafeAtRaw(cwd, "diff", rangeExpr, "--name-status", "-M", "-z");
-  if (!result.ok) return null;
-  if (!result.stdout) return [];
-  return parseNameStatusOutput(result.stdout);
+  const result = diffPathSet(cwd, rangeExpr);
+  return result.ok ? result.files : null;
 }
 function resolveCommit(ref, cwd) {
   const result = gitSafeAt(cwd, "rev-parse", "--verify", `${ref}^{commit}`);
   return result.ok ? result.stdout.trim() : null;
+}
+function collectImplementChangeSet(cwd, source) {
+  const diff = source.kind === "branch" ? getAffectedFiles(source.baseRef, cwd) : diffPathSet(cwd, `${source.fromSha}..HEAD`);
+  if (!diff.ok) return { ok: false, detail: diff.stderr || "git diff failed" };
+  const status = gitSafeAtRaw(cwd, "status", "--porcelain=v1", "-uall");
+  if (!status.ok) return { ok: false, detail: status.stderr || "git status failed" };
+  try {
+    const uncommitted = [...parsePorcelain(status.stdout)].sort();
+    const paths = [.../* @__PURE__ */ new Set([...diff.files, ...uncommitted])].sort();
+    return { ok: true, paths, uncommitted, committed: diff.files };
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+  }
 }
 function resolveMergeBase(baseRef, headSha, cwd) {
   const result = gitSafeAt(cwd, "merge-base", baseRef, headSha);
@@ -2586,7 +2600,7 @@ import { spawnSync as spawnSync9 } from "child_process";
 import { createHash } from "crypto";
 import fs28 from "fs";
 import os2 from "os";
-import path26 from "path";
+import path27 from "path";
 
 // src/orchestrator/policy.ts
 var config2 = {
@@ -2744,11 +2758,45 @@ var METRICS_SKELETON = [
   "> Tokens: per-invocation total (input + cache + output). Parsed from the agent's structured output \u2014 `claude -p --output-format stream-json` for Claude, `codex exec --json` for Codex, and `agy --output-format stream-json` for Gemini (from `result.usage.total_tokens`). Interactive invocations do not report token usage.",
   "> Sub-agent rows: a Claude session that spawns sub-agents also logs one row per top-level sub-agent, Agent `claude:<agent type>`. Their Tokens are that sub-agent's own cumulative usage and are separate from (not included in) the session row.",
   "> Effort: the resolved effort passed to the agent (or a rejected value); `-` when no effort is passed, including Claude sub-agents. Older rows may have no Effort cell.",
+  "> Health: each non-interactive main agent session records `commands=<n>; empty=<n>; reasoning=<n>` for shell commands, commands empty after removing a shell wrapper such as `/bin/zsh -lc`, and reasoning tokens (`-` when unreported). Interactive sessions, Claude sub-agent rows and cold reviews record `-`. Older rows may have no Health cell.",
   "",
-  "| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort |",
-  "|---|---|---|---|---|---|---|---|---|---|",
+  "| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort | Health |",
+  "|---|---|---|---|---|---|---|---|---|---|---|",
   ""
 ].join("\n");
+function formatHealthCell(health) {
+  return health ? `commands=${health.commands}; empty=${health.empty}; reasoning=${health.reasoning ?? "-"}` : "-";
+}
+function isEmptyShellCommand(command) {
+  const text = command.trim();
+  const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
+  const inner = wrapped ? wrapped[1] ?? "" : text;
+  return inner.replace(/["']/g, "").trim() === "";
+}
+function createSessionHealthTally() {
+  const commandsWithText = /* @__PURE__ */ new Map();
+  let commands = 0;
+  let empty = 0;
+  let reasoning = null;
+  let total = null;
+  return {
+    command(key, text) {
+      if (key === null || !commandsWithText.has(key)) commands++;
+      else if (commandsWithText.get(key)) return;
+      if (typeof text === "string" && isEmptyShellCommand(text)) empty++;
+      if (key !== null) commandsWithText.set(key, typeof text === "string");
+    },
+    addReasoning(value) {
+      if (typeof value === "number" && Number.isFinite(value)) reasoning = (reasoning ?? 0) + value;
+    },
+    setReasoningTotal(value) {
+      if (typeof value === "number" && Number.isFinite(value)) total = value;
+    },
+    snapshot() {
+      return { commands, empty, reasoning: total ?? reasoning };
+    }
+  };
+}
 function getMetricsFile(taskLabel, activeCwd) {
   return process.env.CANON_METRICS_FILE_OVERRIDE ? path8.resolve(process.env.CANON_METRICS_FILE_OVERRIDE) : path8.join(
     process.env.CANON_TASKS_DIR_OVERRIDE ?? path8.join(activeCwd ?? REPO_ROOT, "tasks"),
@@ -2782,7 +2830,7 @@ function recordMetric(entry) {
     const tok = entry.tokens != null ? String(entry.tokens) : "-";
     fs9.appendFileSync(
       metricsFile,
-      `| ${(/* @__PURE__ */ new Date()).toISOString()} | ${entry.taskId} | ${entry.phase} | ${safeCell(entry.agent)} | ${safeCell(entry.model)} | ${entry.iteration ?? "-"} | ${dur} | ${tok} | ${entry.status} | ${safeCell(entry.effort)} |
+      `| ${(/* @__PURE__ */ new Date()).toISOString()} | ${entry.taskId} | ${entry.phase} | ${safeCell(entry.agent)} | ${safeCell(entry.model)} | ${entry.iteration ?? "-"} | ${dur} | ${tok} | ${entry.status} | ${safeCell(entry.effort)} | ${formatHealthCell(entry.health)} |
 `
     );
   } catch (error) {
@@ -3043,6 +3091,7 @@ async function runClaude(prompt, interactive, resumeId, model, effort, budget, m
   let status = "ok";
   let tokens;
   let processedText = "";
+  let sessionHealth;
   const subagentResults = [];
   const notificationFiles = /* @__PURE__ */ new Map();
   try {
@@ -3074,6 +3123,8 @@ async function runClaude(prompt, interactive, resumeId, model, effort, budget, m
       };
     }
     const attempt = async (useResumeId) => {
+      const health = createSessionHealthTally();
+      sessionHealth = health;
       let sessionId = null;
       const renderedPrompt = useResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
       const effectivePrompt = `${CLAUDE_HEADLESS}
@@ -3119,12 +3170,18 @@ ${renderedPrompt}`;
           const message = event.message;
           for (const block of message?.content ?? []) {
             if (block.type === "text" && block.text) assistantTextChunks.push(block.text);
+            if (event.parent_tool_use_id == null && block.type === "tool_use" && block.name === "Bash") {
+              health.command(block.id ?? null, block.input?.command);
+            }
           }
         }
         if (event.type === "result") {
           captured.text = event.result ?? null;
           captured.sessionId = event.parent_tool_use_id == null && typeof event.session_id === "string" && event.session_id ? event.session_id : null;
           captured.usage = event.usage ?? null;
+          if (event.parent_tool_use_id == null) {
+            health.setReasoningTotal(captured.usage?.output_tokens_details?.thinking_tokens);
+          }
         }
         if (event.type === "system" && event.subtype === "task_notification" && typeof event.tool_use_id === "string" && typeof event.output_file === "string") {
           notificationFiles.set(event.tool_use_id, event.output_file);
@@ -3192,7 +3249,8 @@ ${renderedPrompt}`;
         result: {
           ...result,
           sessionId,
-          processedText
+          processedText,
+          health: health.snapshot()
         }
       };
     };
@@ -3217,7 +3275,16 @@ ${renderedPrompt}`;
     status = "failed";
     throw err;
   } finally {
-    if (metricsContext) recordMetric({ ...metricsContext, agent: "claude", model, effort, durationMs: Date.now() - startMs, status, tokens });
+    if (metricsContext) recordMetric({
+      ...metricsContext,
+      agent: "claude",
+      model,
+      effort,
+      durationMs: Date.now() - startMs,
+      status,
+      tokens,
+      health: sessionHealth?.snapshot()
+    });
     if (metricsContext) {
       try {
         for (const result of subagentResults) {
@@ -3270,7 +3337,8 @@ ${request.prompt}` : request.prompt;
       sessionId: result.sessionId,
       exitCode: result.exitCode,
       capturedStdout: result.capturedStdout,
-      text: result.processedText
+      text: result.processedText,
+      health: result.health
     };
   },
   coldReview() {
@@ -3297,6 +3365,7 @@ ${renderedPrompt}`;
   let status = "ok";
   let tokens;
   let sessionId = null;
+  const health = createSessionHealthTally();
   const effortFlag = ["-c", `model_reasoning_effort=${effort}`];
   try {
     if (interactive) {
@@ -3336,6 +3405,9 @@ ${renderedPrompt}`;
       } else if (event.type === "turn.completed" && event.usage) {
         tokenTotal += (event.usage.input_tokens ?? 0) + (event.usage.output_tokens ?? 0);
         sawUsage = true;
+        health.addReasoning(event.usage.reasoning_output_tokens);
+      } else if ((event.type === "item.started" || event.type === "item.completed") && event.item?.type === "command_execution") {
+        health.command(event.item.id ?? null, event.item.command);
       } else if (event.type === "item.completed" && event.item?.type === "agent_message" && event.item.text) {
         displayChunks.push(event.item.text);
       }
@@ -3370,13 +3442,23 @@ ${renderedPrompt}`;
     return {
       ...result,
       sessionId,
-      text: displayChunks.join("\n\n")
+      text: displayChunks.join("\n\n"),
+      health: health.snapshot()
     };
   } catch (err) {
     status = "failed";
     throw err;
   } finally {
-    if (metricsContext) recordMetric({ ...metricsContext, agent: "codex", model, effort, durationMs: Date.now() - startMs, status, tokens });
+    if (metricsContext) recordMetric({
+      ...metricsContext,
+      agent: "codex",
+      model,
+      effort,
+      durationMs: Date.now() - startMs,
+      status,
+      tokens,
+      health: interactive ? void 0 : health.snapshot()
+    });
   }
 }
 async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsContext, options = {}) {
@@ -3477,7 +3559,8 @@ var codexBackend = {
       sessionId: result.sessionId,
       exitCode: result.exitCode,
       capturedStdout: result.capturedStdout,
-      text: result.text
+      text: result.text,
+      health: result.health
     };
   },
   coldReview(request) {
@@ -4806,6 +4889,21 @@ function validateExtractedPath(extracted) {
 var HANDOFF_DIFF_EXEMPT_PATHS = new Set(PIPELINE_TELEMETRY_FILES);
 function isPipelineOwnedTaskArtifact(filePath, taskIds) {
   return taskIds.some((id) => filePath === `tasks/${id}` || filePath.startsWith(`tasks/${id}/`));
+}
+function isChangeGateIgnoredPath(filePath, taskIds) {
+  return isPipelineOwnedTaskArtifact(filePath, taskIds) || HANDOFF_DIFF_EXEMPT_PATHS.has(filePath);
+}
+function evaluateImplementChangeGate(pass, gated, changed, taskIds) {
+  const relevant = changed.filter((file) => !isChangeGateIgnoredPath(file, taskIds));
+  const matchedPaths = /* @__PURE__ */ new Set();
+  const unchangedTaskIds = [];
+  for (const task of gated) {
+    const matches = relevant.filter((file) => task.affected.some((entry) => entry.endsWith("/") ? entry === "./" || file.startsWith(entry) : file === entry));
+    if (matches.length === 0) unchangedTaskIds.push(task.taskId);
+    for (const file of matches) matchedPaths.add(file);
+  }
+  const blocked = unchangedTaskIds.length > 0 && (pass === "first" || unchangedTaskIds.length === gated.length);
+  return { blocked, unchangedTaskIds, otherChanged: relevant.filter((file) => !matchedPaths.has(file)) };
 }
 var HANDOFF_COVERAGE_SURFACES = "the baseline '## Changes' table and '### Changes' tables inside '## Iteration' sections";
 function collectUnscannedTableHits(handoffContent) {
@@ -7623,6 +7721,7 @@ async function streamAgy(command, prompt, model, resumeId, cwd, label) {
   let resultStatus = null;
   let response = "";
   let tokens;
+  const health = createSessionHealthTally();
   const args = [
     "--output-format",
     "stream-json",
@@ -7653,17 +7752,27 @@ async function streamAgy(command, prompt, model, resumeId, cwd, label) {
       }
       if (event.event === "init" && typeof event.conversation_id === "string" && event.conversation_id.trim()) {
         sessionId = event.conversation_id;
+      } else if (event.event === "step_update") {
+        const step = asObject(event.step_update);
+        if (step?.step_type === "tool" && step.tool_name === "run_command") {
+          const parameters = asObject(asObject(step.tool_info)?.parameters);
+          health.command(typeof step.step_index === "number" ? step.step_index : null, parameters?.CommandLine);
+        } else if (step?.step_type === "agent_response" && step.state === "DONE") {
+          health.addReasoning(asObject(step.usage)?.thinking_tokens);
+        }
       } else if (event.event === "result") {
         sawResult = true;
         const result = asObject(event.result);
         resultStatus = typeof result?.status === "string" ? result.status : null;
         response = typeof result?.response === "string" ? result.response : "";
-        const total = asObject(result?.usage)?.total_tokens;
+        const usage = asObject(result?.usage);
+        const total = usage?.total_tokens;
         tokens = typeof total === "number" ? total : void 0;
+        health.setReasoningTotal(usage?.thinking_tokens);
       }
     }
   });
-  return { ...processResult, sessionId, sawResult, resultStatus, response, tokens };
+  return { ...processResult, sessionId, sawResult, resultStatus, response, tokens, health: health.snapshot() };
 }
 async function runAgy(prompt, interactive, resumeId, model, effort, metricsContext, cwd = REPO_ROOT, wrapForResume = true, options = {}) {
   if (interactive && !(options.hasTerminal?.() ?? (process.stdin.isTTY && process.stdout.isTTY))) {
@@ -7690,11 +7799,13 @@ async function runAgy(prompt, interactive, resumeId, model, effort, metricsConte
   }
   let success = false;
   let tokens;
+  let health;
   try {
     const result = await streamAgy(command, `${CODEX_HEADLESS}
 
 ${renderedPrompt}`, model, resumeId, cwd, "agy");
     tokens = result.tokens;
+    health = result.health;
     if (result.response) process.stdout.write(`${result.response}
 `);
     if (result.spawnError) {
@@ -7720,7 +7831,8 @@ ${renderedPrompt}`, model, resumeId, cwd, "agy");
       exitCode,
       sessionId: result.sessionId,
       capturedStdout: result.capturedStdout,
-      text: result.response
+      text: result.response,
+      health
     };
   } finally {
     if (metricsContext) recordMetric({
@@ -7730,7 +7842,8 @@ ${renderedPrompt}`, model, resumeId, cwd, "agy");
       effort,
       durationMs: Date.now() - startMs,
       status: success ? "ok" : "failed",
-      tokens
+      tokens,
+      health
     });
   }
 }
@@ -8936,6 +9049,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
 }
 
 // src/orchestrator/phases/implement.ts
+import path20 from "path";
 var RESUMES_PARKED_IMPLEMENT = { mixed: false, claude: true, gemini: false };
 function scaffoldCommitHint(baseBranch, unpushedScaffold) {
   if (unpushedScaffold === false) return null;
@@ -8946,6 +9060,81 @@ function shouldUseImplementRevision(tasks) {
     const preflightCount = t.status.phases.code_review?.preflight_rejections_current_loop ?? 0;
     return t.iterations_current_loop > 0 || preflightCount > 0;
   });
+}
+function buildChangeGateReason(input) {
+  const {
+    pass,
+    taskIds,
+    unchangedTaskIds,
+    otherChanged,
+    result,
+    backendName,
+    dirtyOutside,
+    baseBranch,
+    committed,
+    manifestProblem,
+    delicateFullSend
+  } = input;
+  const exitCode = result.exitCode ?? "unknown";
+  const sentences = [];
+  const listFiles = (files) => files.slice(0, 20).map((file) => JSON.stringify(file)).join(", ") + (files.length > 20 ? ` (+${files.length - 20} more)` : "");
+  if (result.exitCode !== 0) sentences.push(`${backendName} exited with status ${exitCode}. The session failed.`);
+  sentences.push(pass === "first" ? `No Affected Files changed for: ${unchangedTaskIds.join(", ")}.` : `This reroute changed no Affected Files for any gated task: ${unchangedTaskIds.join(", ")}.`);
+  if (otherChanged.length > 0) sentences.push(`Other files that did change: ${listFiles(otherChanged)}.`);
+  sentences.push(`Session exit code ${exitCode}${result.health ? `; ${formatHealthCell(result.health)}` : ""}.`);
+  sentences.push(`Check Blockers in ${taskIds.map((id) => `tasks/${id}/handoff.md`).join(", ")}.`);
+  const rerunForce = manifestProblem || delicateFullSend;
+  sentences.push(`Re-run \`canon run ${taskIds.join(" ")}${rerunForce ? " --force" : ""}\` for a fresh implementer session.`);
+  if (manifestProblem) sentences.push("The re-run needs --force because an Affected Files manifest has problems. Fix the spec's Affected Files to remove that requirement.");
+  if (delicateFullSend) sentences.push("The re-run needs --force because a delicate task has full-send on. Turn full-send off to remove that requirement.");
+  const acceptForce = committed === "unreadable" || committed === "empty" && dirtyOutside.length === 0;
+  const acceptCommand = `canon task accept ${taskIds.join(" ")} implement${acceptForce ? " --force" : ""}`;
+  sentences.push("If no change is correct, fill in handoff.md before accepting. Code review's pre-flight still checks it.");
+  if (dirtyOutside.length > 0) {
+    sentences.push(`Commit or discard the uncommitted files first: ${listFiles(dirtyOutside)}. Accept refuses a dirty tree, and using --force on it would leave those files uncommitted and outside the code-review diff.`);
+  }
+  sentences.push(`Run \`${acceptCommand}\` to accept.`);
+  if (acceptForce) {
+    sentences.push(`Accept needs --force because the committed diff against ${baseBranch} is ${committed}.`);
+  }
+  if (dirtyOutside.length > 0) {
+    sentences.push(`Use --force only if the committed diff against ${baseBranch} is still empty or unreadable after that step.`);
+  }
+  return sentences.join(" ");
+}
+function enforceImplementChangeGate(input) {
+  const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+  if (gated.length === 0) return;
+  const changed = pass === "first" ? collectImplementChangeSet(activeCwd, { kind: "branch", baseRef: baseBranch }) : preSessionHead ? collectImplementChangeSet(activeCwd, { kind: "session", fromSha: preSessionHead }) : { ok: false, detail: "could not resolve HEAD before the session" };
+  if (!changed.ok) {
+    warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
+    return;
+  }
+  const decision = evaluateImplementChangeGate(pass, gated, changed.paths, taskIds);
+  if (!decision.blocked) return;
+  const branchDiff = pass === "first" ? { ok: true, files: changed.committed } : getAffectedFiles(baseBranch, activeCwd);
+  const manifestProblem = lintSpecManifestForTasks(taskIds).length > 0;
+  const statuses = taskIds.map((taskId) => ({ taskId, status: readStatus(taskId) }));
+  const reason = buildChangeGateReason({
+    pass,
+    taskIds,
+    ...decision,
+    result,
+    backendName,
+    baseBranch,
+    manifestProblem,
+    dirtyOutside: changed.uncommitted.filter((file) => !isChangeGateIgnoredPath(file, taskIds)),
+    committed: !branchDiff.ok ? "unreadable" : branchDiff.files.length > 0 ? "present" : "empty",
+    delicateFullSend: statuses.some(({ status }) => status.delicate === true && status.full_send === true)
+  });
+  for (const { taskId, status } of statuses) {
+    clearSessionPair(status, "implementer");
+    writeStatus(taskId, status);
+  }
+  warn(reason);
+  autoBlockPhase(taskIds, "implement", tasks[0].iterations_current_loop, reason);
+  setExitReason(reason);
+  process.exit(2);
 }
 async function runImplementPhase(state, interactive, resumeId, force = false) {
   const { tasks } = state;
@@ -8993,12 +9182,39 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
   const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
   const shouldResume = isRevision || isRerouted || isResume || isParkResume;
   const implementPrompt = isRevision ? promptImplementRevisions(state, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(state, resumeId !== null, affectedFiles, baseBranch) : isParkResume ? promptImplementParkResume(state, affectedFiles, baseBranch) : isResume ? promptImplementResume(state) : promptImplement(state, "fresh", affectedFiles, baseBranch);
+  const gated = [];
+  if (!isRevision) {
+    const manifestFailureIds = new Set(manifestFailures.map((failure) => failure.taskId));
+    for (const { taskId, status } of tasks) {
+      if (manifestFailureIds.has(taskId)) {
+        warn(`Change gate skipped for ${taskId}: its spec's Affected Files has manifest problems and --force is set.`);
+        continue;
+      }
+      if (isRerouted && status.phases.implement?.reroute_exempt === true) continue;
+      const affected2 = parseAffectedFilesFromSpec(taskId).files.map((entry) => path20.posix.normalize(entry)).filter((entry) => !isChangeGateIgnoredPath(entry, taskIds));
+      if (affected2.length > 0) gated.push({ taskId, affected: affected2 });
+    }
+  }
+  const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
   const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "implement",
     iteration: tasks[0].iterations_current_loop,
     activeCwd
   }, cwd: activeCwd, wrapForResume: !isRerouted });
+  if (!isRevision) {
+    enforceImplementChangeGate({
+      tasks,
+      taskIds,
+      gated,
+      pass: isRerouted ? "reroute" : "first",
+      activeCwd,
+      baseBranch,
+      preSessionHead,
+      backendName: backend.displayName,
+      result
+    });
+  }
   if (isRevision) {
     const dirtyResult = gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
     const meaningfulChanges = dirtyResult.ok ? [...parsePorcelain(dirtyResult.stdout)].filter((f) => {
@@ -9035,7 +9251,7 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
 
 // src/orchestrator/phases/plan.ts
 import fs22 from "fs";
-import path20 from "path";
+import path21 from "path";
 async function runPlanPhase(state, interactive, force = false) {
   const { tasks } = state;
   const taskIds = tasks.map((t) => t.taskId);
@@ -9059,7 +9275,7 @@ async function runPlanPhase(state, interactive, force = false) {
     activeCwd
   }, cwd: activeCwd });
   for (const t of tasks) {
-    const planPath = path20.join(taskDirFor(t.taskId), "plan.md");
+    const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
     let planContent = null;
     try {
       planContent = fs22.readFileSync(planPath, "utf8");
@@ -9075,7 +9291,7 @@ async function runPlanPhase(state, interactive, force = false) {
 
 // src/orchestrator/phases/qa.ts
 import fs23 from "fs";
-import path21 from "path";
+import path22 from "path";
 function resolveQaDocsFreshness(taskIds, activeCwd, deps = { getBaseBranch, getAffectedFiles }) {
   const config3 = requireDocsFreshnessConfig(activeCwd);
   const base = deps.getBaseBranch(taskIds);
@@ -9100,7 +9316,7 @@ async function runQaPhase(state, interactive, resolvedPrTemplate) {
   }, cwd: activeCwd });
   if (!state.isBundle && (result.text || result.capturedStdout)) {
     const taskId = taskIds[0];
-    const donePath = path21.join(activeCwd, "tasks", taskId, "done.md");
+    const donePath = path22.join(activeCwd, "tasks", taskId, "done.md");
     if (isDoneMdTemplate(donePath)) {
       const salvaged = extractDoneMdFromStdout(result.text) || extractDoneMdFromStdout(result.capturedStdout);
       if (salvaged) {
@@ -9165,13 +9381,13 @@ async function runSpecPhase(state, interactive, resumeId) {
 
 // src/orchestrator/phases/spec-review.ts
 import fs24 from "fs";
-import path22 from "path";
+import path23 from "path";
 var RESUMED_REVIEW_IS_RE_REVIEW = { mixed: true, claude: false, gemini: true };
 function autoBlockSpecReview(taskIds, iterationCount, reason) {
   autoBlockPhase(taskIds, "spec_review", iterationCount, reason);
 }
 function recordFastTierSpecApproval(taskId, reviewer) {
-  const artifactPath = path22.join(taskDirFor(taskId), "spec-review.md");
+  const artifactPath = path23.join(taskDirFor(taskId), "spec-review.md");
   let content;
   try {
     content = fs24.readFileSync(artifactPath, "utf8");
@@ -9253,7 +9469,7 @@ ${promptSpecReview(state)}` : promptSpecReview(state);
     activeCwd
   }, cwd: activeCwd });
   for (const t of tasks) {
-    const reviewPath = path22.join(resolveTaskCwd(t.taskId), "tasks", t.taskId, "spec-review.md");
+    const reviewPath = path23.join(resolveTaskCwd(t.taskId), "tasks", t.taskId, "spec-review.md");
     let reviewContent = null;
     try {
       reviewContent = fs24.readFileSync(reviewPath, "utf8");
@@ -9270,7 +9486,7 @@ ${promptSpecReview(state)}` : promptSpecReview(state);
 // src/orchestrator/forge.ts
 import fs25 from "fs";
 import os from "os";
-import path23 from "path";
+import path24 from "path";
 var defaultRunner = (argv) => runCommand("gh", argv);
 var defaultGitLogRunner = (...args) => gitSafe(...args);
 var defaultOriginUrlReader = () => gitSafe("remote", "get-url", "origin");
@@ -9396,8 +9612,8 @@ function readAllowedMergeMethods() {
   return result.ok ? parseAllowedMergeMethods(result.stdout) : { ok: false };
 }
 function createDraftPR(options) {
-  const dir = fs25.mkdtempSync(path23.join(os.tmpdir(), "canon-pr-"));
-  const payloadPath = path23.join(dir, "payload.json");
+  const dir = fs25.mkdtempSync(path24.join(os.tmpdir(), "canon-pr-"));
+  const payloadPath = path24.join(dir, "payload.json");
   try {
     fs25.writeFileSync(payloadPath, JSON.stringify({ ...options, draft: true }), "utf8");
     const result = ghApi(["-X", "POST", `${REPO}/pulls`, "--input", payloadPath]);
@@ -9429,7 +9645,7 @@ var INSTALL_HINTS = {
 // src/orchestrator/detach.ts
 import { spawn as spawn3 } from "child_process";
 import fs26 from "fs";
-import path24 from "path";
+import path25 from "path";
 var DETACH_CHILD_FLAG = "CANON_DETACHED";
 var DETACH_DISABLE_FLAG = "CANON_NO_DETACH";
 var PID_FILENAME = ".canon-pid";
@@ -9471,7 +9687,7 @@ function detachAndExit(options) {
 `);
     return exit(1);
   }
-  const logPath = path24.join(primaryDir, LOG_FILENAME);
+  const logPath = path25.join(primaryDir, LOG_FILENAME);
   let logFd;
   try {
     logFd = fs26.openSync(logPath, "a");
@@ -9499,7 +9715,7 @@ function detachAndExit(options) {
     try {
       const dir = options.resolveTaskDir(taskId);
       fs26.mkdirSync(dir, { recursive: true });
-      fs26.writeFileSync(path24.join(dir, PID_FILENAME), `${child.pid}
+      fs26.writeFileSync(path25.join(dir, PID_FILENAME), `${child.pid}
 `, "utf8");
     } catch (error) {
       pidWriteFailures.push({
@@ -9553,7 +9769,7 @@ ${rule}
   return exit(0);
 }
 function readCanonPid(taskDir) {
-  const file = path24.join(taskDir, PID_FILENAME);
+  const file = path25.join(taskDir, PID_FILENAME);
   try {
     const raw = fs26.readFileSync(file, "utf8").trim();
     const pid = Number.parseInt(raw, 10);
@@ -9564,14 +9780,14 @@ function readCanonPid(taskDir) {
 }
 function removeCanonPid(taskDir) {
   try {
-    fs26.unlinkSync(path24.join(taskDir, PID_FILENAME));
+    fs26.unlinkSync(path25.join(taskDir, PID_FILENAME));
   } catch {
   }
 }
 
 // src/orchestrator/telemetry-fold.ts
 import fs27 from "fs";
-import path25 from "path";
+import path26 from "path";
 import { randomUUID } from "crypto";
 var LESSONS_SKELETON = "# Lessons Learned\n\n> Distilled cross-task insights. Task lessons fragments are folded here by `canon run --ship`.\n";
 var METRICS_HEADER = /^\|\s*Timestamp\s*\|/;
@@ -9631,8 +9847,8 @@ function readFragmentCopy(file) {
 function planTelemetryFold(repoRoot, taskIds, taskDirFor3, carriedTaskDirs) {
   const kinds = [
     { name: "metrics.md", target: getSharedMetricsFile(repoRoot), fold: foldMetricsFragment },
-    { name: "quality-log.md", target: path25.join(repoRoot, "docs/task-quality-log.md"), fold: foldQualityLogFragment },
-    { name: "lessons.md", target: path25.join(repoRoot, "docs/lessons-learned.md"), fold: foldLessonsFragment }
+    { name: "quality-log.md", target: path26.join(repoRoot, "docs/task-quality-log.md"), fold: foldQualityLogFragment },
+    { name: "lessons.md", target: path26.join(repoRoot, "docs/lessons-learned.md"), fold: foldLessonsFragment }
   ];
   const before = new Map(kinds.map((kind) => [kind.target, readOptional(kind.target)]));
   const contents = new Map(before);
@@ -9641,11 +9857,11 @@ function planTelemetryFold(repoRoot, taskIds, taskDirFor3, carriedTaskDirs) {
   const retained = [];
   for (const taskId of taskIds) {
     for (const kind of kinds) {
-      const fragmentPath = path25.join(taskDirFor3(taskId), kind.name);
+      const fragmentPath = path26.join(taskDirFor3(taskId), kind.name);
       const content = readOptional(fragmentPath);
       const carriedDir = carriedTaskDirs?.get(taskId);
       if (carriedDir) {
-        const carriedPath = path25.join(carriedDir, kind.name);
+        const carriedPath = path26.join(carriedDir, kind.name);
         const carried = readFragmentCopy(carriedPath);
         const main2 = carried && readFragmentCopy(fragmentPath);
         if (carried) {
@@ -9679,7 +9895,7 @@ function applyTelemetryFold(plan) {
   const deleted = [];
   try {
     for (const write of plan.writes) {
-      fs27.mkdirSync(path25.dirname(write.target), { recursive: true });
+      fs27.mkdirSync(path26.dirname(write.target), { recursive: true });
       const temp = `${write.target}.${randomUUID()}.canon-fold.tmp`;
       const fd = fs27.openSync(temp, "wx");
       temps.push(temp);
@@ -9739,7 +9955,7 @@ function foldTelemetryFragments(repoRoot, taskIds, taskDirFor3, carriedTaskDirs,
   const plan = planTelemetryFold(repoRoot, taskIds, taskDirFor3, carriedTaskDirs);
   applyTelemetryFold(plan);
   if (plan.retained.length) onRetained?.(plan.retained);
-  return plan.writes.map((write) => path25.relative(repoRoot, write.target));
+  return plan.writes.map((write) => path26.relative(repoRoot, write.target));
 }
 function formatPostFoldFailureHint(foldedDocs, state, baseBranch) {
   const location = state === "uncommitted" ? "as uncommitted (possibly staged) edits in the working tree. Do not reset or check out those docs." : `in the local chore: archive commit on ${baseBranch}, which was not pushed. Do not reset the local ${baseBranch} branch.`;
@@ -10027,7 +10243,7 @@ function snapshotOutsideArtifacts(cwd, taskIds) {
   snap.set("[git HEAD]", head.stdout.trim());
   try {
     for (const [filePath, xy] of statusByPath) {
-      const absolute = path26.join(cwd, filePath);
+      const absolute = path27.join(cwd, filePath);
       let fingerprint;
       try {
         const stat = fs28.lstatSync(absolute);
@@ -10064,7 +10280,7 @@ function fixupTaskContexts(taskIds) {
 }
 async function fixUpOwnArtifactRefs(opts) {
   const artifacts = opts.taskIds.flatMap((taskId) => opts.artifactNames.map((name) => `tasks/${taskId}/${name}`));
-  const checkerPath = path26.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
+  const checkerPath = path27.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
   const consequence = opts.phase === "implement" ? "Committing as before; the --pr docs-refs gate will stop on these findings, and a pre-commit hook may also reject the commit." : "Fix them before --pr; its docs-refs gate will stop on them.";
   const runCheck = () => runDocsRefsCheck(opts.cwd, checkerPath);
   const filter = (result) => result.kind === "findings" ? filterArtifactFindings(result.findings, artifacts) : [];
@@ -10164,7 +10380,7 @@ async function fixUpReviewArtifactRefs(taskIds, cwd, sessionId) {
     for (const taskId of taskIds) {
       let content = null;
       try {
-        content = fs28.readFileSync(path26.join(taskDirFor2(taskId), "review.md"), "utf8");
+        content = fs28.readFileSync(path27.join(taskDirFor2(taskId), "review.md"), "utf8");
       } catch {
       }
       const checked = content === null ? null : extractCheckedVerdict(content);
@@ -10311,7 +10527,7 @@ function autoCommitCode(taskIds, cwd = REPO_ROOT2) {
     if (dirtyFiles.has(f)) continue;
     if (gitIgnoredHandoffFiles.has(f)) continue;
     if (ownedArtifacts.has(f)) continue;
-    const exists = fs28.existsSync(path26.join(cwd, f));
+    const exists = fs28.existsSync(path27.join(cwd, f));
     if (!exists) {
       const committed = gitSafeAt(cwd, "log", "--format=%H", "--max-count=1", `${baseRefForLog}..HEAD`, "--", f);
       if (committed.ok && committed.stdout.trim()) {
@@ -10469,8 +10685,8 @@ function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
   if (entryPath === null) return null;
   if (matchesPorcelainPath(entryPath, "node_modules")) {
     return probeNodeModulesEntry(
-      path26.join(cwd, entryPath),
-      path26.join(REPO_ROOT2, entryPath)
+      path27.join(cwd, entryPath),
+      path27.join(REPO_ROOT2, entryPath)
     ).verdict === "verified-symlink" ? "node_modules" : null;
   }
   if (!isNodeModulesEntryPath(entryPath)) return null;
@@ -10485,14 +10701,14 @@ function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
   if (cwdReal === repoRootReal) return null;
   const workspaceDirs = resolvedWorkspaceDirs ?? resolveWorkspaceDirs(REPO_ROOT2);
   for (const workspace of workspaceDirs) {
-    const resolvedDestination = resolveContainedPath(path26.join(cwd, workspace), cwd);
+    const resolvedDestination = resolveContainedPath(path27.join(cwd, workspace), cwd);
     if (resolvedDestination === null) continue;
-    const relativeDestination = path26.relative(cwdReal, resolvedDestination).split(path26.sep).join("/");
+    const relativeDestination = path27.relative(cwdReal, resolvedDestination).split(path27.sep).join("/");
     const expectedEntryPath = `${relativeDestination}/node_modules`;
     if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
     return probeNodeModulesEntry(
-      path26.join(resolvedDestination, "node_modules"),
-      path26.join(REPO_ROOT2, workspace, "node_modules")
+      path27.join(resolvedDestination, "node_modules"),
+      path27.join(REPO_ROOT2, workspace, "node_modules")
     ).verdict === "verified-symlink" ? expectedEntryPath : null;
   }
   return null;
@@ -10534,12 +10750,12 @@ function buildHumanReviewStagePaths(taskIds, affectedManagedDocs, dirtyEntries, 
 }
 function findPullRequestTemplate(repoRoot) {
   const candidates = [
-    path26.join(repoRoot, ".github", "pull_request_template.md"),
-    path26.join(repoRoot, ".github", "PULL_REQUEST_TEMPLATE.md"),
-    path26.join(repoRoot, "docs", "pull_request_template.md"),
-    path26.join(repoRoot, "docs", "PULL_REQUEST_TEMPLATE.md"),
-    path26.join(repoRoot, "pull_request_template.md"),
-    path26.join(repoRoot, "PULL_REQUEST_TEMPLATE.md")
+    path27.join(repoRoot, ".github", "pull_request_template.md"),
+    path27.join(repoRoot, ".github", "PULL_REQUEST_TEMPLATE.md"),
+    path27.join(repoRoot, "docs", "pull_request_template.md"),
+    path27.join(repoRoot, "docs", "PULL_REQUEST_TEMPLATE.md"),
+    path27.join(repoRoot, "pull_request_template.md"),
+    path27.join(repoRoot, "PULL_REQUEST_TEMPLATE.md")
   ];
   for (const candidate of candidates) {
     if (fs28.existsSync(candidate)) return candidate;
@@ -10556,7 +10772,7 @@ function resolveQaPrBody(taskIds, activeCwd) {
   if (taskIds.length !== 1) {
     return { kind: "fallback", reason: "bundle: per-task pr-body.md files are not combined in this version" };
   }
-  const prBodyPath = path26.join(activeCwd, "tasks", taskIds[0], "pr-body.md");
+  const prBodyPath = path27.join(activeCwd, "tasks", taskIds[0], "pr-body.md");
   if (!isPrBodyTemplate(prBodyPath)) {
     return { kind: "body-file", path: prBodyPath };
   }
@@ -10666,14 +10882,14 @@ function formatExistingPRMessage(prNum, prUrl) {
   return `Existing draft PR: #${prNum} (${prUrl})`;
 }
 function sidecarPathFor(taskId, taskDir = taskDirFor2(taskId)) {
-  return path26.join(taskDir, ".pr-number");
+  return path27.join(taskDir, ".pr-number");
 }
 function recordPinnedPRNumber(taskIds, prNum) {
   const alreadyPinned = taskIds.every((taskId) => readSidecarPRNumber(taskId) === prNum);
   if (alreadyPinned) return;
   for (const taskId of taskIds) {
     const sidecarPath = sidecarPathFor(taskId);
-    fs28.mkdirSync(path26.dirname(sidecarPath), { recursive: true });
+    fs28.mkdirSync(path27.dirname(sidecarPath), { recursive: true });
     fs28.writeFileSync(sidecarPath, String(prNum), "utf8");
   }
 }
@@ -10922,7 +11138,7 @@ function commitHumanReviewFiles(taskIds, cwd, createPR) {
   }
   const baseBranch = getBaseBranch(taskIds);
   pushScaffoldBaseCommits(taskIds, cwd, createPR);
-  const docsRefsScript = path26.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
+  const docsRefsScript = path27.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
   if (fs28.existsSync(docsRefsScript)) {
     const docsRefsResult = spawnSync9("node", [docsRefsScript], {
       cwd,
@@ -11333,7 +11549,7 @@ function readSidecarPRNumber(taskId, taskDir = taskDirFor2(taskId)) {
 }
 function resolveProofPRNumberForPrefetch(taskId, branchName, baseBranch, taskCwd) {
   if (!ghAvailable) return null;
-  const pinnedPrNum = readSidecarPRNumber(taskId, path26.join(taskCwd, "tasks", taskId));
+  const pinnedPrNum = readSidecarPRNumber(taskId, path27.join(taskCwd, "tasks", taskId));
   if (pinnedPrNum !== null) return pinnedPrNum;
   return findOpenPRNumber(branchName, baseBranch) ?? findMergedPRNumber(branchName, baseBranch);
 }
@@ -11364,7 +11580,7 @@ function establishPRHeadAncestryProof(cwd, prNum, prHead, localTip) {
   return { proven: true };
 }
 function establishMergeProof(taskId, branchName, localTip, baseBranch, cwd, prefetchedHeads) {
-  const pinnedPrNum = readSidecarPRNumber(taskId, path26.join(cwd, "tasks", taskId));
+  const pinnedPrNum = readSidecarPRNumber(taskId, path27.join(cwd, "tasks", taskId));
   if (ghAvailable && pinnedPrNum !== null) {
     if (!isPRMerged(pinnedPrNum)) {
       return { proven: false, reason: `Pinned PR #${pinnedPrNum} is not in MERGED state.` };
@@ -11453,7 +11669,7 @@ function mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch
   return { merged: anyMerged };
 }
 function runPostMergeHook() {
-  const hookPath = path26.join(REPO_ROOT2, ".canon/hooks/post-merge.sh");
+  const hookPath = path27.join(REPO_ROOT2, ".canon/hooks/post-merge.sh");
   if (!fs28.existsSync(hookPath)) return;
   info2("Running .canon/hooks/post-merge.sh...");
   const result = runCommand2("bash", [hookPath]);
@@ -11478,8 +11694,8 @@ function commitArchiveChanges(taskIds, baseBranch) {
 }
 function rewriteArchivedTaskRefs(taskIds) {
   const targets = [
-    path26.join(REPO_ROOT2, "docs", "lessons-learned.md"),
-    path26.join(REPO_ROOT2, "docs", "task-quality-log.md")
+    path27.join(REPO_ROOT2, "docs", "lessons-learned.md"),
+    path27.join(REPO_ROOT2, "docs", "task-quality-log.md")
   ];
   for (const filePath of targets) {
     if (!fs28.existsSync(filePath)) continue;
@@ -11495,7 +11711,7 @@ function rewriteArchivedTaskRefs(taskIds) {
     }
     if (changed) {
       fs28.writeFileSync(filePath, content, "utf8");
-      info2(`Updated stale task refs in ${path26.relative(REPO_ROOT2, filePath)}.`);
+      info2(`Updated stale task refs in ${path27.relative(REPO_ROOT2, filePath)}.`);
     }
   }
 }
@@ -11549,7 +11765,7 @@ function classifyAndPreserveSharedDocDirt() {
     if (porcelainCode !== " M") {
       return { relPath, docClass, porcelainCode, headContent: null, workingContent: null, mode };
     }
-    const workingContent = fs28.readFileSync(path26.join(REPO_ROOT2, relPath), "utf8");
+    const workingContent = fs28.readFileSync(path27.join(REPO_ROOT2, relPath), "utf8");
     const headResult = gitSafeAtRaw(REPO_ROOT2, "show", `HEAD:${relPath}`);
     return {
       relPath,
@@ -11567,10 +11783,10 @@ function classifyAndPreserveSharedDocDirt() {
   }
   const preserve = verdict.preserve;
   if (preserve.length === 0) return [];
-  const backupDir = fs28.mkdtempSync(path26.join(os2.tmpdir(), "canon-ship-shared-doc-backup-"));
+  const backupDir = fs28.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-shared-doc-backup-"));
   const preserved = [];
   for (const { relPath, suffix } of preserve) {
-    const backupPath = path26.join(backupDir, relPath.replace(/[\\/]/g, "__"));
+    const backupPath = path27.join(backupDir, relPath.replace(/[\\/]/g, "__"));
     fs28.writeFileSync(backupPath, suffix, "utf8");
     info2(`Preserving uncommitted ${relPath} dirt during --ship; backup: ${backupPath}`);
     const checkoutResult = gitSafe("checkout", "HEAD", "--", relPath);
@@ -11630,7 +11846,7 @@ function readValidatedShipStatus(file, taskId) {
 }
 function readLiveShipStatus(cwd, taskId) {
   const rel = `tasks/${taskId}/status.json`;
-  const file = path26.join(cwd, rel);
+  const file = path27.join(cwd, rel);
   try {
     return readValidatedShipStatus(file, taskId);
   } catch (error) {
@@ -11723,7 +11939,7 @@ function shipWorkingBlob(cwd, rel, stat, oldMode, fileMode) {
         cwd,
         ["hash-object", "--no-filters", "--stdin"],
         void 0,
-        fs28.readlinkSync(path26.join(cwd, rel), { encoding: "buffer" })
+        fs28.readlinkSync(path27.join(cwd, rel), { encoding: "buffer" })
       ).toString().trim()
     };
   }
@@ -11739,7 +11955,7 @@ function isShipFileCopy(stat) {
 }
 function shipPathStat(cwd, rel) {
   try {
-    return fs28.lstatSync(path26.join(cwd, rel), { throwIfNoEntry: false });
+    return fs28.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false });
   } catch (error) {
     if (error.code !== "ENOTDIR") throw error;
   }
@@ -11762,8 +11978,8 @@ function shipDirtyPaths(cwd, entries, index, includes, exempt) {
 }
 function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
   const folder = `tasks/${taskId}/`;
-  const dir = fs28.mkdtempSync(path26.join(os2.tmpdir(), "canon-ship-index-"));
-  const env = { ...process.env, GIT_INDEX_FILE: path26.join(dir, "index") };
+  const dir = fs28.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: path27.join(dir, "index") };
   try {
     shipGitBytes(cwd, ["read-tree", "--no-sparse-checkout", head], env);
     if (tracked.length) {
@@ -11772,7 +11988,7 @@ function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
     }
     const excludes = nodeModulesExclusionArgs(folder, exempt);
     shipGitBytes(cwd, ["-c", "core.sparseCheckout=false", "add", "-A", "--", `:(literal)${folder}`, ...excludes], env);
-    const omitted = index.filter(({ tag, rel }) => tag.toUpperCase() === "S" && rel.startsWith(folder) && !fs28.lstatSync(path26.join(cwd, rel), { throwIfNoEntry: false })).map(({ rel }) => rel);
+    const omitted = index.filter(({ tag, rel }) => tag.toUpperCase() === "S" && rel.startsWith(folder) && !fs28.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false })).map(({ rel }) => rel);
     if (omitted.length) {
       const headEntries = shipGitBytes(cwd, ["--literal-pathspecs", "ls-tree", "-z", head, "--", ...omitted]);
       shipGitBytes(cwd, ["update-index", "-z", "--index-info"], env, headEntries);
@@ -11868,14 +12084,14 @@ function shipFolderTree(cwd, head, taskId) {
 function restoreShipPatch(changes) {
   for (const { rel, kind } of changes) {
     if (kind !== "A") continue;
-    const absolute = path26.join(REPO_ROOT2, rel);
+    const absolute = path27.join(REPO_ROOT2, rel);
     try {
       if (fs28.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory() === false) fs28.unlinkSync(absolute);
     } catch (error) {
       if (error.code !== "ENOTDIR") throw error;
     }
-    const taskDir = path26.join(REPO_ROOT2, ...rel.split("/").slice(0, 2));
-    for (let parent = path26.dirname(absolute); parent !== taskDir; parent = path26.dirname(parent)) {
+    const taskDir = path27.join(REPO_ROOT2, ...rel.split("/").slice(0, 2));
+    for (let parent = path27.dirname(absolute); parent !== taskDir; parent = path27.dirname(parent)) {
       try {
         fs28.rmdirSync(parent);
       } catch {
@@ -11941,8 +12157,8 @@ function isShipWorktreeEnvLink(entry, cwd) {
   const rel = untrackedPorcelainPath(entry);
   if (!rel || !rel.startsWith(".env") || rel.includes("/")) return false;
   try {
-    const link = path26.join(cwd, rel);
-    const target = fs28.realpathSync(path26.join(REPO_ROOT2, rel));
+    const link = path27.join(cwd, rel);
+    const target = fs28.realpathSync(path27.join(REPO_ROOT2, rel));
     return fs28.lstatSync(link).isSymbolicLink() && fs28.statSync(target).isFile() && fs28.realpathSync(link) === target;
   } catch {
     return false;
@@ -11963,7 +12179,7 @@ function shipAdditionObstruction(rel, removals) {
 }
 function shipDirectoryWillBeReplaced(rel, removals) {
   if (![...removals].some((file) => file.startsWith(`${rel}/`))) return false;
-  return fs28.readdirSync(path26.join(REPO_ROOT2, rel), { withFileTypes: true }).every((entry) => {
+  return fs28.readdirSync(path27.join(REPO_ROOT2, rel), { withFileTypes: true }).every((entry) => {
     const child = `${rel}/${entry.name}`;
     return entry.isDirectory() ? shipDirectoryWillBeReplaced(child, removals) : removals.has(child);
   });
@@ -12035,10 +12251,10 @@ function shipTasks(taskIds, mergeMethod) {
   const resolveShipCwd = (taskId) => {
     const tasksDirOverride2 = process.env.CANON_TASKS_DIR_OVERRIDE;
     if (tasksDirOverride2) {
-      return path26.dirname(tasksDirOverride2);
+      return path27.dirname(tasksDirOverride2);
     }
     if (isOrphanedWorktreeState(taskId)) return REPO_ROOT2;
-    return path26.dirname(path26.dirname(taskDirFor2(taskId)));
+    return path27.dirname(path27.dirname(taskDirFor2(taskId)));
   };
   let registry = /* @__PURE__ */ new Set();
   let registryFailure;
@@ -12074,12 +12290,12 @@ function shipTasks(taskIds, mergeMethod) {
   const differingArchivePaths = /* @__PURE__ */ new Set();
   const taskStatuses = /* @__PURE__ */ new Map();
   const readShipStatus = (taskId) => {
-    if (mainStatusTasks.has(taskId)) return readValidatedShipStatus(path26.join(taskDirForRepoRoot2(taskId), "status.json"), taskId);
+    if (mainStatusTasks.has(taskId)) return readValidatedShipStatus(path27.join(taskDirForRepoRoot2(taskId), "status.json"), taskId);
     const taskCwd = resolveShipCwd(taskId);
     const candidates = [
-      path26.join(taskCwd, "tasks", taskId, "status.json"),
-      path26.join(taskCwd, taskId, "status.json"),
-      path26.join(taskDirForRepoRoot2(taskId), "status.json")
+      path27.join(taskCwd, "tasks", taskId, "status.json"),
+      path27.join(taskCwd, taskId, "status.json"),
+      path27.join(taskDirForRepoRoot2(taskId), "status.json")
     ];
     for (const candidate of candidates) {
       if (fs28.existsSync(candidate)) return readStatusFromPath(candidate, taskId);
@@ -12096,7 +12312,7 @@ function shipTasks(taskIds, mergeMethod) {
   try {
     for (const taskId of taskIds) {
       const checkout = resolveShipCwd(taskId);
-      if (!fs28.existsSync(path26.join(checkout, "tasks", taskId, "status.json")) && !fs28.existsSync(path26.join(taskDirForRepoRoot2(taskId), "status.json"))) {
+      if (!fs28.existsSync(path27.join(checkout, "tasks", taskId, "status.json")) && !fs28.existsSync(path27.join(taskDirForRepoRoot2(taskId), "status.json"))) {
         die(`No status.json at tasks/${taskId}/status.json \u2014 run canon task new ${taskId} first`);
       }
       const status = readShipStatus(taskId);
@@ -12116,7 +12332,7 @@ function shipTasks(taskIds, mergeMethod) {
     const currentPhase = getCurrentPhase(status);
     if (currentPhase !== "human_review" && currentPhase !== "complete") {
       const hint = merged ? `
-  --ship read ${path26.join(TASKS_DIR2, taskId, "status.json")} in the main checkout. Run \`CANON_TASKS_DIR_OVERRIDE=${shellQuoteArg(TASKS_DIR2)} canon task phase ${taskId} ${currentPhase} done\`. Include the verdict when required, then re-run --ship.` : "";
+  --ship read ${path27.join(TASKS_DIR2, taskId, "status.json")} in the main checkout. Run \`CANON_TASKS_DIR_OVERRIDE=${shellQuoteArg(TASKS_DIR2)} canon task phase ${taskId} ${currentPhase} done\`. Include the verdict when required, then re-run --ship.` : "";
       fail(`--ship requires tasks at human_review or complete. '${taskId}' is at: ${currentPhase}${hint}`);
     }
   };
@@ -12175,7 +12391,7 @@ function shipTasks(taskIds, mergeMethod) {
     }
     const cwd = liveWorktreeByTask.get(taskId);
     if (!cwd && !(registryFailure && taskSnapshot(taskId).worktree)) continue;
-    const pinned = readSidecarPRNumber(taskId, path26.join(cwd ?? resolveShipCwd(taskId), "tasks", taskId));
+    const pinned = readSidecarPRNumber(taskId, path27.join(cwd ?? resolveShipCwd(taskId), "tasks", taskId));
     let number = pinned;
     if (number === null) {
       const lookup2 = lookupPRByBranch(branch, baseBranch, "merged");
@@ -12310,7 +12526,7 @@ ${lines}`);
       ));
       checkShipAdditions(candidate, paths);
       if (paths.size) {
-        mainChanges.push(`  ${[...paths].join(", ")}. Move each edit into ${path26.join(cwd, "tasks", taskId)} or revert it in the main checkout.`);
+        mainChanges.push(`  ${[...paths].join(", ")}. Move each edit into ${path27.join(cwd, "tasks", taskId)} or revert it in the main checkout.`);
       }
     }
   } catch (error) {
@@ -12334,8 +12550,8 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
     const status = readShipStatus(taskId);
     requireShipPhase(taskId, status, die);
     const cwd = liveWorktreeByTask.get(taskId);
-    const tasksRoot2 = process.env.CANON_TASKS_DIR_OVERRIDE ?? path26.join(resolveShipCwd(taskId), "tasks");
-    const hintDir = cwd && openPRByBranch.has(taskSnapshot(taskId).branch) ? path26.join(cwd, "tasks", taskId) : null;
+    const tasksRoot2 = process.env.CANON_TASKS_DIR_OVERRIDE ?? path27.join(resolveShipCwd(taskId), "tasks");
+    const hintDir = cwd && openPRByBranch.has(taskSnapshot(taskId).branch) ? path27.join(cwd, "tasks", taskId) : null;
     runShipGate(taskId, status, tasksRoot2, hintDir, die);
   }
   for (const taskId of taskIds) {
@@ -12344,7 +12560,7 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
   let preservedSharedDocDirt = [];
   const restorePreservedSharedDocDirt = () => {
     for (const { relPath, suffix, backupPath } of preservedSharedDocDirt) {
-      fs28.appendFileSync(path26.join(REPO_ROOT2, relPath), suffix, "utf8");
+      fs28.appendFileSync(path27.join(REPO_ROOT2, relPath), suffix, "utf8");
       fs28.rmSync(backupPath, { force: true });
       info2(`Re-applied preserved ${relPath} dirt as uncommitted changes; backup removed.`);
     }
@@ -12362,7 +12578,7 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
   if (taskIds.some((id) => taskSnapshot(id).worktree)) {
     preservedSharedDocDirt = classifyAndPreserveSharedDocDirt();
   }
-  const orphanedStatusPaths = taskIds.filter((taskId) => taskSnapshot(taskId).worktree && resolveShipCwd(taskId) === REPO_ROOT2).map((taskId) => path26.join("tasks", taskId, "status.json"));
+  const orphanedStatusPaths = taskIds.filter((taskId) => taskSnapshot(taskId).worktree && resolveShipCwd(taskId) === REPO_ROOT2).map((taskId) => path27.join("tasks", taskId, "status.json"));
   if (orphanedStatusPaths.length > 0) {
     gitSafe("checkout", "HEAD", "--", ...orphanedStatusPaths);
   }
@@ -12414,7 +12630,7 @@ To keep them, copy the listed files from the worktree into the same paths in the
         status = readShipStatus(taskId);
       } catch (error) {
         return restoreThenDie(
-          `--ship aborted: ${path26.join(taskDirForRepoRoot2(taskId), "status.json")} is unusable (${shipErrorText(error)}). Fix the main checkout's copy and re-run --ship.`
+          `--ship aborted: ${path27.join(taskDirForRepoRoot2(taskId), "status.json")} is unusable (${shipErrorText(error)}). Fix the main checkout's copy and re-run --ship.`
         );
       }
       requireShipPhase(taskId, status, restoreThenDie, true);
@@ -12455,7 +12671,7 @@ To keep them, copy the listed files from the worktree into the same paths in the
     if (prStateByBranch.get(branch) === "merged") return true;
     if (!ghAvailable) return false;
     try {
-      const taskDir = path26.join(resolveShipCwd(taskId), "tasks", taskId);
+      const taskDir = path27.join(resolveShipCwd(taskId), "tasks", taskId);
       const number = readSidecarPRNumber(taskId, taskDir) ?? findMergedPRNumber(branch, baseBranch);
       if (number === null) return false;
       const result = readPR(number);
@@ -12561,7 +12777,7 @@ To keep them, copy the listed files from the worktree into the same paths in the
         }
       }
       for (const { cwd, taskId, additions } of carryCandidates) {
-        carriedTaskDirs.set(taskId, path26.join(cwd, "tasks", taskId));
+        carriedTaskDirs.set(taskId, path27.join(cwd, "tasks", taskId));
         mainStatusTasks.add(taskId);
         for (const rel of additions.keys()) trackedArchivePaths.add(shipArchivePath(rel));
       }
@@ -12599,7 +12815,7 @@ Recovery:
   for (const taskId of taskIds) {
     let parsed;
     try {
-      parsed = parseFollowups(fs28.readFileSync(path26.join(taskDirForRepoRoot2(taskId), "done.md"), "utf8"));
+      parsed = parseFollowups(fs28.readFileSync(path27.join(taskDirForRepoRoot2(taskId), "done.md"), "utf8"));
     } catch (err) {
       const missing = err.code === "ENOENT";
       const detail = missing ? "done.md is missing" : `done.md could not be read (${err instanceof Error ? err.message : String(err)})`;
@@ -12627,7 +12843,7 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
   const localBranchesToDelete = [];
   const flaggedArchiveSources = [];
   try {
-    const archiveDir = path26.join(TASKS_DIR2, "_archive");
+    const archiveDir = path27.join(TASKS_DIR2, "_archive");
     if (!fs28.existsSync(archiveDir)) fs28.mkdirSync(archiveDir, { recursive: true });
     for (const taskId of taskIds) {
       const { worktree: hasWorktree, branch: branchName } = taskSnapshot(taskId);
@@ -12643,22 +12859,22 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
       status.updated = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
       const humanReview = status.phases.human_review;
       if (humanReview) humanReview.status = "done";
-      writeStatusToFile(path26.join(REPO_ROOT2, "tasks", taskId, "status.json"), status);
+      writeStatusToFile(path27.join(REPO_ROOT2, "tasks", taskId, "status.json"), status);
       const src = taskDirForRepoRoot2(taskId);
-      const dest = path26.join(archiveDir, taskId);
+      const dest = path27.join(archiveDir, taskId);
       fs28.renameSync(src, dest);
       info2(`\u{1F4E6} ${taskId} \u2192 tasks/_archive/${taskId}`);
       if (branchExistsLocally(branchName)) localBranchesToDelete.push(branchName);
     }
     rewriteArchivedTaskRefs(taskIds);
     const stagedPaths = taskIds.flatMap((id) => [
-      path26.join(TASKS_DIR2, id),
+      path27.join(TASKS_DIR2, id),
       // deleted source (if not cleaned up)
-      path26.join(TASKS_DIR2, "_archive", id),
+      path27.join(TASKS_DIR2, "_archive", id),
       // new archive destination
-      path26.join(REPO_ROOT2, "docs", "lessons-learned.md"),
-      path26.join(REPO_ROOT2, "docs", "task-quality-log.md"),
-      path26.join(REPO_ROOT2, "docs", "pipeline-invocations.md")
+      path27.join(REPO_ROOT2, "docs", "lessons-learned.md"),
+      path27.join(REPO_ROOT2, "docs", "task-quality-log.md"),
+      path27.join(REPO_ROOT2, "docs", "pipeline-invocations.md")
     ]);
     stageShipArchives(stagedPaths, trackedArchivePaths, flaggedArchiveSources, differingArchivePaths);
     restorePreservedSharedDocDirt();
@@ -12754,7 +12970,7 @@ function unnamedBranchMates(entries) {
     if (named.has(taskId) || taskId === "_archive" || taskId === "_templates") continue;
     let status;
     try {
-      status = isOrphanedWorktreeState(taskId) ? readStatusFromPath(path26.join(taskDirForRepoRoot(taskId), "status.json"), taskId) : readStatus(taskId);
+      status = isOrphanedWorktreeState(taskId) ? readStatusFromPath(path27.join(taskDirForRepoRoot(taskId), "status.json"), taskId) : readStatus(taskId);
     } catch {
       continue;
     }
@@ -12806,7 +13022,7 @@ function rerouteFromHumanReview(taskIds) {
     if (!result.amended) {
       amendmentFailures.push({
         taskId,
-        specPath: path26.join(taskDirFor2(taskId), "spec.md"),
+        specPath: path27.join(taskDirFor2(taskId), "spec.md"),
         requiredRound,
         expectedHeading,
         reason: result.reason
@@ -12862,7 +13078,7 @@ function rerouteFromHumanReview(taskIds) {
     }
     const rescaffold = rescaffoldReview(taskDirFor2(taskId), scaffoldIdentity);
     if (rescaffold.outcome === "written") {
-      info(`Re-scaffolded tasks/${taskId}/review.md from ${path26.relative(process.cwd(), rescaffold.source)}.`);
+      info(`Re-scaffolded tasks/${taskId}/review.md from ${path27.relative(process.cwd(), rescaffold.source)}.`);
     } else if (rescaffold.outcome === "no-template") {
       warn2(
         `tasks/${taskId}/review.md is missing and no template was found to re-scaffold it (looked for a review.md override under tasks/_templates/ and .canon/templates/review.md). The code-review foreman will have to write the file from scratch.`
@@ -13005,7 +13221,7 @@ async function runPhase(phase, state) {
       }
       const branch = [...branches][0];
       const cwd = getActiveCwd(taskIds2);
-      const tasksRootForGate = process.env.CANON_TASKS_DIR_OVERRIDE ?? path26.join(cwd, "tasks");
+      const tasksRootForGate = process.env.CANON_TASKS_DIR_OVERRIDE ?? path27.join(cwd, "tasks");
       for (const taskId of taskIds2) {
         const gateResult = checkPhaseGate(taskId, "human_review", void 0, tasksRootForGate);
         if (!gateResult.ok) {
@@ -13072,7 +13288,7 @@ async function runPhase(phase, state) {
 }
 var extractCheckedVerdict2 = extractCheckedVerdict;
 function readArtifact(taskId, name) {
-  const p = path26.join(taskDirFor2(taskId), name);
+  const p = path27.join(taskDirFor2(taskId), name);
   try {
     return fs28.readFileSync(p, "utf8");
   } catch {
@@ -13090,8 +13306,8 @@ function checkImplementEvidence(taskId) {
     return { advanced: false, note: `handoff.md Changes table has malformed row(s): ${sample}${tail}` };
   }
   const issues = validateHandoffAgainstSpec(
-    path26.join(taskDirFor2(taskId), "spec.md"),
-    path26.join(taskDirFor2(taskId), "handoff.md")
+    path27.join(taskDirFor2(taskId), "spec.md"),
+    path27.join(taskDirFor2(taskId), "handoff.md")
   );
   if (issues.length > 0) return { advanced: false, note: `handoff.md validation failed: ${issues.join("; ")}` };
   const checkRoots = [REPO_ROOT2];
@@ -13110,7 +13326,7 @@ function checkImplementEvidence(taskId) {
     };
   }
   const existingFiles = verifiableFiles.filter(
-    (f) => checkRoots.some((root) => fs28.existsSync(path26.join(root, f)))
+    (f) => checkRoots.some((root) => fs28.existsSync(path27.join(root, f)))
   );
   if (existingFiles.length === 0) {
     const evidenceCwd = checkRoots[checkRoots.length - 1];
@@ -13200,7 +13416,7 @@ function tryEvidenceAdvance(taskId, phase) {
       return { advanced: true, note: "spec.md is populated" };
     }
     case "qa": {
-      const donePath = path26.join(taskDirFor(taskId), "done.md");
+      const donePath = path27.join(taskDirFor(taskId), "done.md");
       if (isDoneMdTemplate(donePath)) return { advanced: false, note: "done.md is still the template" };
       if (!process.env.CANON_SKIP_PHASE_GATE) {
         let content;
@@ -13647,7 +13863,7 @@ function checkDeps(taskIds, skipAgentDeps = false) {
   }
   for (const taskId of taskIds) {
     validateTaskId(taskId);
-    const repoRootStatusFile = path26.join(REPO_ROOT2, "tasks", taskId, "status.json");
+    const repoRootStatusFile = path27.join(REPO_ROOT2, "tasks", taskId, "status.json");
     const statusFile = cliArgs.ship && fs28.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(taskId);
     if (!fs28.existsSync(statusFile)) {
       die(`No status.json at tasks/${taskId}/status.json \u2014 run canon task new ${taskId} first`);
@@ -13693,7 +13909,7 @@ async function main() {
     try {
       const statuses = cliArgs.taskIds.map((id) => {
         validateTaskId(id);
-        const mainFile = path26.join(REPO_ROOT2, "tasks", id, "status.json");
+        const mainFile = path27.join(REPO_ROOT2, "tasks", id, "status.json");
         const statusFile = cliArgs.ship && fs28.existsSync(mainFile) ? mainFile : statusFileFor(id);
         if (!fs28.existsSync(statusFile)) die2(`No status.json at tasks/${id}/status.json \u2014 run canon task new ${id} first`);
         return readStatusFromPath(statusFile, id);
@@ -13718,8 +13934,8 @@ async function main() {
   const earlyHeartbeatTaskIds = cliArgs.taskIds;
   let heartbeatStarted = false;
   const earlyHeartbeatResolver = (id) => {
-    const repoRootStatusFile = path26.join(REPO_ROOT2, "tasks", id, "status.json");
-    return path26.dirname(cliArgs.ship && fs28.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(id));
+    const repoRootStatusFile = path27.join(REPO_ROOT2, "tasks", id, "status.json");
+    return path27.dirname(cliArgs.ship && fs28.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(id));
   };
   if (!cliArgs.ship && !cliArgs.dryRun) {
     guardConcurrentRun(cliArgs.taskIds, earlyHeartbeatResolver);
@@ -13755,7 +13971,7 @@ async function main() {
   }
   refreshCanonSnapshotsAtPaths(taskIds.map(statusFileFor));
   const initialState = buildPipelineState(taskIds);
-  const heartbeatDirResolver = (id) => path26.dirname(statusFileFor(id));
+  const heartbeatDirResolver = (id) => path27.dirname(statusFileFor(id));
   if (!isSynchronousMode(cliArgs) && shouldAutoDetach()) {
     detachAndExit({
       taskIds,

@@ -36,7 +36,8 @@ void test('metrics use per-task fragments, preserve shared docs, and retain bund
     const single = fs.readFileSync(path.join(root, 'tasks/example-task/metrics.md'), 'utf8');
     assert.ok(single.startsWith(METRICS_SKELETON));
     const cells = single.split('\n').find(line => line.startsWith('| 20'))!.split('|').slice(1, -1).map(cell => cell.trim());
-    assert.equal(cells.length, 10);
+    assert.equal(cells.length, 11);
+    assert.equal(cells[10], '-');
     assert.equal(cells[9], 'high');
     assert.match(single, /\| example-task \| spec \| codex \| test-model \| - \| 1\.2s \| 42 \| ok \|/);
     assert.match(fs.readFileSync(path.join(root, 'tasks/a/metrics.md'), 'utf8'), /\| a\+b \|/);
@@ -46,8 +47,8 @@ void test('metrics use per-task fragments, preserve shared docs, and retain bund
 void test('recordMetric widens a legacy metrics header without changing old rows', () => fixture(root => {
     const fragment = path.join(root, 'tasks/example-task/metrics.md');
     fs.mkdirSync(path.dirname(fragment), { recursive: true });
-    const legacyHeader = '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status |\n|---|---|---|---|---|---|---|---|---|';
-    const oldRow = '| 2025-01-01T00:00:00.000Z | example-task | spec | codex | old | - | 1.0s | 5 | ok |';
+    const legacyHeader = '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort |\n|---|---|---|---|---|---|---|---|---|---|';
+    const oldRow = '| 2025-01-01T00:00:00.000Z | example-task | spec | codex | old | - | 1.0s | 5 | ok | high |';
     fs.writeFileSync(fragment, `${legacyHeader}\n${oldRow}\n`);
     recordMetric(entry(root));
     const result = fs.readFileSync(fragment, 'utf8');
@@ -56,7 +57,7 @@ void test('recordMetric widens a legacy metrics header without changing old rows
     assert.equal(result.slice(0, result.indexOf(`\n${oldRow}`)), expectedHeader);
     assert.ok(result.includes(`\n${oldRow}\n`));
     const rows = result.split('\n').filter(line => line.startsWith('| 20'));
-    assert.equal(rows.at(-1)!.split('|').length - 2, 10);
+    assert.equal(rows.at(-1)!.split('|').length - 2, 11);
 }));
 
 void test('recordMetric preserves current headers and hand-edited fragments without a table', () => fixture(root => {
@@ -98,12 +99,12 @@ void test('metrics skeleton notes match adopter header and Agent cells escape de
     const notes = (value: string) => value.split('\n').filter(line => line.startsWith('>'));
     assert.deepEqual(notes(METRICS_SKELETON), notes(template));
     assert.deepEqual(template.split('\n').filter(line => line.startsWith('|')), METRICS_SKELETON.split('\n').filter(line => line.startsWith('|')));
-    assert.match(METRICS_SKELETON, /Status \| Effort \|/);
+    assert.match(METRICS_SKELETON, /Status \| Effort \| Health \|/);
     process.env.CANON_METRICS_FILE_OVERRIDE = path.join(root, 'metrics.md');
     recordMetric({ ...entry(root), agent: 'claude:a|b\nc' });
     const row = fs.readFileSync(path.join(root, 'metrics.md'), 'utf8').split('\n').find(line => line.startsWith('| 20'));
     assert.ok(row);
-    assert.equal(row.split(/(?<!\\)\|/).length - 2, 10);
+    assert.equal(row.split(/(?<!\\)\|/).length - 2, 11);
 }));
 
 void test('early phases leave all shared telemetry clean in a real main checkout', () => fixture(root => {

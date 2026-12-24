@@ -482,7 +482,7 @@ All keys are optional. Models use env → deprecated env fallback → config →
 
 Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Main-checkout edits reach the next invocation of an in-flight task. Worktree copies are neither validated nor applied; a non-worktree task's own edits do apply. Invalid values stop startup (including dry-run) or the next Codex lookup after an edit; unknown keys warn once per process. Claude, size and loop-cap lookups do not read this section. Plain `--ship` skips it because it spawns no agent. Claude mode validates it at startup but does not apply it. Gemini runs neither validate nor apply it. Outside Gemini mode, `canon doctor` checks it separately from docs freshness.
 
-New telemetry rows record the resolved Effort in a trailing column; upgrade refreshes the header while leaving old rows unchanged, with blank effort meaning unknown. See `docs/pipeline-orchestrator.md` §"Codex settings" for the complete contract.
+Telemetry rows record resolved Effort and end with Health, which reports shell command, empty command and reasoning token counts for non-interactive main sessions. Upgrade refreshes the header and preserves historical rows. See `docs/pipeline-orchestrator.md` §"Codex settings" for details.
 
 ## Architecture: two layers
 
