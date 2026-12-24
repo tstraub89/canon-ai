@@ -1307,6 +1307,7 @@ function recordPinnedPRNumber(taskIds: string[], prNum: number): void {
     }
 }
 
+/** Idempotent `--pr`: refresh an existing PR body from CANON_PR_BODY or a populated single-task pr-body.md, replacing GitHub-side edits; leave it unchanged when only fallback content or a bundle is available. */
 function reportOrCreatePR(taskIds: string[], branchName: string, cwd: string): void {
     if (!ghAvailable) die('--pr requires the gh CLI, but it is not available.');
     const baseBranch = splitGit.getBaseBranch(taskIds);
@@ -1323,6 +1324,27 @@ function reportOrCreatePR(taskIds: string[], branchName: string, cwd: string): v
         const prUrl = lookupPRUrl(openPR);
         info(formatExistingPRMessage(openPR, prUrl));
         prNum = openPR;
+        recordPinnedPRNumber(taskIds, openPR);
+        const title = getTitle(splitState.readStatus(taskIds[0]));
+        let body = resolveCanonPrBody(taskIds, title);
+        let source = 'CANON_PR_BODY';
+        if (body === null) {
+            const qaBody = resolveQaPrBody(taskIds, cwd);
+            if (qaBody.kind === 'fallback') {
+                info(`Existing PR #${openPR} body left unchanged (${qaBody.reason}).`);
+            } else {
+                body = fs.readFileSync(qaBody.path, 'utf8');
+                source = qaBody.path;
+            }
+        }
+        if (body !== null) {
+            const updated = splitForge.updatePRBody(openPR, body);
+            if (!updated.ok) {
+                die(`Failed to update body of PR #${openPR}: ${updated.stderr || 'unknown error'}`);
+                return;
+            }
+            info(`Updated PR #${openPR} body from ${source}.`);
+        }
     } else {
         createDraftPRForTask(taskIds, branchName);
         const createdPR = findOpenPRNumber(branchName, baseBranch);

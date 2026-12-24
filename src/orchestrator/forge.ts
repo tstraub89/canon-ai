@@ -137,6 +137,16 @@ export function createDraftPR(options: { base: string; head: string; title: stri
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+export function updatePRBody(prNum: number, body: string): { ok: true } | { ok: false; stderr: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-pr-'));
+    const payloadPath = path.join(dir, 'payload.json');
+    try {
+        fs.writeFileSync(payloadPath, JSON.stringify({ body }), 'utf8');
+        const result = ghApi(['-X', 'PATCH', `${REPO}/pulls/${prNum}`, '--input', payloadPath]);
+        return result.ok ? { ok: true } : { ok: false, stderr: result.stderr };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 export function commitSubjectsBody(branch: string, baseBranch: string): { ok: true; body: string } | { ok: false; reason: string } {
     const result = gitLogRunner('log', '--reverse', '--format=%s', `origin/${baseBranch}..${branch}`);
     if (!result.ok) return { ok: false, reason: result.stderr || 'git log failed' };

@@ -513,7 +513,7 @@ var RUN_USAGE = [
   "  --interactive, -I   Open interactive agent sessions",
   "  --step, -1          Run one phase then stop",
   "  --expect <phase>    Assert current phase before running",
-  "  --pr                At human_review: push branch and open a draft PR (requires gh).",
+  "  --pr                At human_review: push branch and open a draft PR, or refresh an existing PR body (requires gh).",
   "                      First pushes canon's own unpushed scaffold/telemetry commits on <base> to origin",
   "                      (creating origin/<base> if missing); any other unpushed <base> commit blocks.",
   "                      Auto-commit allow-list: tasks/<id>/**, PIPELINE_TELEMETRY_FILES, and",
@@ -9412,6 +9412,17 @@ function createDraftPR(options) {
     fs25.rmSync(dir, { recursive: true, force: true });
   }
 }
+function updatePRBody(prNum, body) {
+  const dir = fs25.mkdtempSync(path23.join(os.tmpdir(), "canon-pr-"));
+  const payloadPath = path23.join(dir, "payload.json");
+  try {
+    fs25.writeFileSync(payloadPath, JSON.stringify({ body }), "utf8");
+    const result = ghApi(["-X", "PATCH", `${REPO}/pulls/${prNum}`, "--input", payloadPath]);
+    return result.ok ? { ok: true } : { ok: false, stderr: result.stderr };
+  } finally {
+    fs25.rmSync(dir, { recursive: true, force: true });
+  }
+}
 function commitSubjectsBody(branch, baseBranch) {
   const result = gitLogRunner("log", "--reverse", "--format=%s", `origin/${baseBranch}..${branch}`);
   if (!result.ok) return { ok: false, reason: result.stderr || "git log failed" };
@@ -10693,6 +10704,27 @@ function reportOrCreatePR(taskIds, branchName, cwd) {
     const prUrl = lookupPRUrl(openPR);
     info2(formatExistingPRMessage(openPR, prUrl));
     prNum = openPR;
+    recordPinnedPRNumber(taskIds, openPR);
+    const title = getTitle(readStatus(taskIds[0]));
+    let body = resolveCanonPrBody(taskIds, title);
+    let source = "CANON_PR_BODY";
+    if (body === null) {
+      const qaBody = resolveQaPrBody(taskIds, cwd);
+      if (qaBody.kind === "fallback") {
+        info2(`Existing PR #${openPR} body left unchanged (${qaBody.reason}).`);
+      } else {
+        body = fs28.readFileSync(qaBody.path, "utf8");
+        source = qaBody.path;
+      }
+    }
+    if (body !== null) {
+      const updated = updatePRBody(openPR, body);
+      if (!updated.ok) {
+        die2(`Failed to update body of PR #${openPR}: ${updated.stderr || "unknown error"}`);
+        return;
+      }
+      info2(`Updated PR #${openPR} body from ${source}.`);
+    }
   } else {
     createDraftPRForTask(taskIds, branchName);
     const createdPR = findOpenPRNumber(branchName, baseBranch);
