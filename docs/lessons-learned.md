@@ -201,3 +201,11 @@ Adding `--ff-only` to a pull looked like enough to make it independent of the op
 *(2026-12-15, source: ship-pull-ignore-user-config)*
 
 The post-merge pull stopped ship before the step that carried worktree-only edits into the archive ran. The stop message was correct, but the operator's documented retry took a different branch (the PR was already merged) that archived the main checkout's copy and removed the worktree with `--force`, so the worktree-only edits were lost. The failure was in what the stop skipped, not in the error it reported. Prevention: for each early return in a multi-step command, list the steps it skips, then check that the path the operator takes to resume still preserves what those steps would have saved. Write the red-first test as stop, then the documented recovery, then the retry, and assert on the files. Canonical example: the merged-live refusal in `checkUnarchivedShipEdits` in `src/orchestrator/main.ts`, tested in `tests/run-task-ship-worktree-state-2.test.ts`.
+
+---
+
+### Overwrite remote content only from the create path's authoritative body
+
+*(2026-12-24, source: pr-refresh-existing-body)*
+
+When an update path rewrites remote content a human may have edited (here, a PR description), reuse the create path's body resolver, and skip the write whenever the resolver lands on a fallback tier (repo template, commit subjects, placeholder stub file, or bundle). Otherwise a re-run silently replaces a good description with boilerplate. Prevention: for any new write over remote content, list each fallback tier of the resolver and add a test that asserts no write request is sent for each.

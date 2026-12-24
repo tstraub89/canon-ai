@@ -1,7 +1,7 @@
 {
   "id": "pr-refresh-existing-body",
   "title": "Refresh existing open PR body on canon run --pr",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-24",
   "updated": "2026-12-24",
   "branch": "task/pr-refresh-existing-body",
@@ -61,7 +61,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
