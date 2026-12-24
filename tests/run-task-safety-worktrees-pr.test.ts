@@ -950,7 +950,7 @@ void test('formatCompleteStateBanner renders the unpushed state with the manual-
 void test('formatExistingPRMessage returns the idempotent existing-PR message', () => {
     assert.equal(
         formatExistingPRMessage(17, 'https://github.com/x/y/pull/17'),
-        'Existing draft PR: #17 (https://github.com/x/y/pull/17)',
+        'Existing PR: #17 (https://github.com/x/y/pull/17)',
     );
 });
 
@@ -1206,7 +1206,7 @@ void test('main --pr on complete is idempotent when an open PR already exists', 
         });
 
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
         assert.doesNotMatch(result.stdout, /TASK COMPLETE — already past human_review/);
         // Codex P1 on release PR #82: push MUST run even when an open PR is
         // already detected — clean tree + open PR doesn't guarantee origin
@@ -1256,7 +1256,7 @@ void test('main --pr refreshes an existing PR body from the active worktree', ()
             FAKE_GH_UPDATE_PAYLOAD: payloadPath,
         });
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
         assert.match(result.stdout, /Updated PR #88 body/);
         const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')) as Record<string, unknown>;
         assert.deepEqual(Object.keys(payload), ['body']);
@@ -1318,12 +1318,27 @@ void test('main --pr existing PR body gives CANON_PR_BODY precedence with placeh
     });
 });
 
+void test('main --pr existing PR body treats an empty CANON_PR_BODY as unset', () => {
+    withTempDir('run-task-existing-pr-empty-canon-body-', dir => {
+        const { result, payloadPath } = runExistingPrBodyCase(dir, { fileBody: 'file body', canonBody: '' });
+        assert.equal(result.status, 0, result.stderr);
+        const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')) as { body: string };
+        assert.equal(payload.body, 'file body');
+    });
+    withTempDir('run-task-existing-pr-empty-canon-body-fallback-', dir => {
+        const { result, payloadPath } = runExistingPrBodyCase(dir, { canonBody: '' });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /body left unchanged \(pr-body\.md not found\)/);
+        assert.equal(fs.existsSync(payloadPath), false);
+    });
+});
+
 void test('main --pr existing PR body fallback leaves missing and stub bodies unchanged', () => {
     for (const [name, fileBody, reason] of [['missing', undefined, 'pr-body.md not found'], ['stub', fs.readFileSync(path.join(process.cwd(), '.canon/templates/pr-body.md'), 'utf8'), 'stub template']] as const) {
         withTempDir(`run-task-existing-pr-fallback-${name}-`, dir => {
             const { result, payloadPath, tasksRoot } = runExistingPrBodyCase(dir, { fileBody });
             assert.equal(result.status, 0, result.stderr);
-            assert.match(result.stdout, /Existing draft PR: #88/);
+            assert.match(result.stdout, /Existing PR: #88/);
             assert.match(result.stdout, /body left unchanged/);
             assert.match(result.stdout, new RegExp(reason));
             assert.equal(fs.existsSync(payloadPath), false);
@@ -1494,7 +1509,7 @@ void test('main --pr at human_review is idempotent when an open PR already exist
         });
 
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
         assert.doesNotMatch(result.stdout, /TASK COMPLETE — already past human_review/);
         // Codex P1 on release PR #82: see complete-phase test above for full
         // rationale — push must run even when an open PR is detected.
@@ -1547,7 +1562,7 @@ void test('main --pr does NOT match an open PR on the wrong base (Codex P2 on re
         // Note: we don't assert status === 0 because the test doesn't fully
         // wire the push/PR-create happy path (we only care about the
         // idempotency-check branch). The key assertion is the negative one.
-        assert.doesNotMatch(result.stdout, /Existing draft PR: #99/);
+        assert.doesNotMatch(result.stdout, /Existing PR: #99/);
     });
 });
 
@@ -1603,7 +1618,7 @@ void test('main --pr at human_review with dirty allowed files is idempotent when
         // canon prints the URL, and exits 0. Pre-fix this exited 1 with the
         // create-call "PR already exists" stderr propagated up.
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #94 \(https:\/\/github\.com\/x\/y\/pull\/94\)/);
+        assert.match(result.stdout, /Existing PR: #94 \(https:\/\/github\.com\/x\/y\/pull\/94\)/);
         // The commit + push must still happen for QA artifacts to reach origin
         // before the PR-exists branch returns.
         const gitLog = fs.readFileSync(path.join(dir, 'git.log'), 'utf8');
