@@ -20,6 +20,8 @@ const HINT_SITES: readonly HintSite[] = [
       { state: 'clean reroute with commits', test: 'change-gate accept hint: reroute branch with commits and a clean tree accepts without --force' },
       { state: 'reroute with commits and uncommitted files', test: 'change-gate accept hint: reroute branch with commits and dirty files outside Affected Files accepts after discarding them' },
       { state: 'reroute with unresolvable base and uncommitted files', test: 'change-gate accept hint: reroute with an unresolvable base and dirty files accepts with --force after discarding them' },
+      { state: 'clean reroute with commits and a missing stored base', test: 'change-gate accept hint: clean reroute with commits and no stored base_branch accepts with --force' },
+      { state: 'clean bundle reroute with commits and a missing secondary stored base', test: 'change-gate accept hint: clean reroute with commits and a secondary missing base_branch accepts with --force' },
     ],
   },
   {

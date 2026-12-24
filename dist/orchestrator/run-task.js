@@ -2769,7 +2769,7 @@ function formatHealthCell(health) {
 }
 function isEmptyShellCommand(command) {
   const text = command.trim();
-  const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
+  const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:(?:--[A-Za-z][A-Za-z0-9-]*|-(?![A-Za-z]*c)[A-Za-z]+)\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
   const inner = wrapped ? wrapped[1] ?? "" : text;
   return inner.replace(/["']/g, "").trim() === "";
 }
@@ -9071,6 +9071,7 @@ function buildChangeGateReason(input) {
     backendName,
     dirtyOutside,
     baseBranch,
+    missingBaseTaskIds,
     committed,
     manifestProblem,
     delicateFullSend
@@ -9087,18 +9088,20 @@ function buildChangeGateReason(input) {
   sentences.push(`Re-run \`canon run ${taskIds.join(" ")}${rerunForce ? " --force" : ""}\` for a fresh implementer session.`);
   if (manifestProblem) sentences.push("The re-run needs --force because an Affected Files manifest has problems. Fix the spec's Affected Files to remove that requirement.");
   if (delicateFullSend) sentences.push("The re-run needs --force because a delicate task has full-send on. Turn full-send off to remove that requirement.");
-  const acceptForce = committed === "unreadable" || committed === "empty" && dirtyOutside.length === 0;
+  const acceptForce = missingBaseTaskIds.length > 0 || committed === "unreadable" || committed === "empty" && dirtyOutside.length === 0;
   const acceptCommand = `canon task accept ${taskIds.join(" ")} implement${acceptForce ? " --force" : ""}`;
   sentences.push("If no change is correct, fill in handoff.md before accepting. Code review's pre-flight still checks it.");
   if (dirtyOutside.length > 0) {
     sentences.push(`Commit or discard the uncommitted files first: ${listFiles(dirtyOutside)}. Accept refuses a dirty tree, and using --force on it would leave those files uncommitted and outside the code-review diff.`);
   }
   sentences.push(`Run \`${acceptCommand}\` to accept.`);
-  if (acceptForce) {
+  if (missingBaseTaskIds.length > 0) {
+    sentences.push(`Accept needs --force because status.json is missing base_branch for ${missingBaseTaskIds.join(", ")}.`);
+  } else if (acceptForce) {
     sentences.push(`Accept needs --force because the committed diff against ${baseBranch} is ${committed}.`);
   }
   if (dirtyOutside.length > 0) {
-    sentences.push(`Use --force only if the committed diff against ${baseBranch} is still empty or unreadable after that step.`);
+    sentences.push(acceptForce ? "Drop --force if, after cleanup, every task records the same base_branch and the committed diff against it is readable and non-empty." : `Use --force only if a task is missing base_branch or the committed diff against ${baseBranch} is still empty or unreadable after cleanup.`);
   }
   return sentences.join(" ");
 }
@@ -9124,6 +9127,7 @@ function enforceImplementChangeGate(input) {
     baseBranch,
     manifestProblem,
     dirtyOutside: changed.uncommitted.filter((file) => !isChangeGateIgnoredPath(file, taskIds)),
+    missingBaseTaskIds: statuses.filter(({ status }) => !status.base_branch?.trim()).map(({ taskId }) => taskId),
     committed: !branchDiff.ok ? "unreadable" : branchDiff.files.length > 0 ? "present" : "empty",
     delicateFullSend: statuses.some(({ status }) => status.delicate === true && status.full_send === true)
   });

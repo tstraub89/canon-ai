@@ -26,7 +26,8 @@ export function formatHealthCell(health?: SessionHealth): string {
 
 function isEmptyShellCommand(command: string): boolean {
     const text = command.trim();
-    const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
+    // Short or long options may precede the command flag. Stop at the first short option containing c.
+    const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:(?:--[A-Za-z][A-Za-z0-9-]*|-(?![A-Za-z]*c)[A-Za-z]+)\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
     const inner = wrapped ? wrapped[1] ?? '' : text;
     return inner.replace(/["']/g, '').trim() === '';
 }

@@ -370,14 +370,17 @@ void test('Codex Health counts each shell command once, distinguishes no output 
         codexCommand("/bin/zsh -lc ''", 'item_2'),
         codexCommand('/bin/bash -lc ""', 'item_3'),
         codexCommand('', 'item_4'),
-        { type: 'item.completed', item: { type: 'file_change', id: 'item_5' } },
+        codexCommand("/bin/bash -l -c ''", 'item_5'),
+        codexCommand("bash --login -c ''", 'item_6'),
+        codexCommand("bash --login -c -c ''", 'item_7'),
+        { type: 'item.completed', item: { type: 'file_change', id: 'item_8' } },
         { type: 'turn.completed', usage: { input_tokens: 36708, output_tokens: 74, reasoning_output_tokens: 5 } },
         { type: 'turn.completed', usage: { input_tokens: 200, output_tokens: 25, reasoning_output_tokens: 7 } },
     );
     await withHealthStream('codex', events, async (dir, rows) => {
         const result = await runCodex('fixture', false, null, 'test-model', 'high', healthContext, dir);
-        assert.deepEqual(result.health, { commands: 5, empty: 3, reasoning: 12 });
-        assert.equal(rows()[0][10], 'commands=5; empty=3; reasoning=12');
+        assert.deepEqual(result.health, { commands: 8, empty: 5, reasoning: 12 });
+        assert.equal(rows()[0][10], 'commands=8; empty=5; reasoning=12');
     });
 });
 

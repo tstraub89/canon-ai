@@ -507,18 +507,18 @@ void test('--force does not bypass the change gate for a valid manifest', () => 
     });
 });
 
-function checkAcceptHint({ reroute, dirty, unreadable, forced }: {
-    reroute: boolean; dirty: boolean; unreadable: boolean; forced: boolean;
+function checkAcceptHint({ reroute, dirty, unreadable, forced, missingBase }: {
+    reroute: boolean; dirty: boolean; unreadable: boolean; forced: boolean; missingBase?: 'change-gate' | 'sibling';
 }): void {
     withTempDir('change-gate-', dir => {
-        const f = fixture(dir);
-        const id = f.ids[0];
+        const f = fixture(dir, missingBase === 'sibling' ? ['change-gate', 'sibling'] : undefined);
         if (reroute) {
             commitEarlierChange(f);
             f.reroute();
         }
+        if (missingBase) f.save(missingBase, state => { delete state.base_branch; });
         if (dirty) f.edit('unrelated.txt');
-        assert.equal(deriveTopLevelStatus(f.status()), 'implement');
+        for (const id of f.ids) assert.equal(deriveTopLevelStatus(f.status(id)), 'implement');
         const result = f.main(['--step'], unreadable
             ? f.script("execFileSync('git', ['branch', '-D', 'main']);")
             : {});
@@ -526,22 +526,30 @@ function checkAcceptHint({ reroute, dirty, unreadable, forced }: {
         assert.match(reason, /fill in handoff\.md before accepting/);
         assert.equal(/Commit or discard the uncommitted files first: "unrelated.txt"/.test(reason), dirty);
         if (dirty) {
-            assert.match(reason, /Use --force only if the committed diff .* is still empty or unreadable/);
+            assert.match(reason, forced
+                ? /Drop --force if, after cleanup, every task records the same base_branch and the committed diff against it is readable and non-empty/
+                : /Use --force only if a task is missing base_branch or the committed diff .* is still empty or unreadable/);
             fs.unlinkSync(path.join(f.activeCwd, 'unrelated.txt'));
         }
         const tokens = reason.match(/\x60(canon task accept [^\x60]+)\x60/)?.[1].split(' ');
-        assert.deepEqual(tokens, ['canon', 'task', 'accept', id, 'implement', ...(forced ? ['--force'] : [])]);
-        const spec = path.join(f.tasksRoot, id, 'spec.md');
-        const savedSpec = fs.readFileSync(spec, 'utf8');
-        writeImplementEvidenceFixture(f.tasksRoot, id, reroute ? ['`' + seedFile + '`'] : ['`tasks/' + id + '/handoff.md`']);
-        fs.writeFileSync(spec, savedSpec);
+        assert.ok(tokens, reason);
+        for (const id of f.ids) {
+            const spec = path.join(f.tasksRoot, id, 'spec.md');
+            const savedSpec = fs.readFileSync(spec, 'utf8');
+            writeImplementEvidenceFixture(f.tasksRoot, id, reroute ? ['`' + seedFile + '`'] : ['`tasks/' + id + '/handoff.md`']);
+            fs.writeFileSync(spec, savedSpec);
+        }
         const accepted = runNodeInline(`
             import { taskCmd } from ${sourceUrl('src/task/index.ts')};
-            taskCmd(${JSON.stringify(tokens?.slice(2))});
+            taskCmd(${JSON.stringify(tokens.slice(2))});
         `, f.env, f.localDir);
         assert.equal(accepted.status, 0, combinedOutput(accepted));
-        assert.equal(f.status().phases.implement?.status, 'done');
-        assert.equal(deriveTopLevelStatus(f.status()), 'code_review');
+        assert.deepEqual(tokens, ['canon', 'task', 'accept', ...f.ids, 'implement', ...(forced ? ['--force'] : [])]);
+        if (missingBase) assert.ok(reason.includes(`missing base_branch for ${missingBase}.`), reason);
+        for (const id of f.ids) {
+            assert.equal(f.status(id).phases.implement?.status, 'done');
+            assert.equal(deriveTopLevelStatus(f.status(id)), 'code_review');
+        }
         assert.match(f.main(['--step']).stdout, /Current phase: code_review/);
     });
 }
@@ -557,6 +565,12 @@ void test('change-gate accept hint: reroute branch with commits and dirty files 
 
 void test('change-gate accept hint: reroute with an unresolvable base and dirty files accepts with --force after discarding them', () =>
     checkAcceptHint({ reroute: true, dirty: true, unreadable: true, forced: true }));
+
+void test('change-gate accept hint: clean reroute with commits and no stored base_branch accepts with --force', () =>
+    checkAcceptHint({ reroute: true, dirty: false, unreadable: false, forced: true, missingBase: 'change-gate' }));
+
+void test('change-gate accept hint: clean reroute with commits and a secondary missing base_branch accepts with --force', () =>
+    checkAcceptHint({ reroute: true, dirty: false, unreadable: false, forced: true, missingBase: 'sibling' }));
 
 for (const mode of ['forced bundle with one malformed manifest', 'delicate full-send', 'plain task'] as const) {
     void test(`printed change-gate re-run starts a fresh session: ${mode}`, () => {
