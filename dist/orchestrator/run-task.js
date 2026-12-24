@@ -10674,7 +10674,7 @@ function createDraftPRForTask(taskIds, branchName) {
   info2(`Draft PR created: ${created.url ?? branchName}`);
 }
 function formatExistingPRMessage(prNum, prUrl) {
-  return `Existing draft PR: #${prNum} (${prUrl})`;
+  return `Existing PR: #${prNum} (${prUrl})`;
 }
 function sidecarPathFor(taskId, taskDir = taskDirFor2(taskId)) {
   return path26.join(taskDir, ".pr-number");
@@ -10699,11 +10699,9 @@ function reportOrCreatePR(taskIds, branchName, cwd) {
     warn2(`Could not check shared telemetry doc drift: ${affected.stderr}`);
   }
   const openPR = findOpenPRNumber(branchName, baseBranch);
-  let prNum;
   if (openPR !== null) {
     const prUrl = lookupPRUrl(openPR);
     info2(formatExistingPRMessage(openPR, prUrl));
-    prNum = openPR;
     recordPinnedPRNumber(taskIds, openPR);
     const title = getTitle(readStatus(taskIds[0]));
     let body = resolveCanonPrBody(taskIds, title);
@@ -10733,11 +10731,9 @@ function reportOrCreatePR(taskIds, branchName, cwd) {
         `Draft PR was created for ${branchName}, but canon could not retrieve its PR number. Re-run --pr so canon can pin pr.number before --ship.`
       );
       return;
-    } else {
-      prNum = createdPR;
     }
+    recordPinnedPRNumber(taskIds, createdPR);
   }
-  recordPinnedPRNumber(taskIds, prNum);
 }
 function parseOriginRepoSlug(remoteUrl) {
   const match = remoteUrl.trim().match(/github\.com[:/](.+?)(?:\.git)?$/);
