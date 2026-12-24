@@ -24,12 +24,48 @@ export function formatHealthCell(health?: SessionHealth): string {
     return health ? `commands=${health.commands}; empty=${health.empty}; reasoning=${health.reasoning ?? '-'}` : '-';
 }
 
+function splitShellWords(command: string): string[] | undefined {
+    // Decode literal quotes and escapes without expanding or evaluating shell input.
+    const word = /\s*((?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|[^\s'"\\;&|<>()])+)(?=\s|$)/gy;
+    const words: string[] = [];
+    let end = 0;
+    for (const match of command.matchAll(word)) {
+        end = match.index + match[0].length;
+        const decoded = match[1].replace(
+            /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g,
+            (_match, single: string | undefined, double: string | undefined, escaped: string | undefined) => {
+                if (single !== undefined) return single;
+                if (double !== undefined) {
+                    return double.replace(/\\([$"\\`\n])/g, (_escape, literal: string) => literal === '\n' ? '' : literal);
+                }
+                return escaped === '\n' ? '' : escaped ?? '';
+            },
+        );
+        words.push(decoded);
+    }
+    // A compound or malformed command is not a simple shell wrapper.
+    return command.slice(end).trim() === '' ? words : undefined;
+}
+
 function isEmptyShellCommand(command: string): boolean {
-    const text = command.trim();
-    // Short or long options may precede the command flag. Stop at the first short option containing c.
-    const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:(?:--[A-Za-z][A-Za-z0-9-]*|-(?![A-Za-z]*c)[A-Za-z]+)\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
-    const inner = wrapped ? wrapped[1] ?? '' : text;
-    return inner.replace(/["']/g, '').trim() === '';
+    if (command.replace(/["']/g, '').trim() === '') return true;
+    const words = splitShellWords(command);
+    if (!words || !/(?:^|\/)(?:sh|bash|zsh|dash|ksh)$/.test(words[0] ?? '')) return false;
+
+    for (let index = 1; index < words.length; index++) {
+        const option = words[index];
+        if (/^--[A-Za-z][A-Za-z0-9-]*(?:=[\s\S]*)?$/.test(option)) {
+            if (option === '--rcfile' || option === '--init-file' || option === '--emulate') index++;
+            continue;
+        }
+        const flags = /^[-+]([A-Za-z]+)$/.exec(option)?.[1];
+        if (!flags) return false;
+        if (/[oO]/.test(flags)) index++;
+        if (option.startsWith('-') && flags.includes('c')) {
+            return (words[index + 1] ?? '').replace(/["']/g, '').trim() === '';
+        }
+    }
+    return false;
 }
 
 export function createSessionHealthTally() {

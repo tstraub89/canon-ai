@@ -507,6 +507,39 @@ void test('--force does not bypass the change gate for a valid manifest', () => 
     });
 });
 
+for (const force of [false, true]) {
+    void test(`manifest pre-flight uses the checked-out task branch with worktree disabled (force=${force})`, () => {
+        withTempDir('change-gate-', dir => {
+            const f = fixture(dir);
+            const id = f.ids[0];
+            const spec = path.join(f.tasksRoot, id, 'spec.md');
+            gitIn(f.localDir, 'add', 'tasks');
+            gitIn(f.localDir, 'commit', '-m', 'add valid task scaffold');
+            gitIn(f.localDir, 'checkout', 'main');
+            gitIn(f.localDir, 'merge', '--ff-only', branch);
+            gitIn(f.localDir, 'checkout', branch);
+            fs.writeFileSync(spec, '# Spec\n\n## Design\n\nMissing manifest on the task branch.\n');
+            gitIn(f.localDir, 'add', 'tasks');
+            gitIn(f.localDir, 'commit', '-m', 'remove task branch manifest');
+            gitIn(f.localDir, 'checkout', 'main');
+            assert.match(fs.readFileSync(spec, 'utf8'), /### Affected Files/);
+
+            const result = f.phase({ force });
+            assert.doesNotMatch(fs.readFileSync(spec, 'utf8'), /### Affected Files/);
+            assert.match(result.stderr, /Spec manifest pre-flight before implement:[\s\S]*No ### Affected Files table/);
+            if (force) {
+                assertPassed(f, result);
+                assert.match(result.stderr, /Change gate skipped for change-gate:.*--force is set/);
+            } else {
+                assert.equal(result.status, 2, combinedOutput(result));
+                assert.equal(f.status().phases.implement?.status, 'blocked');
+                assert.match(f.status().escalations?.[0]?.reason ?? '', /No ### Affected Files table/);
+                assert.deepEqual(f.argv(), []);
+            }
+        });
+    });
+}
+
 function checkAcceptHint({ reroute, dirty, unreadable, forced, missingBase }: {
     reroute: boolean; dirty: boolean; unreadable: boolean; forced: boolean; missingBase?: 'change-gate' | 'sibling';
 }): void {

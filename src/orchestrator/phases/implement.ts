@@ -141,14 +141,7 @@ function enforceImplementChangeGate(input: {
     process.exit(2);
 }
 
-export async function runImplementPhase(
-    state: PipelineState,
-    interactive: boolean,
-    resumeId: string | null,
-    force = false,
-): Promise<PhaseRunResult> {
-    const { tasks } = state;
-    const taskIds = tasks.map(t => t.taskId);
+function checkImplementManifest(taskIds: string[], force: boolean) {
     const manifestFailures = lintSpecManifestForTasks(taskIds);
     if (manifestFailures.length > 0) {
         const message = manifestPreflightMessage(manifestFailures, 'implement', force, taskIds);
@@ -158,6 +151,19 @@ export async function runImplementPhase(
             process.exit(2);
         }
     }
+    return manifestFailures;
+}
+
+export async function runImplementPhase(
+    state: PipelineState,
+    interactive: boolean,
+    resumeId: string | null,
+    force = false,
+): Promise<PhaseRunResult> {
+    const { tasks } = state;
+    const taskIds = tasks.map(t => t.taskId);
+    const isRevision = shouldUseImplementRevision(tasks);
+    if (isRevision) checkImplementManifest(taskIds, force);
 
     // Gated on count > 0 so MAX_REVIEW_LOOPS=0 (a valid, tested "no retries"
     // override — tests/pipeline-policy.test.ts) still lets the very first
@@ -194,6 +200,9 @@ export async function runImplementPhase(
     }
     ensureBranch(taskIds, { force });
 
+    // A legacy non-worktree task can switch branches in the same directory.
+    // Validate the same checkout that supplies Affected Files to the change gate.
+    const manifestFailures = isRevision ? [] : checkImplementManifest(taskIds, force);
     const activeCwd = getActiveCwd(taskIds);
     const baseBranch = getBaseBranch(taskIds);
     const affected = getAffectedFiles(baseBranch, activeCwd);
@@ -201,7 +210,6 @@ export async function runImplementPhase(
         warn(`Could not compute the committed diff vs ${baseBranch} (${affected.stderr || 'unknown error'}); the full check matrix applies.`);
     }
     const affectedFiles = affected.ok ? affected.files : null;
-    const isRevision = shouldUseImplementRevision(tasks);
     const isRerouted = tasks.some(t => t.status.phases.implement?.rerouted === true);
     const wasImplementInProgress = tasks.some(t => t.status.phases.implement?.status === 'in_progress');
     const phaseLabel = isRevision ? ', revision' : isRerouted ? ', reroute (spec amended)' : '';

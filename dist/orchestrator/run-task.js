@@ -2767,11 +2767,44 @@ var METRICS_SKELETON = [
 function formatHealthCell(health) {
   return health ? `commands=${health.commands}; empty=${health.empty}; reasoning=${health.reasoning ?? "-"}` : "-";
 }
+function splitShellWords(command) {
+  const word = /\s*((?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|[^\s'"\\;&|<>()])+)(?=\s|$)/gy;
+  const words = [];
+  let end = 0;
+  for (const match of command.matchAll(word)) {
+    end = match.index + match[0].length;
+    const decoded = match[1].replace(
+      /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g,
+      (_match, single, double, escaped) => {
+        if (single !== void 0) return single;
+        if (double !== void 0) {
+          return double.replace(/\\([$"\\`\n])/g, (_escape, literal) => literal === "\n" ? "" : literal);
+        }
+        return escaped === "\n" ? "" : escaped ?? "";
+      }
+    );
+    words.push(decoded);
+  }
+  return command.slice(end).trim() === "" ? words : void 0;
+}
 function isEmptyShellCommand(command) {
-  const text = command.trim();
-  const wrapped = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:(?:--[A-Za-z][A-Za-z0-9-]*|-(?![A-Za-z]*c)[A-Za-z]+)\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s+([\s\S]*))?$/.exec(text);
-  const inner = wrapped ? wrapped[1] ?? "" : text;
-  return inner.replace(/["']/g, "").trim() === "";
+  if (command.replace(/["']/g, "").trim() === "") return true;
+  const words = splitShellWords(command);
+  if (!words || !/(?:^|\/)(?:sh|bash|zsh|dash|ksh)$/.test(words[0] ?? "")) return false;
+  for (let index = 1; index < words.length; index++) {
+    const option = words[index];
+    if (/^--[A-Za-z][A-Za-z0-9-]*(?:=[\s\S]*)?$/.test(option)) {
+      if (option === "--rcfile" || option === "--init-file" || option === "--emulate") index++;
+      continue;
+    }
+    const flags = /^[-+]([A-Za-z]+)$/.exec(option)?.[1];
+    if (!flags) return false;
+    if (/[oO]/.test(flags)) index++;
+    if (option.startsWith("-") && flags.includes("c")) {
+      return (words[index + 1] ?? "").replace(/["']/g, "").trim() === "";
+    }
+  }
+  return false;
 }
 function createSessionHealthTally() {
   const commandsWithText = /* @__PURE__ */ new Map();
@@ -9140,9 +9173,7 @@ function enforceImplementChangeGate(input) {
   setExitReason(reason);
   process.exit(2);
 }
-async function runImplementPhase(state, interactive, resumeId, force = false) {
-  const { tasks } = state;
-  const taskIds = tasks.map((t) => t.taskId);
+function checkImplementManifest(taskIds, force) {
   const manifestFailures = lintSpecManifestForTasks(taskIds);
   if (manifestFailures.length > 0) {
     const message = manifestPreflightMessage(manifestFailures, "implement", force, taskIds);
@@ -9152,6 +9183,13 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
       process.exit(2);
     }
   }
+  return manifestFailures;
+}
+async function runImplementPhase(state, interactive, resumeId, force = false) {
+  const { tasks } = state;
+  const taskIds = tasks.map((t) => t.taskId);
+  const isRevision = shouldUseImplementRevision(tasks);
+  if (isRevision) checkImplementManifest(taskIds, force);
   const codeReviewCheck = evaluateCodeReviewLoop(tasks, getMaxReviewLoops(tasks));
   if (codeReviewCheck.count > 0 && codeReviewCheck.blocked) {
     warn(codeReviewCheck.reason);
@@ -9168,6 +9206,7 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
     if (hint) info(hint);
   }
   ensureBranch(taskIds, { force });
+  const manifestFailures = isRevision ? [] : checkImplementManifest(taskIds, force);
   const activeCwd = getActiveCwd(taskIds);
   const baseBranch = getBaseBranch(taskIds);
   const affected = getAffectedFiles(baseBranch, activeCwd);
@@ -9175,7 +9214,6 @@ async function runImplementPhase(state, interactive, resumeId, force = false) {
     warn(`Could not compute the committed diff vs ${baseBranch} (${affected.stderr || "unknown error"}); the full check matrix applies.`);
   }
   const affectedFiles = affected.ok ? affected.files : null;
-  const isRevision = shouldUseImplementRevision(tasks);
   const isRerouted = tasks.some((t) => t.status.phases.implement?.rerouted === true);
   const wasImplementInProgress = tasks.some((t) => t.status.phases.implement?.status === "in_progress");
   const phaseLabel = isRevision ? ", revision" : isRerouted ? ", reroute (spec amended)" : "";
