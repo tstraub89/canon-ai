@@ -5,6 +5,8 @@
 - Metrics gain a Health column for non-interactive Codex, Claude, and agy sessions: commands, empty commands, and reasoning tokens. Nothing blocks on it. Existing rows are kept as they are, and `canon upgrade` widens the shared log header.
 - `canon task accept <id> implement` without `--force` now works in a linked worktree whose only uncommitted files are tracked task artifacts. Its dirty-tree check read `git status` after trimming, which dropped the leading space on the first line and refused the task's own status file.
 
+Closes #231. Closes #213. Follow-ups: #235, #236.
+
 ## Validation
 
 - [x] `npm run lint`

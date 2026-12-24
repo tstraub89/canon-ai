@@ -9,7 +9,7 @@
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "d66a080fc4b6f937d3b2f96a8f5f84b0b173badd",
+    "orchestrator_commit": "f93d608d4bc3012dfc8d4a56f64c09410ff963bd",
     "canon_version": "3.26.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.353 (Claude Code)"
