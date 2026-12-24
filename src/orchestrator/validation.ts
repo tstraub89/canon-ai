@@ -1185,7 +1185,13 @@ export function parseAffectedFilesFromSpec(taskId: string): {
     } catch {
         return { files: [], malformed: [] };
     }
+    return parseAffectedFilesFromMarkdown(content);
+}
 
+function parseAffectedFilesFromMarkdown(content: string): {
+    files: string[];
+    malformed: Array<{ cell: string; reason: string }>;
+} {
     // Walk both `## Design` and `## Amendment` / `## Amendment Round N` H2 bodies.
     // Reroute amendments are a first-class spec surface where Codex declares
     // newly-touched files; the base-drift gate must honor them or operators have
@@ -2089,15 +2095,28 @@ export function formatManifestLintIssues(issues: readonly ManifestLintIssue[]): 
 
 export type TaskManifestLint = { taskId: string; issues: ManifestLintIssue[] };
 
+function readTaskSpecManifest(taskId: string): { markdown: string; issues: ManifestLintIssue[] } {
+    const specPath = path.join(taskDirFor(taskId), 'spec.md');
+    if (!fs.existsSync(specPath)) {
+        return { markdown: '', issues: [{ section: '(no spec.md)', kind: 'missing-manifest', message: 'spec.md is missing from the active checkout, so no scope can be checked. Restore it before rerunning.' }] };
+    }
+    const markdown = fs.readFileSync(specPath, 'utf8');
+    return { markdown, issues: lintSpecManifest(markdown) };
+}
+
 export function lintSpecManifestForTasks(taskIds: readonly string[]): TaskManifestLint[] {
     return taskIds.flatMap(taskId => {
-        const specPath = path.join(taskDirFor(taskId), 'spec.md');
-        if (!fs.existsSync(specPath)) {
-            return [{ taskId, issues: [{ section: '(no spec.md)', kind: 'missing-manifest' as const, message: 'spec.md is missing from the active checkout, so no scope can be checked. Restore it before rerunning.' }] }];
-        }
-        const issues = lintSpecManifest(fs.readFileSync(specPath, 'utf8'));
+        const { issues } = readTaskSpecManifest(taskId);
         return issues.length > 0 ? [{ taskId, issues }] : [];
     });
+}
+
+export function readSpecManifestSnapshots(taskIds: readonly string[]): Map<string, { issues: ManifestLintIssue[]; files: string[] }> {
+    return new Map(taskIds.map(taskId => {
+        const { markdown, issues } = readTaskSpecManifest(taskId);
+        const files = issues.length === 0 ? parseAffectedFilesFromMarkdown(markdown).files : [];
+        return [taskId, { issues, files }];
+    }));
 }
 
 export function manifestPreflightMessage(failures: readonly TaskManifestLint[], phase: 'plan' | 'implement', force: boolean, taskIds: readonly string[] = failures.map(f => f.taskId)): string {

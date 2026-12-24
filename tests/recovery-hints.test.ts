@@ -22,6 +22,7 @@ const HINT_SITES: readonly HintSite[] = [
       { state: 'reroute with unresolvable base and uncommitted files', test: 'change-gate accept hint: reroute with an unresolvable base and dirty files accepts with --force after discarding them' },
       { state: 'clean reroute with commits and a missing stored base', test: 'change-gate accept hint: clean reroute with commits and no stored base_branch accepts with --force' },
       { state: 'clean bundle reroute with commits and a missing secondary stored base', test: 'change-gate accept hint: clean reroute with commits and a secondary missing base_branch accepts with --force' },
+      { state: 'linked worktree reroute with commits and tracked task edits only', test: 'red-first: the printed unforced accept succeeds in a linked worktree with tracked task edits' },
     ],
   },
   {

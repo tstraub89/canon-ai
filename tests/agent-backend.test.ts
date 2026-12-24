@@ -516,3 +516,16 @@ void test('interactive session records a dash in the Health cell', async () => {
         assert.equal(rows()[0][10], '-');
     });
 });
+
+void test('red-first: an end-of-options marker after -c is skipped when finding the script', async () => {
+    const events = streamEvents(
+        codexCommand("bash -c -- ''", 'item_0'),
+        codexCommand('/bin/zsh -lc -- ""', 'item_1'),
+        codexCommand("bash -c -- 'npm test'", 'item_2'),
+    );
+    await withHealthStream('codex', events, async (dir, rows) => {
+        const result = await runCodex('fixture', false, null, 'test-model', 'high', healthContext, dir);
+        assert.deepEqual(result.health, { commands: 3, empty: 2, reasoning: null });
+        assert.equal(rows()[0][10], 'commands=3; empty=2; reasoning=-');
+    });
+});

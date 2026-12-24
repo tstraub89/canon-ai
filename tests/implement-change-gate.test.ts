@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deriveTopLevelStatus, readStatusFromPath } from '../src/orchestrator/state.js';
@@ -13,13 +14,15 @@ import {
 const seedFile = 'initial-fixture.txt';
 const branch = 'task/change-gate';
 const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, file)).href);
+const gitOutput = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
-function fixture(dir: string, ids = ['change-gate'], worktree = false) {
+function fixture(dir: string, ids = ['change-gate'], mode: boolean | 'bootstrap' = false) {
     const { localDir } = makeGitFixture(dir);
+    const worktree = mode !== false;
     const worktreesRoot = path.join(dir, 'worktrees');
     const activeCwd = worktree ? path.join(worktreesRoot, ids[0]) : localDir;
-    const tasksRoot = path.join(activeCwd, 'tasks');
     const rootTasks = path.join(localDir, 'tasks');
+    const tasksRoot = mode === 'bootstrap' ? rootTasks : path.join(activeCwd, 'tasks');
     const bins = path.join(dir, 'bin');
     const agentLog = path.join(dir, 'agents.log');
     const argvLog = path.join(dir, 'argv.log');
@@ -29,14 +32,14 @@ function fixture(dir: string, ids = ['change-gate'], worktree = false) {
     if (!worktree) gitIn(localDir, 'checkout', '-b', branch);
     for (const id of ids) {
         const status = makeReviewLoopStatus(id, 'code_review', 0);
-        writeTaskStatus(rootTasks, id, { ...status, branch, delicate: false, worktree });
+        writeTaskStatus(rootTasks, id, { ...status, branch: mode === 'bootstrap' ? undefined : branch, delicate: false, worktree });
         writeAffectedFilesSpec(rootTasks, id, ['`' + seedFile + '`']);
         fs.appendFileSync(path.join(rootTasks, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
     }
     if (worktree) {
         gitIn(localDir, 'add', 'tasks');
         gitIn(localDir, 'commit', '-m', 'add scaffold');
-        gitIn(localDir, 'worktree', 'add', '-b', branch, activeCwd);
+        if (mode === true) gitIn(localDir, 'worktree', 'add', '-b', branch, activeCwd);
     }
     const env = {
         ...process.env,
@@ -58,7 +61,16 @@ function fixture(dir: string, ids = ['change-gate'], worktree = false) {
         return { FAKE_AGENT_EDIT_SCRIPT: editScript };
     };
     const phase = (options: { interactive?: boolean; resumeId?: string; force?: boolean; env?: NodeJS.ProcessEnv } = {}) => {
-        for (const id of ids) assert.equal(deriveTopLevelStatus(status(id)), 'implement', id);
+        for (const id of ids) {
+            const current = status(id);
+            assert.equal(deriveTopLevelStatus(current), 'implement', id);
+            if (options.resumeId && !(current.sessions?.implementer ?? current.sessions?.codex)) {
+                save(id, state => {
+                    state.sessions = { ...state.sessions, implementer: options.resumeId };
+                    state.session_backends = { ...state.session_backends, implementer: 'codex' };
+                });
+            }
+        }
         return runNodeInline(`
             import { buildPipelineState } from ${sourceUrl('src/orchestrator/main.ts')};
             import { runImplementPhase } from ${sourceUrl('src/orchestrator/phases/implement.ts')};
@@ -655,3 +667,173 @@ for (const startsMalformed of [true, false]) {
         });
     });
 }
+
+const malformedManifest = '# Spec\n\n## Design\n\nMissing Affected Files.\n';
+
+function blockMalformedScaffold(dir: string) {
+    const f = fixture(dir, undefined, 'bootstrap');
+    const spec = path.join(f.tasksRoot, f.ids[0], 'spec.md');
+    const originalSpec = fs.readFileSync(spec, 'utf8');
+    const baseTip = gitOutput(f.localDir, 'rev-parse', 'main');
+    fs.writeFileSync(spec, malformedManifest);
+    assert.equal(gitOutput(f.localDir, 'status', '--porcelain=v1', '--', 'tasks/change-gate/spec.md'), ' M tasks/change-gate/spec.md\n');
+    const blocked = f.phase();
+    assert.equal(blocked.status, 2, combinedOutput(blocked));
+    assert.match(blocked.stderr, /No ### Affected Files table/);
+    assert.deepEqual(f.argv(), []);
+    return { f, spec, originalSpec, baseTip };
+}
+
+void test('red-first: a first worktree pass with a malformed manifest blocks before any git side effect', () => {
+    withTempDir('change-gate-', dir => {
+        const { f, spec, baseTip } = blockMalformedScaffold(dir);
+        assert.equal(gitOutput(f.localDir, 'rev-parse', 'main'), baseTip, 'base tip moved when the malformed scaffold was committed');
+        assert.equal(f.status().phases.implement?.status, 'blocked');
+        assert.equal(fs.readFileSync(spec, 'utf8'), malformedManifest);
+        assert.equal(gitOutput(f.localDir, 'status', '--porcelain=v1', '--', 'tasks/change-gate/spec.md'), ' M tasks/change-gate/spec.md\n');
+        assert.equal(gitOutput(f.localDir, 'branch', '--list', branch), '');
+        assert.ok(!fs.existsSync(f.activeCwd));
+        assert.doesNotMatch(gitOutput(f.localDir, 'worktree', 'list', '--porcelain'), /branch refs\/heads\/task\/change-gate/);
+    });
+});
+
+void test('red-first: fixing the spec after an entry block lets a plain re-run start the implementer', () => {
+    withTempDir('change-gate-', dir => {
+        const { f, spec, originalSpec } = blockMalformedScaffold(dir);
+        fs.writeFileSync(spec, originalSpec);
+        const rerun = f.main([], { ...f.script(appendSeed), FAKE_CODEX_THREAD_ID: '' });
+        assert.deepEqual(f.argv().map(call => call.agent), ['codex'], combinedOutput(rerun));
+        assert.match(rerun.stdout, /Phase: implement/);
+    });
+});
+
+function saveStartingBranch(f: Fixture): void {
+    gitIn(f.localDir, 'add', 'tasks');
+    gitIn(f.localDir, 'commit', '-m', 'starting task scaffold');
+    gitIn(f.localDir, 'branch', '-f', 'main', 'HEAD');
+}
+
+function setupRerouteBranchSplit(
+    dir: string, { bundle = false, startSession, taskSession }: { bundle?: boolean; startSession?: string; taskSession?: string } = {},
+): Fixture {
+    const f = fixture(dir, bundle ? ['change-gate', 'sibling'] : undefined);
+    if (bundle) {
+        f.spec('sibling', 'sibling.txt');
+        f.reroute();
+    }
+    if (startSession) f.save(f.ids[0], state => {
+        state.sessions = { implementer: startSession };
+        state.session_backends = { implementer: 'codex' };
+        state.phases.implement!.status = 'in_progress';
+    });
+    saveStartingBranch(f);
+    if (bundle) {
+        f.save('sibling', state => Object.assign(state.phases.implement!, {
+            reroute_exempt: true, reroute_exempt_prior_verdict: 'approved',
+        }));
+        const spec = path.join(f.tasksRoot, 'sibling', 'spec.md');
+        fs.writeFileSync(spec, fs.readFileSync(spec, 'utf8').split('\n## Amendment')[0]);
+    } else {
+        f.reroute();
+        f.save(f.ids[0], state => {
+            state.phases.implement!.reroute_count = 2;
+            state.sessions = taskSession ? { implementer: taskSession } : {};
+            state.session_backends = taskSession ? { implementer: 'codex' } : {};
+        });
+        fs.appendFileSync(path.join(f.tasksRoot, f.ids[0], 'spec.md'), '\n## Amendment Round 2\n\nSecond fixture amendment.\n');
+        commitEarlierChange(f);
+    }
+    gitIn(f.localDir, 'add', 'tasks');
+    gitIn(f.localDir, 'commit', '-m', 'task branch reroute status');
+    gitIn(f.localDir, 'checkout', 'main');
+    return f;
+}
+
+void test('red-first: a worktree-disabled reroute uses the task branch status and round in its prompt', () => {
+    withTempDir('change-gate-', dir => {
+        const f = setupRerouteBranchSplit(dir);
+        assert.equal(f.status().phases.implement?.rerouted, undefined);
+        const result = f.phase();
+        assert.match(f.argv()[0].argv.join('\n'), /THIS IS REROUTE ROUND 2 FOR THIS TASK[\s\S]*Locate `## Amendment Round 2`/);
+        assertBlocked(f, result, /This reroute changed no Affected Files for any gated task: change-gate/);
+    });
+});
+
+void test('red-first: a worktree-disabled bundle reroute takes its exemption from the task branch', () => {
+    withTempDir('change-gate-', dir => {
+        const f = setupRerouteBranchSplit(dir, { bundle: true });
+        const result = f.phase({ env: f.script("fs.writeFileSync('sibling.txt', 'only the exempt path');") });
+        const prompt = f.argv()[0].argv.join('\n');
+        assert.match(prompt, /- `sibling`:[^\n]*EXEMPT from this reroute's amendment/);
+        assert.doesNotMatch(prompt, /Locate `## Amendment` in tasks\/sibling\/spec\.md/);
+        assertBlocked(f, result, /gated task: change-gate\. Other files that did change: "sibling\.txt"/);
+    });
+});
+
+for (const taskSession of [undefined, 'task-session']) {
+    void test(`a branch-switch reroute selects ${taskSession ? 'the task branch session' : 'a fresh session'}`, () => {
+        withTempDir('change-gate-', dir => {
+            const f = setupRerouteBranchSplit(dir, { startSession: 'start-session', taskSession });
+            assertPassed(f, f.phase({ resumeId: 'start-session', env: f.script(appendSeed) }));
+            const argv = f.argv()[0].argv;
+            assert.ok(!argv.includes('start-session'), argv.join('\n'));
+            if (taskSession) assert.deepEqual(argv.slice(0, 3), ['exec', 'resume', taskSession]);
+            else assert.ok(!argv.includes('resume'), argv.join('\n'));
+            assert.match(argv.join('\n'), /THIS IS REROUTE ROUND 2 FOR THIS TASK[\s\S]*Locate `## Amendment Round 2`/);
+        });
+    });
+}
+
+for (const sameManifest of [true, false]) {
+    void test(`--force: malformed starting manifest with ${sameManifest ? 'the same malformed' : 'a valid'} task-branch manifest`, () => {
+        withTempDir('change-gate-', dir => {
+            const f = fixture(dir);
+            const spec = path.join(f.tasksRoot, f.ids[0], 'spec.md');
+            if (sameManifest) fs.writeFileSync(spec, malformedManifest);
+            saveStartingBranch(f);
+            gitIn(f.localDir, 'checkout', 'main');
+            if (!sameManifest) {
+                fs.writeFileSync(spec, malformedManifest);
+                gitIn(f.localDir, 'add', 'tasks');
+                gitIn(f.localDir, 'commit', '-m', 'malformed starting manifest');
+            }
+            const result = f.phase({ force: true });
+            assert.equal(result.stderr.match(/--force bypass: Spec manifest pre-flight before implement/g)?.length, 1, combinedOutput(result));
+            if (sameManifest) {
+                assertPassed(f, result);
+                assert.equal(result.stderr.match(/Change gate skipped for change-gate:/g)?.length, 1, combinedOutput(result));
+            } else {
+                assertBlocked(f, result, /No Affected Files changed for: change-gate/);
+                assert.doesNotMatch(result.stderr, /Change gate skipped for change-gate:/);
+            }
+        });
+    });
+}
+
+void test('red-first: the printed unforced accept succeeds in a linked worktree with tracked task edits', () => {
+    withTempDir('change-gate-', dir => {
+        const f = fixture(dir, undefined, true);
+        const id = f.ids[0];
+        writeImplementEvidenceFixture(f.tasksRoot, id, ['`' + seedFile + '`']);
+        f.spec(id, seedFile);
+        fs.appendFileSync(path.join(f.tasksRoot, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
+        f.reroute();
+        commitEarlierChange(f);
+        gitIn(f.activeCwd, 'add', 'tasks');
+        gitIn(f.activeCwd, 'commit', '-m', 'tracked reroute artifacts');
+
+        const result = f.main(['--step']);
+        const reason = assertBlocked(f, result, /This reroute changed no Affected Files/);
+        const tokens = reason.match(/\x60(canon task accept [^\x60]+)\x60/)?.[1].split(' ');
+        assert.deepEqual(tokens, ['canon', 'task', 'accept', id, 'implement']);
+        const dirty = gitOutput(f.activeCwd, 'status', '--porcelain=v1', '-uall');
+        assert.match(dirty, /^ M tasks\/change-gate\/status\.json\n$/);
+        const accepted = runNodeInline(`
+            import { taskCmd } from ${sourceUrl('src/task/index.ts')};
+            taskCmd(${JSON.stringify(tokens.slice(2))});
+        `, f.env, f.activeCwd);
+        assert.equal(accepted.status, 0, combinedOutput(accepted));
+        assert.equal(f.status().phases.implement?.status, 'done');
+        assert.match(f.main(['--step']).stdout, /Current phase: code_review/);
+    });
+});

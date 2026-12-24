@@ -1623,6 +1623,10 @@ for (const row of [
             status.phases.code_review!.status = row.phase === 'qa' ? 'done' : 'pending';
             status.phases.spec_review!.verdict = row.mode === 'revision' ? 'changes_requested' : 'approved';
             status.phases[row.phase]!.status = row.mode === 'resume' ? 'in_progress' : 'pending';
+            if (row.phase === 'implement' && (row.mode === 'resume' || row.mode === 'reroute')) {
+                status.sessions = { implementer: 'previous-session' };
+                status.session_backends = { implementer: 'codex' };
+            }
             if (row.mode === 'reroute') {
                 status.phases.implement!.rerouted = true;
                 fs.appendFileSync(path.join(fixture.worktreeDir, 'initial-fixture.txt'), 'reroute edit\n');

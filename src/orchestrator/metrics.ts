@@ -62,7 +62,8 @@ function isEmptyShellCommand(command: string): boolean {
         if (!flags) return false;
         if (/[oO]/.test(flags)) index++;
         if (option.startsWith('-') && flags.includes('c')) {
-            return (words[index + 1] ?? '').replace(/["']/g, '').trim() === '';
+            const scriptIndex = words[index + 1] === '--' ? index + 2 : index + 1;
+            return (words[scriptIndex] ?? '').replace(/["']/g, '').trim() === '';
         }
     }
     return false;
