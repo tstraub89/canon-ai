@@ -951,7 +951,7 @@ void test('formatCompleteStateBanner renders the unpushed state with the manual-
 void test('formatExistingPRMessage returns the idempotent existing-PR message', () => {
     assert.equal(
         formatExistingPRMessage(17, 'https://github.com/x/y/pull/17'),
-        'Existing draft PR: #17 (https://github.com/x/y/pull/17)',
+        'Existing PR: #17 (https://github.com/x/y/pull/17)',
     );
 });
 
@@ -1207,7 +1207,7 @@ void test('main --pr on complete is idempotent when an open PR already exists', 
         });
 
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
         assert.doesNotMatch(result.stdout, /TASK COMPLETE — already past human_review/);
         // Codex P1 on release PR #82: push MUST run even when an open PR is
         // already detected — clean tree + open PR doesn't guarantee origin
@@ -1215,6 +1215,156 @@ void test('main --pr on complete is idempotent when an open PR already exists', 
         // silently dropped without this push).
         const gitLog = fs.readFileSync(path.join(dir, 'git.log'), 'utf8');
         assert.match(gitLog, /^push -u origin task\/task-a$/m, 'push must run on PR-exists branch');
+    });
+});
+
+void test('main --pr refreshes an existing PR body from the active worktree', () => {
+    withTempDir('run-task-complete-pr-body-refresh-', dir => {
+        const tasksRoot = path.join(dir, 'tasks');
+        const worktreesRoot = path.join(dir, 'worktrees');
+        const worktreeDir = path.join(worktreesRoot, 'task-a');
+        fs.mkdirSync(path.join(worktreeDir, 'tasks', 'task-a'), { recursive: true });
+        const body = 'Updated summary from the active worktree.\n';
+        fs.writeFileSync(path.join(worktreeDir, 'tasks', 'task-a', 'pr-body.md'), body);
+        const fakeBins = path.join(dir, 'fake-bins');
+        const fakeGitDir = path.join(fakeBins, 'git-bin');
+        fs.mkdirSync(fakeBins, { recursive: true });
+        fs.mkdirSync(fakeGitDir, { recursive: true });
+        setupFakeGit(fakeGitDir);
+        setupFakeCliTools(fakeBins);
+        const status = makeCompleteStatus('task-a', 'task/task-a');
+        status.worktree = true;
+        writeTaskStatus(tasksRoot, 'task-a', status);
+        const currentBranchPath = path.join(dir, 'current-branch.txt');
+        fs.writeFileSync(currentBranchPath, 'task/task-a\n');
+        const payloadPath = path.join(dir, 'update.json');
+        const result = runNodeInline([
+            "import { main } from './src/orchestrator/main.ts';",
+            "process.argv = ['node', 'canon', 'task-a', '--pr'];",
+            "main().catch(err => { console.error(err); process.exit(1); });",
+        ].join('\n'), {
+            ...process.env,
+            PATH: `${fakeGitDir}${path.delimiter}${fakeBins}${path.delimiter}${process.env.PATH ?? ''}`,
+            CANON_TASKS_DIR_OVERRIDE: tasksRoot,
+            CANON_WORKTREES_ROOT: worktreesRoot,
+            FAKE_GIT_LOG: path.join(dir, 'git.log'),
+            FAKE_GIT_CURRENT_BRANCH: currentBranchPath,
+            FAKE_GIT_REMOTE_BRANCH: 'task/task-a',
+            FAKE_GIT_REMOTE_EXISTS: '1',
+            FAKE_GIT_TASK_BRANCH: 'task/task-a',
+            FAKE_GH_PR_NUMBER: '88',
+            FAKE_GH_PR_URL: 'https://github.com/x/y/pull/88',
+            FAKE_GH_UPDATE_PAYLOAD: payloadPath,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Updated PR #88 body/);
+        const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')) as Record<string, unknown>;
+        assert.deepEqual(Object.keys(payload), ['body']);
+        assert.equal(payload.body, body);
+        assert.equal(fs.readFileSync(path.join(tasksRoot, 'task-a', '.pr-number'), 'utf8'), '88');
+    });
+});
+
+function runExistingPrBodyCase(dir: string, options: { fileBody?: string; canonBody?: string; fail?: string; bundle?: boolean } = {}) {
+    const tasksRoot = path.join(dir, 'tasks');
+    const worktreesRoot = path.join(dir, 'worktrees');
+    const ids = options.bundle ? ['task-a', 'task-b'] : ['task-a'];
+    for (const id of ids) {
+        const worktreeDir = path.join(worktreesRoot, id);
+        fs.mkdirSync(path.join(worktreeDir, 'tasks', id), { recursive: true });
+        const status = makeCompleteStatus(id, `task/${ids.join('-')}`);
+        status.worktree = true;
+        writeTaskStatus(tasksRoot, id, status);
+    }
+    if (options.fileBody !== undefined) fs.writeFileSync(path.join(worktreesRoot, 'task-a', 'tasks', 'task-a', 'pr-body.md'), options.fileBody);
+    const fakeBins = path.join(dir, 'fake-bins');
+    const fakeGitDir = path.join(fakeBins, 'git-bin');
+    fs.mkdirSync(fakeBins, { recursive: true });
+    fs.mkdirSync(fakeGitDir, { recursive: true });
+    setupFakeGit(fakeGitDir);
+    setupFakeCliTools(fakeBins);
+    const currentBranchPath = path.join(dir, 'current-branch.txt');
+    fs.writeFileSync(currentBranchPath, `task/${ids.join('-')}\n`);
+    const payloadPath = path.join(dir, 'update.json');
+    const result = runNodeInline([
+        "import { main } from './src/orchestrator/main.ts';",
+        `process.argv = ['node', 'canon', ${ids.map(id => `'${id}'`).join(', ')}, '--pr'];`,
+        "main().catch(err => { console.error(err); process.exit(1); });",
+    ].join('\n'), {
+        ...process.env,
+        PATH: `${fakeGitDir}${path.delimiter}${fakeBins}${path.delimiter}${process.env.PATH ?? ''}`,
+        CANON_TASKS_DIR_OVERRIDE: tasksRoot,
+        CANON_WORKTREES_ROOT: worktreesRoot,
+        FAKE_GIT_LOG: path.join(dir, 'git.log'),
+        FAKE_GIT_CURRENT_BRANCH: currentBranchPath,
+        FAKE_GIT_REMOTE_BRANCH: `task/${ids.join('-')}`,
+        FAKE_GIT_REMOTE_EXISTS: '1',
+        FAKE_GIT_TASK_BRANCH: `task/${ids.join('-')}`,
+        FAKE_GH_PR_NUMBER: '88',
+        FAKE_GH_PR_URL: 'https://github.com/x/y/pull/88',
+        FAKE_GH_UPDATE_PAYLOAD: payloadPath,
+        ...(options.canonBody !== undefined ? { CANON_PR_BODY: options.canonBody } : {}),
+        ...(options.fail ? { FAKE_GH_PR_UPDATE_FAIL: '1', FAKE_GH_PR_UPDATE_ERROR: options.fail } : {}),
+    });
+    return { result, payloadPath, tasksRoot, worktreesRoot, ids };
+}
+
+void test('main --pr existing PR body gives CANON_PR_BODY precedence with placeholders expanded', () => {
+    withTempDir('run-task-existing-pr-canon-body-', dir => {
+        const { result, payloadPath } = runExistingPrBodyCase(dir, { fileBody: 'file body', canonBody: 'Label $LABEL / $TITLE' });
+        assert.equal(result.status, 0, result.stderr);
+        const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')) as { body: string };
+        assert.equal(payload.body, 'Label task-a / task-a');
+    });
+});
+
+void test('main --pr existing PR body treats an empty CANON_PR_BODY as unset', () => {
+    withTempDir('run-task-existing-pr-empty-canon-body-', dir => {
+        const { result, payloadPath } = runExistingPrBodyCase(dir, { fileBody: 'file body', canonBody: '' });
+        assert.equal(result.status, 0, result.stderr);
+        const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')) as { body: string };
+        assert.equal(payload.body, 'file body');
+    });
+    withTempDir('run-task-existing-pr-empty-canon-body-fallback-', dir => {
+        const { result, payloadPath } = runExistingPrBodyCase(dir, { canonBody: '' });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /body left unchanged \(pr-body\.md not found\)/);
+        assert.equal(fs.existsSync(payloadPath), false);
+    });
+});
+
+void test('main --pr existing PR body fallback leaves missing and stub bodies unchanged', () => {
+    for (const [name, fileBody, reason] of [['missing', undefined, 'pr-body.md not found'], ['stub', fs.readFileSync(path.join(process.cwd(), '.canon/templates/pr-body.md'), 'utf8'), 'stub template']] as const) {
+        withTempDir(`run-task-existing-pr-fallback-${name}-`, dir => {
+            const { result, payloadPath, tasksRoot } = runExistingPrBodyCase(dir, { fileBody });
+            assert.equal(result.status, 0, result.stderr);
+            assert.match(result.stdout, /Existing PR: #88/);
+            assert.match(result.stdout, /body left unchanged/);
+            assert.match(result.stdout, new RegExp(reason));
+            assert.equal(fs.existsSync(payloadPath), false);
+            assert.equal(fs.readFileSync(path.join(tasksRoot, 'task-a', '.pr-number'), 'utf8'), '88');
+        });
+    }
+});
+
+void test('main --pr existing bundled PR body is left unchanged', () => {
+    withTempDir('run-task-existing-pr-bundle-fallback-', dir => {
+        const { result, payloadPath, tasksRoot, ids } = runExistingPrBodyCase(dir, { bundle: true, fileBody: 'single task body' });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /body left unchanged \(bundle:/);
+        assert.equal(fs.existsSync(payloadPath), false);
+        for (const id of ids) assert.equal(fs.readFileSync(path.join(tasksRoot, id, '.pr-number'), 'utf8'), '88');
+    });
+});
+
+void test('main --pr existing PR PATCH failure pins the PR number before failing', () => {
+    withTempDir('run-task-existing-pr-patch-failure-', dir => {
+        const { result, tasksRoot } = runExistingPrBodyCase(dir, { fileBody: 'populated body', fail: 'HTTP 422 boom' });
+        assert.notEqual(result.status, 0);
+        assert.match(`${result.stdout}\n${result.stderr}`, /#88/);
+        assert.match(`${result.stdout}\n${result.stderr}`, /HTTP 422 boom/);
+        assert.equal(fs.readFileSync(path.join(tasksRoot, 'task-a', '.pr-number'), 'utf8'), '88');
     });
 });
 
@@ -1360,7 +1510,7 @@ void test('main --pr at human_review is idempotent when an open PR already exist
         });
 
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
+        assert.match(result.stdout, /Existing PR: #88 \(https:\/\/github\.com\/x\/y\/pull\/88\)/);
         assert.doesNotMatch(result.stdout, /TASK COMPLETE — already past human_review/);
         // Codex P1 on release PR #82: see complete-phase test above for full
         // rationale — push must run even when an open PR is detected.
@@ -1413,7 +1563,7 @@ void test('main --pr does NOT match an open PR on the wrong base (Codex P2 on re
         // Note: we don't assert status === 0 because the test doesn't fully
         // wire the push/PR-create happy path (we only care about the
         // idempotency-check branch). The key assertion is the negative one.
-        assert.doesNotMatch(result.stdout, /Existing draft PR: #99/);
+        assert.doesNotMatch(result.stdout, /Existing PR: #99/);
     });
 });
 
@@ -1469,7 +1619,7 @@ void test('main --pr at human_review with dirty allowed files is idempotent when
         // canon prints the URL, and exits 0. Pre-fix this exited 1 with the
         // create-call "PR already exists" stderr propagated up.
         assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Existing draft PR: #94 \(https:\/\/github\.com\/x\/y\/pull\/94\)/);
+        assert.match(result.stdout, /Existing PR: #94 \(https:\/\/github\.com\/x\/y\/pull\/94\)/);
         // The commit + push must still happen for QA artifacts to reach origin
         // before the PR-exists branch returns.
         const gitLog = fs.readFileSync(path.join(dir, 'git.log'), 'utf8');

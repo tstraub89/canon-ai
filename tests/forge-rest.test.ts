@@ -2,7 +2,8 @@ import test from 'node:test';
 import { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { lookupPRByBranch, readPR, mergePR, readAllowedMergeMethods, parseAllowedMergeMethods, createDraftPR, commitSubjectsBody, parseRemoteHost, setGhRunnerForTest, setGitLogRunnerForTest, setOriginUrlReaderForTest } from '../src/orchestrator/forge.js';
+import path from 'node:path';
+import { lookupPRByBranch, readPR, mergePR, readAllowedMergeMethods, parseAllowedMergeMethods, createDraftPR, updatePRBody, commitSubjectsBody, parseRemoteHost, setGhRunnerForTest, setGitLogRunnerForTest, setOriginUrlReaderForTest } from '../src/orchestrator/forge.js';
 import type { CommandResult } from '../src/orchestrator/types.js';
 
 function result(stdout: string, ok = true, stderr = ''): CommandResult { return { ok, stdout, stderr }; }
@@ -35,6 +36,7 @@ function exerciseForgeCalls(): void {
     mergePR(7, 'squash');
     readAllowedMergeMethods();
     createDraftPR({ base: 'main', head: 'task/x', title: 'Task', body: 'Body' });
+    updatePRBody(7, 'Body');
 }
 
 beforeEach(() => setOriginUrlReaderForTest(() => result('', false, 'no origin')));
@@ -124,6 +126,25 @@ void test('forge draft PR create sends a typed REST payload and returns the API 
     } finally { setGhRunnerForTest(null); }
 });
 
+void test('forge PR body update sends only body and cleans its temporary payload on success and failure', () => {
+    let argv: string[] = [];
+    let payload: unknown;
+    let payloadPath = '';
+    setGhRunnerForTest(args => { argv = args; payloadPath = args[args.indexOf('--input') + 1] ?? ''; payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8')); return result('{}'); });
+    try {
+        assert.deepEqual(updatePRBody(7, 'Updated body'), { ok: true });
+        assert.deepEqual(argv.slice(0, 4), ['api', '-X', 'PATCH', 'repos/{owner}/{repo}/pulls/7']);
+        assert.equal(argv[4], '--input');
+        assert.deepEqual(Object.keys(payload as Record<string, unknown>), ['body']);
+        assert.deepEqual(payload, { body: 'Updated body' });
+        assert.equal(fs.existsSync(path.dirname(payloadPath)), false);
+
+        setGhRunnerForTest(args => { payloadPath = args[args.indexOf('--input') + 1] ?? ''; return result('', false, 'HTTP 422'); });
+        assert.deepEqual(updatePRBody(7, 'Updated body'), { ok: false, stderr: 'HTTP 422' });
+        assert.equal(fs.existsSync(path.dirname(payloadPath)), false);
+    } finally { setGhRunnerForTest(null); }
+});
+
 void test('commit-subject body fallback lists origin/base..branch and pins the body text', () => {
     let args: string[] = [];
     setGitLogRunnerForTest((...next) => { args = next; return result('first change\nsecond change\n'); });
@@ -154,7 +175,7 @@ void test('forge passes the parsed origin host to every REST call', async t => {
         setOriginUrlReaderForTest(() => result(origin));
         const { apiCalls, authCalls } = stubGh(['github.com', 'ghe.example']);
         exerciseForgeCalls();
-        assert.equal(apiCalls.length, 5);
+        assert.equal(apiCalls.length, 6);
         if (expectedHost) {
             assert.ok(apiCalls.every(argv => argv[0] === 'api' && argv[1] === '--hostname' && argv[2] === expectedHost), origin);
             assert.deepEqual(authCalls, [['auth', 'token', '--hostname', expectedHost]]);
@@ -181,7 +202,7 @@ void test('forge gates --hostname on gh auth and normalises github.com subdomain
         setOriginUrlReaderForTest(() => result(origin));
         const { apiCalls, authCalls } = stubGh([...authHosts]);
         exerciseForgeCalls();
-        assert.equal(apiCalls.length, 5);
+        assert.equal(apiCalls.length, 6);
         for (const argv of apiCalls) {
             if (expectedHost) assert.deepEqual(argv.slice(0, 3), ['api', '--hostname', expectedHost], origin);
             else assert.ok(argv[0] === 'api' && !argv.includes('--hostname'), origin);
@@ -203,7 +224,8 @@ void test('forge host probe never exposes the auth token in results or output', 
     const merge = mergePR(7, 'squash');
     const settings = readAllowedMergeMethods();
     const created = createDraftPR({ base: 'main', head: 'task/x', title: 'Task', body: 'Body' });
-    const exposed = JSON.stringify({ apiCalls, lookup, read, merge, settings, created, consoleOutput });
+    const updated = updatePRBody(7, 'Body');
+    const exposed = JSON.stringify({ apiCalls, lookup, read, merge, settings, created, updated, consoleOutput });
     assert.deepEqual(authCalls, [['auth', 'token', '--hostname', 'ghe.example']]);
     assert.equal(exposed.includes(FAKE_TOKEN), false);
     for (const capture of captures) capture.mock.restore();

@@ -18,7 +18,7 @@ export const RUN_USAGE = [
     '  --interactive, -I   Open interactive agent sessions',
     '  --step, -1          Run one phase then stop',
     '  --expect <phase>    Assert current phase before running',
-    '  --pr                At human_review: push branch and open a draft PR (requires gh).',
+    '  --pr                At human_review: push branch and open a draft PR, or refresh an existing PR body (requires gh).',
     "                      First pushes canon's own unpushed scaffold/telemetry commits on <base> to origin",
     '                      (creating origin/<base> if missing); any other unpushed <base> commit blocks.',
     '                      Auto-commit allow-list: tasks/<id>/**, PIPELINE_TELEMETRY_FILES, and',

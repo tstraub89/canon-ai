@@ -1275,23 +1275,9 @@ function createDraftPRForTask(taskIds: string[], branchName: string): void {
 }
 
 export function formatExistingPRMessage(prNum: number, prUrl: string): string {
-    return `Existing draft PR: #${prNum} (${prUrl})`;
+    return `Existing PR: #${prNum} (${prUrl})`;
 }
 
-/**
- * Idempotent `--pr` at `human_review`: if origin already has an open PR for
- * this branch/base, print its URL; otherwise create the draft PR. Both
- * `human_review` paths (clean-tree retry and dirty-tree commit-then-create)
- * funnel through here so a re-run of `canon run <id> --pr` after the PR has
- * been opened can reuse the existing PR without treating a create response as an error.
- *
- * The 1.2.0 changelog claimed `--pr` was idempotent at `human_review`, but
- * only the clean-tree retry branch actually had the existing-PR check
- * (issue #72's fix targeted only the `complete` and clean-tree paths). The
- * dirty-tree path went straight to `createDraftPRForTask` and died on the
- * `gh` exit when GP rebuilt task artifacts on an already-PR'd branch (1.3.0
- * failure mode #10).
- */
 function sidecarPathFor(taskId: string, taskDir: string = taskDirFor(taskId)): string {
     return path.join(taskDir, '.pr-number');
 }
@@ -1307,6 +1293,18 @@ function recordPinnedPRNumber(taskIds: string[], prNum: number): void {
     }
 }
 
+/**
+ * Idempotent `--pr`: create the draft PR, or reuse the open PR for this
+ * branch/base and refresh its body. Every `--pr` path must go through here
+ * rather than calling `createDraftPRForTask` directly, which fails when the PR
+ * already exists.
+ *
+ * The refreshed body comes from a non-empty `CANON_PR_BODY` or a populated
+ * single-task `pr-body.md` and replaces GitHub-side edits. With only fallback
+ * content, or a bundle without `CANON_PR_BODY`, the existing body is unchanged.
+ * The PR number is pinned before the refresh so a failed update still leaves it
+ * recorded for `--ship`.
+ */
 function reportOrCreatePR(taskIds: string[], branchName: string, cwd: string): void {
     if (!ghAvailable) die('--pr requires the gh CLI, but it is not available.');
     const baseBranch = splitGit.getBaseBranch(taskIds);
@@ -1318,11 +1316,30 @@ function reportOrCreatePR(taskIds: string[], branchName: string, cwd: string): v
         warn(`Could not check shared telemetry doc drift: ${affected.stderr}`);
     }
     const openPR = findOpenPRNumber(branchName, baseBranch);
-    let prNum: number;
     if (openPR !== null) {
         const prUrl = lookupPRUrl(openPR);
         info(formatExistingPRMessage(openPR, prUrl));
-        prNum = openPR;
+        recordPinnedPRNumber(taskIds, openPR);
+        const title = getTitle(splitState.readStatus(taskIds[0]));
+        let body = resolveCanonPrBody(taskIds, title);
+        let source = 'CANON_PR_BODY';
+        if (body === null) {
+            const qaBody = resolveQaPrBody(taskIds, cwd);
+            if (qaBody.kind === 'fallback') {
+                info(`Existing PR #${openPR} body left unchanged (${qaBody.reason}).`);
+            } else {
+                body = fs.readFileSync(qaBody.path, 'utf8');
+                source = qaBody.path;
+            }
+        }
+        if (body !== null) {
+            const updated = splitForge.updatePRBody(openPR, body);
+            if (!updated.ok) {
+                die(`Failed to update body of PR #${openPR}: ${updated.stderr || 'unknown error'}`);
+                return;
+            }
+            info(`Updated PR #${openPR} body from ${source}.`);
+        }
     } else {
         createDraftPRForTask(taskIds, branchName);
         const createdPR = findOpenPRNumber(branchName, baseBranch);
@@ -1332,12 +1349,9 @@ function reportOrCreatePR(taskIds: string[], branchName: string, cwd: string): v
                 `Re-run --pr so canon can pin pr.number before --ship.`,
             );
             return;
-        } else {
-            prNum = createdPR;
         }
+        recordPinnedPRNumber(taskIds, createdPR);
     }
-
-    recordPinnedPRNumber(taskIds, prNum);
 }
 
 function parseOriginRepoSlug(remoteUrl: string): string | null {

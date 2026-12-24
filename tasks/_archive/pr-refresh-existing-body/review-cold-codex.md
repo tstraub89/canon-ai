@@ -1,0 +1,1 @@
+No actionable defects were found in the diff. The test suite had one failure in the unchanged shutdown-signal test (`run-task-signals.test.ts`); the remaining 2,527 tests passed.
