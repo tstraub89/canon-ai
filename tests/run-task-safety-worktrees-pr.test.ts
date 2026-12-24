@@ -802,6 +802,7 @@ void test('runImplementPhase writes metrics and task artifacts only in the workt
         writeExecutable(fakeBins, 'codex', [
             'if [ "${1:-}" = "exec" ]; then',
             `  mkdir -p tasks/${taskId}`,
+            '  printf "%s\\n" "implementation" >> initial-fixture.txt',
             `  printf "%s\\n" "worktree handoff" > tasks/${taskId}/handoff.md`,
             'fi',
             'exit 0',

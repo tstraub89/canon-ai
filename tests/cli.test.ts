@@ -3191,8 +3191,8 @@ void test('mergeHeaderOnly: refreshes canon header, preserves project rows byte-
         '> NEW intro from updated canon template.',
         '> Tokens reframed for the next version.',
         '',
-        '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort |',
-        '|---|---|---|---|---|---|---|---|---|---|',
+        '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort | Health |',
+        '|---|---|---|---|---|---|---|---|---|---|---|',
     ].join('\n');
 
     const projectRowsTail = '\n| 2026-05-01T10:00:00Z | foo | implement | codex | gpt-5.4-mini | 1 | 22s | 5234 | ok |\n| 2026-05-01T10:01:00Z | foo | code_review | claude | sonnet | 1 | 18s | 4112 | ok |\n';
@@ -3207,7 +3207,7 @@ void test('mergeHeaderOnly: refreshes canon header, preserves project rows byte-
 
     const merged = mergeHeaderOnly(template, project);
     assert.ok(merged);
-    assert.match(merged, /Status \| Effort \|/);
+    assert.match(merged, /Status \| Effort \| Health \|/);
     assert.ok(merged.includes('NEW intro from updated canon template.'), 'new header content present');
     assert.ok(!merged.includes('OLD intro before the refresh.'), 'old header content removed');
     assert.ok(merged.endsWith(projectRowsTail), 'project rows preserved byte-for-byte (tail unchanged)');
@@ -3294,8 +3294,8 @@ void test('runUpgrade: header-only sync refreshes telemetry header + preserves r
                 '',
                 '> NEW header from this canon release.',
                 '',
-                '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort |',
-                '|---|---|---|---|---|---|---|---|---|---|',
+                '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort | Health |',
+                '|---|---|---|---|---|---|---|---|---|---|---|',
             ].join('\n');
             fs.writeFileSync(tmplPath, newHeader);
 
@@ -3306,10 +3306,10 @@ void test('runUpgrade: header-only sync refreshes telemetry header + preserves r
                 '',
                 '> OLD header.',
                 '',
-                '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status |',
-                '|---|---|---|---|---|---|---|---|---|',
+                '| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort |',
+                '|---|---|---|---|---|---|---|---|---|---|',
             ].join('\n');
-            const adopterRows = '\n| 2026-04-30T09:00:00Z | task-a | implement | codex | x | 1 | 12s | 9000 | ok |\n| 2026-04-30T09:01:00Z | task-a | code_review | claude | y | 1 | 8s | 5100 | ok |\n';
+            const adopterRows = '\n| 2026-04-30T09:00:00Z | task-a | implement | codex | x | 1 | 12s | 9000 | ok | high |\n| 2026-04-30T09:01:00Z | task-a | code_review | claude | y | 1 | 8s | 5100 | ok | medium |\n';
             fs.writeFileSync(projectPath, oldHeader + adopterRows);
 
             const canonDir = path.join(projectDir, '.canon');
@@ -3324,7 +3324,7 @@ void test('runUpgrade: header-only sync refreshes telemetry header + preserves r
             assert.ok(upgraded.includes(rel), 'telemetry file should be upgraded');
             const written = fs.readFileSync(projectPath, 'utf8');
             assert.ok(written.includes('NEW header from this canon release.'), 'new header landed');
-            assert.match(written, /Status \| Effort \|/);
+            assert.match(written, /Status \| Effort \| Health \|/);
             assert.ok(!written.includes('OLD header.'), 'old header replaced');
             assert.ok(written.endsWith(adopterRows), 'adopter rows preserved verbatim');
         });

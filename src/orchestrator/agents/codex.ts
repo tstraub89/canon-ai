@@ -5,7 +5,7 @@ import { getCodexConfig } from '../policy.js';
 import { AgentSessionError } from './errors.js';
 import { REPO_ROOT } from '../env.js';
 import { die, info, warn } from '../cli.js';
-import { recordMetric } from '../metrics.js';
+import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { runCommandOrDie } from '../git.js';
 import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { formatLiveTick, streamProcess } from './stream.js';
@@ -46,6 +46,7 @@ export async function runCodex(
     let status: 'ok' | 'failed' = 'ok';
     let tokens: number | undefined;
     let sessionId: string | null = null;
+    const health = createSessionHealthTally();
 
     const effortFlag = ['-c', `model_reasoning_effort=${effort}`];
 
@@ -83,8 +84,8 @@ export async function runCodex(
             let event: {
                 type?: string;
                 thread_id?: string;
-                item?: { type?: string; text?: string; name?: string };
-                usage?: { input_tokens?: number; output_tokens?: number };
+                item?: { type?: string; text?: string; name?: string; id?: string; command?: string };
+                usage?: { input_tokens?: number; output_tokens?: number; reasoning_output_tokens?: number };
             };
             try { event = JSON.parse(line) as typeof event; } catch { return; }
             const tick = formatLiveTick(event);
@@ -94,6 +95,9 @@ export async function runCodex(
             } else if (event.type === 'turn.completed' && event.usage) {
                 tokenTotal += (event.usage.input_tokens ?? 0) + (event.usage.output_tokens ?? 0);
                 sawUsage = true;
+                health.addReasoning(event.usage.reasoning_output_tokens);
+            } else if ((event.type === 'item.started' || event.type === 'item.completed') && event.item?.type === 'command_execution') {
+                health.command(event.item.id ?? null, event.item.command);
             } else if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) {
                 displayChunks.push(event.item.text);
             }
@@ -133,12 +137,14 @@ export async function runCodex(
             ...result,
             sessionId,
             text: displayChunks.join('\n\n'),
+            health: health.snapshot(),
         };
     } catch (err) {
         status = 'failed';
         throw err;
     } finally {
-        if (metricsContext) recordMetric({ ...metricsContext, agent: 'codex', model, effort, durationMs: Date.now() - startMs, status, tokens });
+        if (metricsContext) recordMetric({ ...metricsContext, agent: 'codex', model, effort, durationMs: Date.now() - startMs,
+            status, tokens, health: interactive ? undefined : health.snapshot() });
     }
 }
 
@@ -256,7 +262,7 @@ export const codexBackend: AgentBackend = {
         const result = await runCodex(request.prompt, request.interactive, request.resumeId,
             cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume);
         return { backend: codexBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
-            capturedStdout: result.capturedStdout, text: result.text };
+            capturedStdout: result.capturedStdout, text: result.text, health: result.health };
     },
     coldReview(request) {
         const cfg = codexBackend.resolveConfig(request.phase, request.tasks);

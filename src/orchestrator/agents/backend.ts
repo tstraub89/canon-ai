@@ -1,5 +1,5 @@
 import { roleBackendId, type AgentRole, type AgentBackendId, type PipelinePhase, type RoleAssignment } from '../../lib/pipeline-policy.js';
-import type { TaskContext } from '../types.js';
+import type { SessionHealth, TaskContext } from '../types.js';
 import { claudeBackend } from './claude.js';
 import { codexBackend } from './codex.js';
 import { agyBackend } from './agy.js';
@@ -23,6 +23,7 @@ export type AgentRunResult = {
     exitCode: number | null;
     capturedStdout: string;
     text: string;
+    health?: SessionHealth;
 };
 export type ColdReviewRequest = {
     role: AgentRole;

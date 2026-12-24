@@ -83,13 +83,13 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | Task quality log | `src/orchestrator/quality-log.ts` | Fail-soft QA row writer plus exported `CANON_LOG_HEADERS` / `locateLogTable` detection helpers used by `canon doctor` |
 | Canon snapshot | `src/orchestrator/canon-snapshot.ts` | Records and compares the canon-ai git snapshot governing a run; used for provenance stamping |
 | Markdown table parser | `src/orchestrator/markdown-table.ts` | Parses markdown tables including escaped-pipe cells; used by handoff and spec parsers |
-| Header-only table merge | `src/lib/markdown-table.ts` | `mergeHeaderOnly`; used by `canon upgrade` and `metrics.ts` to widen pre-Effort metrics headers |
+| Header-only table merge | `src/lib/markdown-table.ts` | `mergeHeaderOnly`; used by `canon upgrade` and `metrics.ts` to widen older metrics headers |
 | done.md Follow-ups parser | `src/orchestrator/followups.ts` | Parses and classifies `## Follow-ups`; used by the QA phase gate and `--ship` listing |
 | Prompt rendering | `src/orchestrator/prompts/render.ts` | Mustache rendering with LLM-safe escape-disable; consumed by `src/orchestrator/prompts/index.ts` |
 | Prompt startup constants | `src/orchestrator/prompts/helpers.ts` | Startup and headless strings for Claude, Codex and agy, `implementationStartup(provider)`, `PHASE_ARTIFACT_COMPLETION`, `toResumePrompt()`, `makePromptArgSafe()` (NUL-byte escaping for prompt args) |
 | Agent stream handler | `src/orchestrator/agents/stream.ts` | Child process stdout/stderr muxer with stall detection and graceful kill; shared by `claude.ts` and `codex.ts` |
 | Scaffold destination safety | `src/lib/scaffold-paths.ts` | Rejects symlinks in init/upgrade destination paths before writes, including dangling links and parent directories |
-| Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort); widens stale headers on the next row write |
+| Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort, session health); widens stale headers on the next row write |
 | Telemetry fold on ship | `src/orchestrator/telemetry-fold.ts` | Folds fragments into `docs/pipeline-invocations.md`, `docs/task-quality-log.md` and `docs/lessons-learned.md` |
 | Gemini cold-review scope | `src/orchestrator/phases/code-review.ts`, `src/orchestrator/git.ts`, `src/orchestrator/prompts/index.ts` | Resolves the merge base for full scope, renders the pinned range, and writes neutral round records and raw Gemini findings |
 | Review archive | `src/orchestrator/review-archive.ts` | Archives prior `review.md` and cold-Codex runs before re-scaffold |
@@ -142,6 +142,7 @@ These must stay current — the pipeline reads the protected `docs/*` corpus at 
 | Pipeline policy table tests | `tests/pipeline-policy.test.ts` | Tier, sizing, model matrix, loop caps |
 | Handoff/git porcelain parser | `tests/run-task-parse-porcelain.test.ts` | Edge cases for git status parsing |
 | Handoff validation logic | `tests/run-task-validation.test.ts` | `validateHandoff()` cases |
+| Implement change gate and recovery | `tests/implement-change-gate.test.ts` | Real Git fixtures cover first passes, reroutes, bundle rules, and printed recovery commands |
 | Shared run-context resolver tests | `tests/run-context.test.ts` | Orphaned-worktree, PID fallback (CASE C/D), launch-window, EPERM |
 | `canon watch` command tests | `tests/watch.test.ts` | Attach/idle branches, grace re-read, launch-window wait, `--until`, `--timeout`, read-failure, summary-line format |
 | Docs refs validator | `scripts/docs-refs-check.mjs` | Markdown reference gate; run via `npm run docs-refs-check` |

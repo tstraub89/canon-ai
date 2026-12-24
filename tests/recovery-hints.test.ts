@@ -12,6 +12,20 @@ type HintSite =
 const HINT_PATTERN = /--reroute|reset-code-review|reset-spec-review|canon task accept/;
 const HINT_SITES: readonly HintSite[] = [
   {
+    file: 'src/orchestrator/phases/implement.ts',
+    snippet: 'const acceptCommand =',
+    kind: 'actionable',
+    covers: [
+      { state: 'empty clean branch', test: 'change-gate accept hint: empty branch with a clean tree accepts with --force' },
+      { state: 'clean reroute with commits', test: 'change-gate accept hint: reroute branch with commits and a clean tree accepts without --force' },
+      { state: 'reroute with commits and uncommitted files', test: 'change-gate accept hint: reroute branch with commits and dirty files outside Affected Files accepts after discarding them' },
+      { state: 'reroute with unresolvable base and uncommitted files', test: 'change-gate accept hint: reroute with an unresolvable base and dirty files accepts with --force after discarding them' },
+      { state: 'clean reroute with commits and a missing stored base', test: 'change-gate accept hint: clean reroute with commits and no stored base_branch accepts with --force' },
+      { state: 'clean bundle reroute with commits and a missing secondary stored base', test: 'change-gate accept hint: clean reroute with commits and a secondary missing base_branch accepts with --force' },
+      { state: 'linked worktree reroute with commits and tracked task edits only', test: 'red-first: the printed unforced accept succeeds in a linked worktree with tracked task edits' },
+    ],
+  },
+  {
     file: 'src/orchestrator/main.ts',
     snippet: "        splitCli.die(`Reroute must name every task of a shared-branch bundle: ${shared}. Nothing was changed. Name every bundle task in one reroute: canon run ${allIds.join(' ')} --reroute`);",
     kind: 'actionable',
@@ -899,6 +913,7 @@ void test('spec_gap fix hint in a bundle names a heading only for the spec_gap t
   fs.appendFileSync(path.join(tasks, 'gap-a/spec.md'), '\n## Amendment Round 2\n\nFixture amendment.\n');
   const command = emitted.output.match(/canon run gap-a ok-b --reroute/)?.[0];
   assert.ok(command, emitted.output);
+  fs.appendFileSync(path.join(cwd, 'seed.txt'), 'amendment implementation\n');
   const result = runPrinted(command, cwd, tasks, 'gap-a', 'implement', ['gap-a', 'ok-b']);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(((endStatus(tasks, 'gap-a').phases) as Record<string, { status: string }>).implement.status, 'done');

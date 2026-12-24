@@ -47,7 +47,7 @@ The thesis: LLMs are excellent at writing code and bad at four specific things â
 | **Worktree** | A separate git working tree (and branch) for a task, isolating its edits from the supervising orchestrator's view. Default-on; opt-out is a per-task flag. |
 | **Review loop** | Automatic return to `implement` (or `spec`/`spec_review` revision) when a review returns `changes_requested` or `needs_re_review`; capped by the auto-block. |
 | **Reroute** | Human-initiated `canon run <id> --reroute`: after an `## Amendment` section is appended to `spec.md`, resets a task that has begun implementation (full tier re-enters at `spec_review`, fast tier at `implement`). |
-| **Auto-block** | The orchestrator marks the current phase `blocked`, records an escalation, and stops (`canon watch` reason `auto_block`). Triggers include a review phase reaching its loop cap (size-aware default, or `MAX_REVIEW_LOOPS` when set), failed pre-flights, and agent-session failures. Requires manual intervention to resume. |
+| **Auto-block** | The orchestrator marks the current phase `blocked`, records an escalation, and stops (`canon watch` reason `auto_block`). Triggers include a review phase reaching its loop cap (size-aware default, or `MAX_REVIEW_LOOPS` when set), failed pre-flights, implement sessions with no qualifying Affected File changes, and agent-session failures. Requires manual intervention to resume. |
 | **Provider** | Who holds the pipeline roles: `mixed` (default; Claude Code authors, plans, reviews, and QAs, while Codex CLI reviews specs, implements, and supplies the cold code-review lens), `gemini` (the same role split with Gemini via agy in the Codex roles), or `claude` (every role on Claude Code). Set via `CANON_PROVIDER`; pinned per task at creation, changed with `canon task set <id> provider <mixed\|claude\|gemini>`. |
 | **Operator** | The human running `canon`, usually through a Conversational Claude session; the "Human" role in `AGENTS.md`. |
 | **Conversational Claude** | The Claude session the human chats with directly. Writes specs, invokes the pipeline, monitors progress. Distinct from pipeline Claude sessions, which the orchestrator spawns for plan / review / QA. |
@@ -77,9 +77,9 @@ The thesis: LLMs are excellent at writing code and bad at four specific things â
 ### Flow 3: Recover from a stuck pipeline
 
 1. Pipeline halts (auto-block, agent-session failure, manual Ctrl+C, or unexpected error). For an agent-session failure (the phase is parked `blocked` with the failure in `escalations`), fix the cause (auth, budget, network) and skip to step 4; no reset is needed.
-2. Human inspects `tasks/<id>/status.json` and the latest artifact written.
-3. Resolve manually: reset the relevant phase via `canon task phase <id> <phase> pending`; for a `spec_review` auto-block use `canon task reset-spec-review <id>`, or for `code_review` use `canon task reset-code-review <id>` (both mark the predecessor `spec` / `implement` done, accepting it as-is for re-review, archive the prior review, zero loop counters, and preserve lifetime `iterations_total`; raise the cap instead to run the deferred revision); or escalate to a human reroute.
-4. Re-run `canon run <id>`. The orchestrator picks up from the new phase state.
+2. Human inspects `tasks/<id>/status.json` and the latest artifact written. For an implement change-gate block, check the handoff's Blockers and follow the printed command for a fresh run or for accepting the result.
+3. For other stops that need a phase reset, use `canon task phase <id> <phase> pending`. For a review loop-cap block, `canon task reset-spec-review <id>` or `canon task reset-code-review <id>` accepts the predecessor for re-review, archives the prior review and zeroes the loop counters. Lifetime `iterations_total` is preserved. Raise the cap to run the deferred revision, or use a human reroute when the spec needs an amendment after implementation has begun.
+4. Re-run `canon run <id>` with any flags printed for the recovery. The orchestrator starts from the current phase.
 
 ### Flow 4: Self-improvement (canon-on-canon)
 

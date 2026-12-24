@@ -1263,8 +1263,9 @@ void test('runColdCodexReview records one successful metric row with usage and r
             assert.match(codexRows[0]?.[6] ?? '', /^\d+\.\d+s$/);
             assert.equal(codexRows[0]?.[7], '7');
             assert.equal(codexRows[0]?.[8], 'ok');
-            assert.equal(codexRows[0]?.length, 10);
+            assert.equal(codexRows[0]?.length, 11);
             assert.equal(codexRows[0]?.[9], 'high');
+            assert.equal(codexRows[0]?.[10], '-');
             assert.equal(claudeRows[0]?.[9], 'medium');
         });
     } finally {
@@ -1294,8 +1295,9 @@ void test('runColdCodexReview records one failed metric row for an incomplete st
             const rows = readMetricRows(metricsFile);
             assert.equal(rows.length, 1);
             assert.equal(rows[0]?.[8], 'failed');
-            assert.equal(rows[0]?.length, 10);
+            assert.equal(rows[0]?.length, 11);
             assert.equal(rows[0]?.[9], 'high');
+            assert.equal(rows[0]?.[10], '-');
             assert.equal(rows.filter(row => row[8] === 'ok').length, 0);
         });
     } finally {
@@ -1324,8 +1326,9 @@ void test('runColdCodexReview records one failed metric row for invalid effort w
             const rows = readMetricRows(metricsFile);
             assert.equal(rows.length, 1);
             assert.equal(rows[0]?.[8], 'failed');
-            assert.equal(rows[0]?.length, 10);
+            assert.equal(rows[0]?.length, 11);
             assert.equal(rows[0]?.[9], 'ultra');
+            assert.equal(rows[0]?.[10], '-');
             assert.equal(rows.filter(row => row[8] === 'ok').length, 0);
         });
     } finally {

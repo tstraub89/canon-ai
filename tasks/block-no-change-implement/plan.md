@@ -314,3 +314,168 @@ Read each row through `CANON_METRICS_FILE_OVERRIDE` and split on unescaped `|`.
 ## Rollback Plan
 
 Revert the PR. No `status.json` field, migration or saved state is added. Metrics rows written with the eleventh cell stay readable under the older header, because fold and `mergeHeaderOnly` don't look at the header.
+
+## Reroute Plan
+
+### Round Scope
+
+This round implements the spec's `## Amendment` (Bugs 1–4, AC-A1 to AC-A10). The amendment covers every open finding in `review-prior-1.md` Round 3: Correctness Bugs 1–3 and Spec Gap 1. Round 1 and Round 2 findings were verified as addressed in Round 3. All original ACs were Met in Round 3 except AC-10, which was Partial because of Spec Gap 1 and is now Bug 4. Steps 1–11 above are implemented at `9e5e1d6` and are not re-planned. Amendment-review nit (Codex, `spec.md:322`): AC-A10's "different session" means a session compatible with the run's provider. Step R2 gets this for free, because `usableSessionId` clears a backend-mismatched slot and returns `null`. AC-A10 needs no extra case.
+
+Worktree state: `HEAD` is `9e5e1d6`. The only uncommitted files are task artifacts. `src/` has no uncommitted work.
+
+- **Exists** (found by search): `checkImplementManifest`, `runImplementPhase`, `enforceImplementChangeGate`, `shouldUseImplementRevision` in `src/orchestrator/phases/implement.ts`. `lintSpecManifestForTasks` and `manifestPreflightMessage` in `src/orchestrator/validation.ts:2092,2103`. `lintSpecManifestForTasks` reads `taskDirFor(taskId)/spec.md`, so it reads the worktree copy once the worktree exists. `usableSessionId` (`src/orchestrator/state.ts:558`), `getStoredSessionId` (`:517`, reads `taskIds[0]`) and `currentLoopReviewRounds` (used by `buildPipelineState`, `src/orchestrator/main.ts:249`). `phaseSessionSlot` in `src/orchestrator/policy.ts` (re-exported). `isEmptyShellCommand` (not exported) in `src/orchestrator/metrics.ts:50`. In `src/task/index.ts`: `runGit` (`:135`), `git()` (`:150`, trims stdout), the accept dirty check (`:893`) and `parsePorcelainPath` (`:1216`, slices 3). The existing `fixture()`, `assertBlocked` and `assertPassed` helpers, and the `manifest pre-flight uses the checked-out task branch with worktree disabled` tests, are in `tests/implement-change-gate.test.ts:17,130,146,511`.
+- **Real path:** `runPhase` (`main.ts:4140`) computes `session = usableSessionId(...)` from the **starting** checkout, then calls `runImplementPhase(state, interactive, session, force)`. Inside it, the order today is: `isRevision` from entry `tasks` → revision-only manifest check → review-loop cap → `commitTaskArtifactsToBase` (first call only) → `ensureBranch` (`git checkout` on `worktree: false`, or worktree creation) → non-revision manifest check (`:205`, Bug 1) → `isRerouted`/`wasImplementInProgress`/`reroute_exempt` from entry `tasks` (`:213-244`, Bug 2) → `taskPhase(..., 'in_progress')` → prompt from entry `state` → `backend.run(resumeId)` → gate. Accept: `taskAccept` → `git(['status','--porcelain=v1','-uall'])` → trimmed → `parsePorcelainPath(line)` → `isPipelineOwnedAcceptPath`.
+- **Callers:** `runImplementPhase` is called from `main.ts:4157` (unchanged; it still passes `session`) and from tests: `tests/run-task-safety-routing.test.ts:1666` (parity rows pass `'previous-session'` for implement `resume`/`reroute` and store no session, so they must now store it; see R6), `:1704` (hallucination rows store `implementer: 'i'` with a matching backend tag, so they are unchanged, per AC-11), `tests/run-task-safety-providers.test.ts:680` and `tests/run-task-safety-worktrees-pr.test.ts:851,890` (pass `null` and store no session, so they are unaffected), and `tests/implement-change-gate.test.ts:65` (`phase({ resumeId })`, see R6). The accept dirty check has one caller, `taskAccept`. Its error contract is unchanged, except that it no longer refuses a tree whose first line is a tracked task artifact. `isEmptyShellCommand` is called only by `createSessionHealthTally`.
+- **Tests that can fail** (red on `9e5e1d6`):
+  - AC-A1: a first worktree pass with no `branch` and an uncommitted malformed `spec.md`. Today `commitTaskArtifactsToBase` commits it and `ensureBranch` creates the worktree before `:205` blocks, so the base tip moves and a branch and worktree exist.
+  - AC-A2: from that state, the re-run reads the worktree's stale malformed copy and blocks again.
+  - AC-A3: the starting branch says pending with no reroute. The entry `tasks` gives `isRerouted=false`, so the first-pass branch diff includes the earlier committed Affected File and the session passes, and the prompt is `promptImplement` rather than a reroute prompt naming `## Amendment Round 2`.
+  - AC-A4: the exemption is read from the starting branch, so the member is gated and its match satisfies the gate. The prompt also asks for its amendment.
+  - AC-A6: `bash -c -- ''` returns the `--` word as the script, so it counts as non-empty.
+  - AC-A7: the first porcelain line ` M tasks/<id>/status.json` is trimmed to `asks/…`, so accept refuses the tree.
+  - AC-A10 "task branch records none": today the passed starting-branch id is forwarded, so `resume` appears in argv. (Not a required red-first case, but it fails today.)
+- **Predicates:**
+  - `sessionId` (snapshot): `null` means fresh. Otherwise it is resumed only under the existing `shouldResume` conditions, re-derived from the snapshot.
+  - Manifest results: empty `[]` means no problem. Non-empty without `--force` blocks. Non-empty with `--force` warns and makes the gate skip exactly those task ids.
+  - Message dedupe compares the whole `manifestPreflightMessage` string. Two failures with different issue text both print.
+  - Porcelain: an empty stdout gives no lines. A line shorter than 3 characters gives `null`, which counts as dirty (unchanged). A first line starting with a space must keep it.
+  - `--` handling: skip exactly one `--` immediately after the `-c` cluster. `bash -c --` with no script word counts as empty (missing word → `''`), as `bash -c` alone does today.
+- **Scope:** every file below is in the original or the amendment Affected Files. `tests/run-task-safety-routing.test.ts` is in the original table ("Same fixture adjustment where needed"). `tests/task-cli.test.ts` and `src/task/index.ts` are in the amendment table. `main.ts` is not touched (AC-A9).
+- **Async/stateful:**
+  - **Ordering:** the snapshot is read after `ensureBranch` and before `taskPhase(..., 'in_progress')`, because `wasImplementInProgress` must see the pre-mark state.
+  - **Ownership:** `readStatus` resolves the active checkout (worktree copy, or the switched main checkout).
+  - **Re-entry:** the dedupe set is module-level, so it is per process, which is per `canon run`.
+  - **Stale state:** the block reason re-reads status and manifest after the session (unchanged; the session may edit them).
+  - **Cancellation:** if canon is stopped between the entry check and `ensureBranch`, nothing has been written.
+
+### Step R1: Manifest pre-flight at entry, re-checked after branch setup (Bug 1)
+
+File: `src/orchestrator/phases/implement.ts`
+
+1. Add a module-level `const printedManifestMessages = new Set<string>();`. In `checkImplementManifest(taskIds, force)`, `warn(message)` only when `printedManifestMessages.has(message)` is false, then add it. Block and exit as today when `!force`. The return value is unchanged.
+2. At the top of `runImplementPhase`, replace `if (isRevision) checkImplementManifest(taskIds, force);` with an unconditional `checkImplementManifest(taskIds, force);`. It must stay before the review-loop cap, `commitTaskArtifactsToBase` and `ensureBranch`, which restores released canon's ordering for first passes. Drop the entry-time `isRevision` const. Pass kind now comes from the snapshot (R2), and the cap check does not use it.
+3. After `ensureBranch`, replace `const manifestFailures = isRevision ? [] : checkImplementManifest(taskIds, force);` with an unconditional `const manifestFailures = checkImplementManifest(taskIds, force);`. In worktree mode it reads the same file as the entry check, so the message is identical and deduped. For `worktree: false` after a switch, it reads the task branch's copy. Gate eligibility uses **only** this post-setup result (spec: "a manifest that was malformed at entry but is valid after branch setup is gated").
+4. The gate-skipped warning stays in the gated-tasks loop, where it is printed once per task per pass. Only non-revision passes reach it.
+
+AC-A5's reverse case (entry malformed, task branch valid, `--force`): the entry check prints the `--force bypass` message, the post-setup result is `[]`, no gate-skipped warning prints, the task is gated, and a no-change session blocks. AC-11: revision passes still run the entry check, as they do today, plus a post-setup check that is identical in worktree mode and so prints nothing new.
+
+### Step R2: One post-setup status snapshot (Bug 2)
+
+File: `src/orchestrator/phases/implement.ts`
+
+Right after the post-setup manifest check, and before `getActiveCwd`/`taskPhase`, build the snapshot:
+
+```ts
+const snapshotTasks: TaskContext[] = tasks.map(t => {
+    const status = readStatus(t.taskId);
+    const loop = currentLoopReviewRounds(status.phases.code_review);
+    return { ...t, status, iterations: loop, iterations_current_loop: loop,
+        iterations_total: status.phases.code_review?.iterations_total ?? status.phases.code_review?.iterations ?? 0,
+        rerouteCount: status.phases.implement?.reroute_count ?? 0 };
+});
+const snapshot: PipelineState = { ...state, tasks: snapshotTasks };
+const sessionId = usableSessionId(taskIds, phaseSessionSlot('implement')!, roleAssignmentFor(state.provider));
+```
+
+Import `currentLoopReviewRounds` and `usableSessionId` from `../state.js`, and `phaseSessionSlot` from `../policy.js`. Mirror `buildPipelineState`'s field derivation, but don't import `main.ts`, because that would create an import cycle. `title` and `specReviewVerdict` are carried over unchanged, since the prompt uses them only for display.
+
+Then derive **everything** below from `snapshot`/`snapshotTasks`/`sessionId`, never from `tasks`/`state`/`resumeId`:
+- `isRevision = shouldUseImplementRevision(snapshotTasks)`, `isRerouted`, `wasImplementInProgress`, `phaseLabel`, `isParkResume`, `isResume` (replace `resumeId !== null` with `sessionId !== null`) and `shouldResume`.
+- The prompt calls (`promptImplementRevisions`, `promptImplementReroute(snapshot, sessionId !== null, …)`, `promptImplementParkResume`, `promptImplementResume`, `promptImplement`) all take `snapshot`. The reroute heading (`## Amendment Round N`) and the exemption come from `snapshotTasks[i].rerouteCount` and `.status` (`prompts/index.ts:500-524`).
+- The gated-tasks loop reads `reroute_exempt` from `snapshotTasks`.
+- `backend.run({ tasks: snapshotTasks, resumeId: shouldResume ? sessionId : null, metricsContext.iteration: snapshotTasks[0].iterations_current_loop, … })`.
+- `enforceImplementChangeGate({ tasks: snapshotTasks, … })` (it uses `tasks[0].iterations_current_loop` for the escalation).
+- The revision block's `autoBlockPhase(..., snapshotTasks[0].iterations_current_loop + 1, …)`.
+
+The `resumeId` parameter stays in the signature (amendment Non-Goal: "The phase may keep receiving a session id from its caller") but is no longer used. Rename it to `_resumeId` if lint flags it as unused, and add a one-line comment that the active checkout's status is authoritative. `primaryStatus`/`worktreeAlreadyCreated` and the review-loop cap stay on the entry state (amendment Non-Goal).
+
+AC-A10: the starting branch records `S1`. If the task branch records none, `usableSessionId` returns `null`, so the run is fresh with no `resume` in argv, and the prompt is the task branch's reroute prompt. If the task branch records `S2` with a `codex` backend tag, `S2` is resumed and `S1` never appears in argv.
+
+### Step R3: `--` after `-c` (Bug 3)
+
+File: `src/orchestrator/metrics.ts`
+
+In `isEmptyShellCommand`, inside the `flags.includes('c')` branch:
+
+```ts
+let script = index + 1;
+if (words[script] === '--') script++;
+return (words[script] ?? '').replace(/["']/g, '').trim() === '';
+```
+
+Nothing else changes.
+
+### Step R4: Accept reads untrimmed porcelain (Bug 4)
+
+File: `src/task/index.ts`, accept's dirty check only (`:893`).
+
+Replace `const dirty = git(['status', '--porcelain=v1', '-uall'], { cwd: gitCwd });` with an inline untrimmed read that keeps `git()`'s error contract:
+
+```ts
+const statusResult = runGit(['status', '--porcelain=v1', '-uall'], { cwd: gitCwd });
+if (statusResult.error) throw new Error(statusResult.error.message);
+if (statusResult.status !== 0) throw new Error((statusResult.stderr ?? '').trim() || 'git status --porcelain=v1 -uall failed');
+const dirty = statusResult.stdout ?? '';
+```
+
+The rest is unchanged. The `filter(line => line.trim() !== '')`, `parsePorcelainPath` and the error text, which prints the untrimmed `line`, all stay as they are. Don't touch `git()`, `parsePorcelainPath` or any other caller (amendment Non-Goals, AC-A9). Note: the per-line filter uses `.trim()` only to test for emptiness, so it doesn't strip anything.
+
+### Step R5: Docs
+
+Files: `docs/pipeline-orchestrator.md`, then `npm run sync-templates` → `templates/docs/pipeline-orchestrator.md`
+
+Only the change-gate paragraph (`docs/pipeline-orchestrator.md:416`): replace "The manifest pre-flight blocks missing or malformed Affected Files before the session unless `--force` is set." Say that implement checks the manifest at phase entry, before it commits the scaffold or sets up the branch, and again on the checkout the agent will use. Either check blocks without `--force`. With `--force`, the gate is skipped, with a warning, for each task whose manifest fails the second check. Don't edit other sections.
+
+### Step R6: Tests
+
+**`tests/implement-change-gate.test.ts`.** Each test below gets its own named test. To prove red, run the new red-first tests (AC-A1, A2, A3, A4, A6 and A7) against `9e5e1d6`'s source: temporarily `git checkout 9e5e1d6 -- <src file>`, run the tests, then restore the file with `git checkout HEAD -- <src file>` plus your edits. An easier route is to keep a copy of your edited file in the scratchpad. Record each failure reason in the handoff. Don't use bare `git stash`.
+
+- **Fixture change** (amendment Affected Files note): `phase({ resumeId })` callers must also store that id. Add a `resumeId` handling in `phase()` that writes `sessions.implementer = resumeId` and `session_backends.implementer = 'codex'` to every member's status before running, unless the test already stored a session. That keeps the existing `resumed …` cases (`:212-300`) resuming.
+- **AC-A1** `red-first: a first worktree pass with a malformed manifest blocks before any git side effect`:
+  - **Setup:** a new worktree-mode fixture variant with `worktree: true`, **no** `branch` in status and the task scaffold committed on `main`. Then overwrite `spec.md` in the main checkout with a malformed table, uncommitted. Assert `git status --porcelain` shows it as ` M` before the run, and record `main`'s tip.
+  - **Run:** `phase()` with no `--force`.
+  - **Assert:** exit 2, implement `blocked`, `main`'s tip unchanged, the `spec.md` edit still uncommitted, `git branch --list task/<id>` empty, no worktree directory and no `git worktree list` entry, and an empty agent argv log.
+- **AC-A2** `red-first: fixing the spec after an entry block lets a plain re-run start the implementer`: start from AC-A1's state, in the same test or a shared setup function. Restore a valid Affected Files table in the main checkout, then run plain `main()` (no args). Assert one codex call in argv. Have the fake agent edit the Affected File so the run doesn't block on the gate.
+- **AC-A3** `red-first: a worktree-disabled reroute judged from the task branch's status blocks a no-change session`:
+  - **Starting branch:** `main` (or another branch) has a `status.json` with implement `pending`, no `rerouted`, and `branch: task/<id>` recorded.
+  - **Task branch:** its committed copy has `rerouted: true`, `reroute_count: 2`, a spec with `## Amendment` and `## Amendment Round 2` sections, and an earlier commit to the Affected File.
+  - **Run:** start on the starting branch and call `phase()`, which builds state from the starting branch.
+  - **Assert:** blocked with `/This reroute changed no Affected Files/`, and the prompt contains the reroute marker and `## Amendment Round 2`. `runCodex` passes the prompt as an argv element (`src/orchestrator/agents/codex.ts:76-77`), so it appears in `f.argv()[0].argv`.
+- **AC-A4** `red-first: a worktree-disabled bundle reroute takes reroute_exempt from the task branch`: a two-task bundle. Only the task branch's copies mark member B `reroute_exempt: true`, and both copies record the reroute. The session edits only B's Affected File. Assert blocked, and that the prompt lists B as exempt (the `getRerouteExemptInfo` wording) and doesn't ask for B's amendment heading.
+- **AC-A10**, two tests on AC-A3's branch split, with the starting branch recording `sessions.implementer = 'start-session'`:
+  - (a) Task branch records no session: argv has no `resume`, and the prompt is the reroute prompt.
+  - (b) Task branch records `'task-session'` with a `codex` tag: argv resumes `task-session`, and `start-session` doesn't appear.
+  - Let the fake agent edit an Affected File in both, so the gate passes.
+- **AC-A5**: keep the existing two `manifest pre-flight uses the checked-out task branch …` tests unchanged and passing. Add:
+  - **Same-malformed case:** `--force: a manifest malformed at entry and after branch setup prints each warning once`. Make both branches' specs malformed identically. Assert the pre-flight message occurs exactly once in stderr (`match(...)?.length === 1`) and `Change gate skipped for <id>` exactly once.
+  - **Reverse case:** `--force: a malformed starting manifest with a valid task-branch manifest is still gated`. The starting branch's spec is malformed and the task branch's is valid. Assert the pre-flight `--force bypass` message is present, `Change gate skipped` is absent, and the no-change session is blocked.
+- **AC-A7** `red-first: the printed unforced accept succeeds in a linked worktree with dirty tracked task artifacts`:
+  - **Setup:** use `fixture(dir, ids, true)` (linked worktree), a reroute with committed Affected-File changes on the branch, and a session that changes nothing. Make sure the gate's own `status.json` write leaves the only uncommitted paths as tracked files under `tasks/<id>/`.
+  - **Before accepting:** assert that `git status --porcelain=v1 -uall` in the worktree has a first line starting with a space (amendment Known Risk), and that the printed accept command has no `--force`.
+  - **Accept:** fill in the handoff and run the printed command through `taskCmd` from the worktree, as `checkAcceptHint` does. Assert exit 0 and implement `done`, then `canon run <id> --step` prints `Current phase: code_review`.
+  - **Hint registry:** register this title in `tests/recovery-hints.test.ts` `HINT_SITES.covers` for the accept-hint line, next to the existing AC-10 titles. That file is in the original Affected Files.
+
+**`tests/agent-backend.test.ts`.** AC-A6 `red-first: an end-of-options marker after -c is skipped when finding the script`. Use a Codex stream with `bash -c -- ''`, `/bin/zsh -lc -- ""` and `bash -c -- 'npm test'`. Assert `commands=3; empty=2`. Keep the existing AC-13 stream and its expected counts unchanged.
+
+**`tests/task-cli.test.ts`.** AC-A8 `accept still refuses an unstaged tracked source edit on the first porcelain line and shows its full path`:
+- **Setup:** a task at implement `done`-ready with an unstaged edit to a tracked `src/example.ts`, the only dirty path. Assert that the first porcelain line starts with ` M `.
+- **Assert:** accept without `--force` fails with `/working tree is not clean/`, and the error contains ` M src/example.ts` (the full path).
+- **Reuse:** start from the existing dirty-tree test near `:2201`.
+
+**`tests/run-task-safety-routing.test.ts`.** In the parity rows, for `implement` `resume` and `reroute` (`:1622-1628`), set `status.sessions = { implementer: 'previous-session' }` and `status.session_backends = { implementer: 'codex' }` before `writeTaskStatus`. This is needed because implement now resumes only the active checkout's stored session. The argv comparison is unchanged.
+
+Run the full `npm test` after R1–R4. Any other failure caused by the session-from-status rule is fixed the same way, by storing the id the test passes. Don't add a fallback to the passed id.
+
+### Step R7: Build, validate, record
+
+1. Run `npm run build` (commit `dist/orchestrator/run-task.js` and `dist/cli/index.js`), then `npm run sync-templates`, `npm run lint`, `npm run type-check`, `npm test`, `npm run docs-refs-check` and `npm run sync-templates:check`.
+2. AC-A9:
+   - `git diff --name-only main...HEAD` lists none of `src/orchestrator/main.ts`, `.canon/templates/status.json` or `templates/.canon/templates/status.json`.
+   - `git diff main...HEAD -- src/task/index.ts` shows only the R4 hunk.
+   - The `types.ts` diff adds no `PhaseEntry` field.
+3. Append `## Iteration 4 — addressing reroute round 1` to `handoff.md`, with Changes, AC coverage for AC-A1 to AC-A10, red-first evidence against `9e5e1d6`, Self-Check and Validation Outcomes. Remove or mark resolved the `[spec-gap]` accept Blocker.
+
+### Interpretations recorded (also in `notes.md`)
+
+- **Session selection:** implement resumes only `usableSessionId(...)` read after `ensureBranch`, and ignores the caller's id. A task branch recording a session the starting branch lacks is therefore resumed. The spec allows this: it forbids only resuming a session the active checkout doesn't record.
+- **"At most once per run":** a module-level dedupe set, which is per process.
