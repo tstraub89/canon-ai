@@ -1,157 +1,115 @@
 # Implementation Handoff: pr-refresh-existing-body
 
 > Author: implementer | Spec: `tasks/pr-refresh-existing-body/spec.md` | Plan: `tasks/pr-refresh-existing-body/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
+| `src/orchestrator/forge.ts`, `tests/forge-rest.test.ts` | Added the body-only PATCH helper and tests for argv, payload shape, cleanup, failure shape, host propagation, auth gating, and token-leak coverage. |
+| `src/orchestrator/main.ts`, `tests/run-task-safety-worktrees-pr.test.ts`, `tests/run-task-safety-helpers.ts` | Refresh existing PR bodies from authoritative sources, skip fallback bodies, pin before errors, and cover file, env precedence, fallback, bundle, failure, and fake-gh behavior. |
+| `tests/run-task-ship-helpers.ts` | Restricted the fake PR read branch to GET. |
+| `src/orchestrator/cli.ts`, `README.md` | Documented existing PR body refresh in `canon run --help` and README descriptions. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Documented refresh source precedence, GitHub-side overwrite, and fallback behavior; synced mirror. |
+| `.claude/skills/canon-pipeline/SKILL.md`, `templates/.claude/skills/canon-pipeline/SKILL.md` | Documented refresh behavior and rerun guidance; synced mirror. |
+| `dist/cli/index.js`, `dist/orchestrator/run-task.js` | Rebuilt committed CLI bundles. |
 
 ## Canon Governance
 
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
 | Field | Source |
 |---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-The Codex CLI row applies in mixed mode. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+| Upstream repo | `tasks/pr-refresh-existing-body/status.json` field `canon.upstream_repo` |
+| Upstream commit | `tasks/pr-refresh-existing-body/status.json` field `canon.upstream_commit` |
+| Orchestrator commit | `tasks/pr-refresh-existing-body/status.json` field `canon.orchestrator_commit` |
+| Codex CLI | `tasks/pr-refresh-existing-body/status.json` field `canon.codex_cli` |
+| Claude Code | `tasks/pr-refresh-existing-body/status.json` field `canon.claude_code` |
+| Canon version | `tasks/pr-refresh-existing-body/status.json` field `canon.canon_version` |
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+When `--pr` finds an open PR, `reportOrCreatePR()` now uses non-empty `CANON_PR_BODY` first, then a populated single-task `tasks/<id>/pr-body.md` from the active checkout. It pins the PR number before an update attempt and reports success, fallback skip, or the `gh api` failure. This preserves an existing description when only template/commit-subject fallback content or a bundle is available.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| Integration cases use a shared local fixture helper in `tests/run-task-safety-worktrees-pr.test.ts`; stub body content is read from the canonical stub file. | Keeps repeated CLI setup consistent and ensures the stub test matches the actual template predicate. | None |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | `updatePRBody()` sends only `{ body }`, uses `ghApi` with PATCH and `--input`, cleans temporary files on success/failure, returns stderr on failure; unit coverage includes exact route/method, payload keys, cleanup, host/auth gating, and token-leak path. |
+| AC-2 | Met | Red-first integration test proves active worktree body is sent, `.pr-number` is pinned, existing PR message and update confirmation print. |
+| AC-3 | Met | Integration test proves `CANON_PR_BODY` takes precedence and expands `$LABEL` / `$TITLE`. |
+| AC-4 | Met | Missing, actual stub, and bundle integration cases exit successfully, pin the PR, explain unchanged body, and create no captured PATCH payload. |
+| AC-5 | Met | PATCH failure integration test checks non-zero exit, PR number and stderr, and pinned sidecar. |
+| AC-6 | Met | Updated operator help, README, docs, skill, report comment, and both canon-managed mirrors. |
+| AC-7 | Met | Both fake-gh per-PR branches require GET; safety fake handles PATCH explicitly with payload capture/failure injection. Full `npm test` includes ship tests. |
+| AC-8 | Met | Required validation passed; build output is stable across repeated builds. two consecutive builds produced identical dist output; the base comparison sees expected generated changes because the pipeline owns committing source and dist together. |
 
 ## Edge Cases Considered
 
-- ...
+- Empty/unset `CANON_PR_BODY` falls through to active-checkout `tasks/<id>/pr-body.md` resolution.
+- Bundles, missing body files, and canonical stub bodies skip PATCH.
+- Failed PATCH leaves `tasks/<id>/.pr-number` pinned before `die()`.
+- PATCH goes through the existing `ghApi()` host selection and auth probe path.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- None.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-2 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='refreshes an existing PR body from the active worktree' tests/run-task-safety-worktrees-pr.test.ts` | `d66a080fc4b6f937d3b2f96a8f5f84b0b173badd` | Failed because stdout contained the existing PR line but no `Updated PR #88 body` confirmation; no PATCH was sent. | The targeted integration test passed after implementation. |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `tests/forge-rest.test.ts` asserts exact PATCH route/method, body-only keys, payload value, cleanup on success/failure, and `{ ok: false, stderr }`; `exerciseForgeCalls()` and the token probe include `updatePRBody()`. `tests/run-task-safety-worktrees-pr.test.ts` pins active-worktree body, env precedence/expansion, no-PATCH fallback and bundle, and failure pinning. The AC-2 test was observed failing on base as recorded above; targeted tests and full `npm test` passed after the change. |
+| Restatement sweep | Ran `rg -n "refresh an existing\|existing open PR\|body left unchanged\|CANON_PR_BODY" README.md docs/pipeline-orchestrator.md templates/docs/pipeline-orchestrator.md .claude/skills/canon-pipeline/SKILL.md templates/.claude/skills/canon-pipeline/SKILL.md src/orchestrator/cli.ts src/orchestrator/main.ts src/cli/index.ts`. All relevant hits are in affected files; `src/cli/index.ts` had no matching duplicate help description. Updated docs mirrors via sync. |
+| Sibling parity | Examined create vs existing-PR paths in `reportOrCreatePR()` / `createDraftPRForTask()`: refresh uses the same `resolveCanonPrBody()` precedence and active `cwd` body resolver; existing-PR clean/dirty callers both funnel through `reportOrCreatePR()`. `ghApi()` supplies host/auth gating and `exerciseForgeCalls()` covers the new call. Both safety and ship fake-gh `/pulls/:n` GET handlers are GET-only; safety has an explicit PATCH branch. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run lint` | Pass | Completed successfully. |
+| `npm run type-check` | Pass | Completed successfully. |
+| `npm test` | Pass | 2530 tests; 2528 passed, 2 skipped by existing environment constraints, 0 failed. |
+| `npm run build` | Pass | Completed successfully; repeated build produced identical SHA-256 values for both dist bundles. |
+| `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
+| `npm run docs-refs-check` | Pass | All refs OK. |
+| `dist/` reproducibility | Pass | Two consecutive `npm run build` runs produced identical SHA-256 values for both bundles. `git diff --exit-code -- dist/` sees the expected generated delta against the base because the orchestrator commits source and dist together. |
 
 ## Ready for Review
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
+- [x] All spec ACs met (see AC Coverage table above)
+- [x] All applicable validation checks pass (no failures)
+- [x] All deviations from plan documented with rationale
 
----
 
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
+## Iteration 1 — addressing pre-flight rejection
 
 ### Changes
 
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
 | File | What Changed |
 |---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
+| `tasks/pr-refresh-existing-body/handoff.md` | Escaped literal alternation pipes in the baseline Self-Check Restatement sweep evidence so the Markdown table parses as exactly two cells. |
 
 ### Findings addressed
 
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
+- _risk/guardrail:_ Restatement sweep evidence split the baseline Self-Check row into extra Markdown cells because the `rg` pattern used literal pipes → escaped each pipe as `\|`; the row now has exactly two cells.
 
 ### AC deltas (if any)
 
-- AC-N: was Partial → now Met (file:line)
+- None; implementation and validation results are unchanged.
 
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
-
-### Self-Check
-
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
-| Check | Evidence |
-|---|---|
-
-### Re-run validation (only checks that re-ran)
+### Re-run validation
 
 | Check | Result | Notes |
 |---|---|---|
-| `<lint>` | Pass | |
--->
+| `npm run docs-refs-check` | Pass | Re-run after editing the handoff; all refs OK. |
