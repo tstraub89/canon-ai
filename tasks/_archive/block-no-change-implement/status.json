@@ -1,9 +1,9 @@
 {
   "id": "block-no-change-implement",
   "title": "Block implement runs that change nothing, and record agent session health",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-24",
-  "updated": "2026-12-24",
+  "updated": "2026-12-28",
   "branch": "task/block-no-change-implement",
   "base_branch": "main",
   "canon": {
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
