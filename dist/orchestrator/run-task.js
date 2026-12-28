@@ -3838,15 +3838,6 @@ function scanTableBlocks(lines, hidden, start, end) {
   }
   return blocks;
 }
-function blocksToRecords(blocks) {
-  return blocks.flatMap((block) => block.rows.map(({ cells }) => {
-    const row = {};
-    block.header.cells.forEach((name, i) => {
-      row[name] = cells[i] ?? "";
-    });
-    return row;
-  }));
-}
 function scanSpecManifest(markdown) {
   const { lines, hidden, unclosed } = visibleMarkdownLines(markdown);
   const headings = [];
@@ -4706,9 +4697,9 @@ function parseAffectedFilesFromMarkdown(content) {
   const files = /* @__PURE__ */ new Set();
   const malformed = [];
   for (const section of sections) {
-    const rows = blocksToRecords(section.affectedFiles[0]?.blocks ?? []);
-    for (const row of rows) {
-      const firstColumn = Object.values(row)[0] ?? "";
+    const rows = (section.affectedFiles[0]?.blocks ?? []).flatMap((block) => block.rows);
+    for (const { cells } of rows) {
+      const firstColumn = cells[0] ?? "";
       if (!firstColumn.trim()) continue;
       const result = parseHandoffPathCell(firstColumn);
       for (const filePath of result.paths) files.add(filePath);

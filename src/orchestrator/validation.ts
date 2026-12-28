@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseTable, parseTableH3, blocksToRecords, scanSpecManifest, scanTableBlocks, extractSectionBodies, scanAllTables } from './markdown-table.js';
+import { parseTable, parseTableH3, scanSpecManifest, scanTableBlocks, extractSectionBodies, scanAllTables } from './markdown-table.js';
 import { followupsProblem } from './followups.js';
 import { PIPELINE_TELEMETRY_FILES, getActiveCwd } from './worktree.js';
 import { warn } from './cli.js';
@@ -1204,9 +1204,10 @@ function parseAffectedFilesFromMarkdown(content: string): {
     const files = new Set<string>();
     const malformed: Array<{ cell: string; reason: string }> = [];
     for (const section of sections) {
-        const rows = blocksToRecords(section.affectedFiles[0]?.blocks ?? []);
-        for (const row of rows) {
-            const firstColumn = Object.values(row)[0] ?? '';
+        const rows = (section.affectedFiles[0]?.blocks ?? []).flatMap(block => block.rows);
+        for (const { cells } of rows) {
+            // Read by position: header-keyed records lose this cell when column names repeat.
+            const firstColumn = cells[0] ?? '';
             if (!firstColumn.trim()) continue;
             const result = parseHandoffPathCell(firstColumn);
             for (const filePath of result.paths) files.add(filePath);

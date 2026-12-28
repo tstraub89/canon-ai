@@ -511,6 +511,18 @@ for (const malformed of ['missing', 'fused rows'] as const) {
     });
 }
 
+void test('red-first: an Affected Files table with duplicate column names is still gated', () => {
+    withTempDir('change-gate-', dir => {
+        const f = fixture(dir);
+        const spec = path.join(f.tasksRoot, 'change-gate/spec.md');
+        const original = fs.readFileSync(spec, 'utf8');
+        const duplicated = original.replace('| File | Change |', '| File | File |');
+        assert.notEqual(duplicated, original);
+        fs.writeFileSync(spec, duplicated);
+        assertBlocked(f, f.phase(), /No Affected Files changed for: change-gate\./);
+    });
+});
+
 void test('--force does not bypass the change gate for a valid manifest', () => {
     withTempDir('change-gate-', dir => {
         const f = fixture(dir);

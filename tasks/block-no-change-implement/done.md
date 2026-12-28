@@ -87,6 +87,7 @@ Not confirmed by this QA pass or by the automated tests. These need a live run:
 
 - Implement reads one manifest snapshot after branch setup and takes the pass kind, exemptions and implementer session from that snapshot. This is the fix for the stale-status and branch-switch findings in review. The block reason's re-run and accept commands still re-read status after the session.
 - The manifest pre-flight runs at phase entry, before any scaffold commit or branch creation.
+- Affected Files paths are read from the first cell by position, so a table with repeated column names is gated like any other. This was a review follow-up (#235), fixed on this branch after QA.
 - The Health shell matcher works on the literal script argument after the `-c` flag, skipping one `--`.
 - The accepted gap from the spec's Known Risks stays: if canon is stopped after the agent marks implement done, the next run enters code review without the gate, as it does today.
 
@@ -99,7 +100,6 @@ None for this pass. The accepted gaps and the choices the spec left to the autho
 | Category | Follow-up | Tracked |
 |---|---|---|
 | nit | Health shell matcher still misses options after `-c` (`bash -c -e ''`, `zsh -c -o pipefail ''`) and treats an unquoted newline as a space, so `bash -c ''` followed by `printf x` counts as empty (`src/orchestrator/metrics.ts:50`, `src/orchestrator/metrics.ts:27`). Real agents quote the whole script, so this affects no run today. | dropped |
-| nit | A duplicate-header Affected Files table silently yields no files, so the gate skips the task with no warning. Read the raw first cell or reject duplicate headers in the lint (`src/orchestrator/validation.ts:1207`, `src/orchestrator/validation.ts:2114`). Code review's pre-flight is the backstop. | #235 |
 | nit | Dirty content inside a listed submodule counts as a change, so a spec that lists a submodule passes when only its working tree changed (`src/orchestrator/git.ts:648`). A submodule entry written as `sub/` also never matches the gitlink path `sub`. | dropped |
 | nit | The manifest warning dedupe is a process-wide module Set, so a later implement entry in the same `canon run` process suppresses the same warning. A per-call Set passed through `runImplementPhase` would remove the cross-phase state (`src/orchestrator/phases/implement.ts:20`). | dropped |
 | nit | The TaskContext snapshot in implement hand-copies the fields `buildPipelineState` builds. The `_resumeId` parameter is now unused, and `snapshot` keeps the pre-switch provider (`src/orchestrator/phases/implement.ts:236`, `src/orchestrator/phases/implement.ts:182`). | dropped |
