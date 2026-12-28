@@ -5488,7 +5488,10 @@ ${noteLine}
       }
     }
     ensureGitAvailable();
-    const dirty = git2(["status", "--porcelain=v1", "-uall"], { cwd: gitCwd });
+    const statusResult = runGit(["status", "--porcelain=v1", "-uall"], { cwd: gitCwd });
+    if (statusResult.error) throw new Error(statusResult.error.message);
+    if (statusResult.status !== 0) throw new Error((statusResult.stderr ?? "").trim() || "git status --porcelain=v1 -uall failed");
+    const dirty = statusResult.stdout ?? "";
     const dirtyLines = dirty.split("\n").filter((line) => line.trim() !== "");
     const sourceDirty = dirtyLines.filter((line) => {
       const dirtyPath = parsePorcelainPath(line);

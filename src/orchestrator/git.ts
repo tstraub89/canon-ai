@@ -626,21 +626,43 @@ export function parseNameStatusOutput(raw: string): string[] {
 export type AffectedFilesResult = { ok: true; files: string[] } | { ok: false; stderr: string };
 
 export function getAffectedFiles(baseRef: string, cwd: string): AffectedFilesResult {
-    const result = gitSafeAtRaw(cwd, 'diff', `${baseRef}...HEAD`, '--name-status', '-M', '-z');
+    return diffPathSet(cwd, `${baseRef}...HEAD`);
+}
+
+function diffPathSet(cwd: string, range: string): AffectedFilesResult {
+    const result = gitSafeAtRaw(cwd, 'diff', range, '--name-status', '-M', '-z');
     if (!result.ok) return { ok: false, stderr: result.stderr };
     return { ok: true, files: parseNameStatusOutput(result.stdout) };
 }
 
 export function getPathsInRange(rangeExpr: string, cwd: string): string[] | null {
-    const result = gitSafeAtRaw(cwd, 'diff', rangeExpr, '--name-status', '-M', '-z');
-    if (!result.ok) return null;
-    if (!result.stdout) return [];
-    return parseNameStatusOutput(result.stdout);
+    const result = diffPathSet(cwd, rangeExpr);
+    return result.ok ? result.files : null;
 }
 
 export function resolveCommit(ref: string, cwd: string): string | null {
     const result = gitSafeAt(cwd, 'rev-parse', '--verify', `${ref}^{commit}`);
     return result.ok ? result.stdout.trim() : null;
+}
+
+export function collectImplementChangeSet(
+    cwd: string,
+    source: { kind: 'branch'; baseRef: string } | { kind: 'session'; fromSha: string },
+): { ok: true; paths: string[]; uncommitted: string[]; committed: string[] } | { ok: false; detail: string } {
+    const diff = source.kind === 'branch'
+        ? getAffectedFiles(source.baseRef, cwd)
+        : diffPathSet(cwd, `${source.fromSha}..HEAD`);
+    if (!diff.ok) return { ok: false, detail: diff.stderr || 'git diff failed' };
+
+    const status = gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-uall');
+    if (!status.ok) return { ok: false, detail: status.stderr || 'git status failed' };
+    try {
+        const uncommitted = [...parsePorcelain(status.stdout)].sort();
+        const paths = [...new Set([...diff.files, ...uncommitted])].sort();
+        return { ok: true, paths, uncommitted, committed: diff.files };
+    } catch (error) {
+        return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+    }
 }
 
 export function resolveMergeBase(baseRef: string, headSha: string, cwd: string): string | null {

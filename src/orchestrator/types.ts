@@ -169,6 +169,9 @@ export type CommandResult = {
     stderr: string;
 };
 
+/** Reasoning is null when the session reported no reasoning count. */
+export type SessionHealth = { commands: number; empty: number; reasoning: number | null };
+
 export type MetricEntry = {
     taskId: string;
     phase: string;
@@ -179,6 +182,7 @@ export type MetricEntry = {
     durationMs: number;
     status: 'ok' | 'failed';
     tokens?: number;
+    health?: SessionHealth;
     activeCwd?: string;
 };
 
@@ -195,6 +199,7 @@ export type ClaudeRunResult = {
     capturedStderr: string;
     sessionId: string | null;
     processedText: string;
+    health?: SessionHealth;
 };
 
 export type CodexRunResult = {
@@ -206,6 +211,7 @@ export type CodexRunResult = {
     capturedStdout: string;
     capturedStderr: string;
     sessionId: string | null;
+    health?: SessionHealth;
 };
 
 export type PhaseRunResult = {

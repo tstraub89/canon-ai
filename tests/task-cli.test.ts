@@ -2178,7 +2178,7 @@ void test('task accept refuses dirty working tree without --force', () => {
     const { root, work, tasksRoot, taskDir } = setupAcceptRepo();
     try {
         writeAcceptTaskStatus(taskDir);
-        // Handoff covers src.txt; commit src.txt; then dirty src.txt to trip the guard.
+        // Handoff covers src/example.ts; commit src/example.ts; then dirty src/example.ts to trip the guard.
         fs.writeFileSync(path.join(taskDir, 'handoff.md'), [
             '# Implementation Handoff: accept-task',
             '',
@@ -2186,19 +2186,22 @@ void test('task accept refuses dirty working tree without --force', () => {
             '',
             '| File | What Changed |',
             '|---|---|',
-            '| `src.txt` | implement |',
+            '| `src/example.ts` | implement |',
             '',
         ].join('\n'), 'utf8');
-        fs.writeFileSync(path.join(work, 'src.txt'), 'committed\n', 'utf8');
+        fs.mkdirSync(path.join(work, 'src'));
+        fs.writeFileSync(path.join(work, 'src/example.ts'), 'committed\n', 'utf8');
         git(work, ['add', '-A']);
         git(work, ['commit', '-m', 'implement']);
-        fs.writeFileSync(path.join(work, 'src.txt'), 'uncommitted change\n', 'utf8');
+        fs.writeFileSync(path.join(work, 'src/example.ts'), 'uncommitted change\n', 'utf8');
 
+        assert.equal(execFileSync('git', ['status', '--porcelain=v1', '-uall'], { cwd: work, encoding: 'utf8' }),
+            ' M src/example.ts\n');
         withCwd(work, () => {
             withEnv({ CANON_TASKS_DIR_OVERRIDE: tasksRoot, CANON_SKIP_PHASE_GATE: '1' }, () => {
                 assert.throws(
                     () => taskAccept(['accept-task'], 'implement'),
-                    /working tree is not clean/,
+                    /working tree is not clean[\s\S]*^     M src\/example\.ts$/m,
                 );
                 // --force bypasses the guard.
                 captureStdout(() => taskAccept(['accept-task'], 'implement', { force: true }));

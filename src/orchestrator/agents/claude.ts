@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { REPO_ROOT } from '../env.js';
 import { info, setExitReason, warn } from '../cli.js';
-import { recordMetric } from '../metrics.js';
+import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { CLAUDE_HEADLESS, makePromptArgSafe, PHASE_ARTIFACT_COMPLETION, toResumePrompt } from '../prompts/helpers.js';
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { ClaudeRunResult } from '../types.js';
@@ -106,6 +106,7 @@ export async function runClaude(
     let status: 'ok' | 'failed' = 'ok';
     let tokens: number | undefined;
     let processedText = '';
+    let sessionHealth: ReturnType<typeof createSessionHealthTally> | undefined;
     const subagentResults: Array<{ toolUseId: string | null; agentType: string; resolvedModel: string | null; durationMs: number; ok: boolean }> = [];
     const notificationFiles = new Map<string, string>();
 
@@ -139,6 +140,8 @@ export async function runClaude(
         }
 
         const attempt = async (useResumeId: string | null): Promise<{ resumeNotFound: boolean; result: ClaudeRunResult | null }> => {
+            const health = createSessionHealthTally();
+            sessionHealth = health;
             // A fresh fallback must never inherit the failed resume attempt's ID.
             let sessionId: string | null = null;
             const renderedPrompt = useResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
@@ -161,6 +164,7 @@ export async function runClaude(
                 cache_creation_input_tokens?: number;
                 cache_read_input_tokens?: number;
                 output_tokens?: number;
+                output_tokens_details?: { thinking_tokens?: number };
             };
             const captured: { text: string | null; sessionId: string | null; usage: ClaudeUsage | null } = {
                 text: null,
@@ -179,9 +183,14 @@ export async function runClaude(
                 const tick = formatLiveTick(event);
                 if (tick) console.log(tick);
                 if (event.type === 'assistant') {
-                    const message = event.message as { content?: Array<{ type?: string; text?: string }> } | undefined;
+                    const message = event.message as { content?: Array<{
+                        type?: string; text?: string; name?: string; id?: string; input?: { command?: string };
+                    }> } | undefined;
                     for (const block of message?.content ?? []) {
                         if (block.type === 'text' && block.text) assistantTextChunks.push(block.text);
+                        if (event.parent_tool_use_id == null && block.type === 'tool_use' && block.name === 'Bash') {
+                            health.command(block.id ?? null, block.input?.command);
+                        }
                     }
                 }
                 if (event.type === 'result') {
@@ -189,6 +198,9 @@ export async function runClaude(
                     captured.sessionId = event.parent_tool_use_id == null && typeof event.session_id === 'string' && event.session_id
                         ? event.session_id : null;
                     captured.usage = (event.usage as ClaudeUsage | undefined) ?? null;
+                    if (event.parent_tool_use_id == null) {
+                        health.setReasoningTotal(captured.usage?.output_tokens_details?.thinking_tokens);
+                    }
                 }
                 if (event.type === 'system' && event.subtype === 'task_notification'
                     && typeof event.tool_use_id === 'string' && typeof event.output_file === 'string') {
@@ -269,6 +281,7 @@ export async function runClaude(
                     ...result,
                     sessionId,
                     processedText,
+                    health: health.snapshot(),
                 },
             };
         };
@@ -295,7 +308,8 @@ export async function runClaude(
         status = 'failed';
         throw err;
     } finally {
-        if (metricsContext) recordMetric({ ...metricsContext, agent: 'claude', model, effort, durationMs: Date.now() - startMs, status, tokens });
+        if (metricsContext) recordMetric({ ...metricsContext, agent: 'claude', model, effort, durationMs: Date.now() - startMs,
+            status, tokens, health: sessionHealth?.snapshot() });
         if (metricsContext) {
             try {
                 for (const result of subagentResults) {
@@ -329,7 +343,7 @@ export const claudeBackend: AgentBackend = {
         const result = await runClaude(prompt, request.interactive, request.resumeId,
             cfg.model, cfg.effort, cfg.budget, request.metricsContext, request.cwd, request.wrapForResume);
         return { backend: claudeBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
-            capturedStdout: result.capturedStdout, text: result.processedText };
+            capturedStdout: result.capturedStdout, text: result.processedText, health: result.health };
     },
     coldReview() { return Promise.reject(new Error('Claude cold review is unsupported')); },
 };

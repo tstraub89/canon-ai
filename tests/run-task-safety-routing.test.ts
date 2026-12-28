@@ -529,16 +529,15 @@ void test('checkAndRoute logs Retry succeeded when implement retry produces vali
 
 void test('main writes one exit marker with code=0 and an ISO timestamp on a successful single-phase run', () => {
     withTempDir('orchestrator-exit-success-', dir => {
-        const tasksRoot = path.join(dir, 'tasks');
+        const { localDir } = makeGitFixture(dir);
+        const tasksRoot = path.join(localDir, 'tasks');
         const fakeBins = path.join(dir, 'fake-bins');
-        const fakeGitDir = path.join(fakeBins, 'git-bin');
         fs.mkdirSync(fakeBins, { recursive: true });
-        fs.mkdirSync(fakeGitDir, { recursive: true });
-        setupFakeGit(fakeGitDir);
         setupFakeCliTools(fakeBins);
         writeImplementEvidenceFixture(tasksRoot, 'task-a', ['`package.json`']);
         writeExecutable(fakeBins, 'codex', [
             'set -eu',
+            `printf '%s\\n' '{"name":"test"}' > package.json`,
             'tasks_root="${CANON_TASKS_DIR_OVERRIDE:-tasks}"',
             'task_dir="$tasks_root/task-a"',
             'mkdir -p "$task_dir"',
@@ -598,23 +597,11 @@ void test('main writes one exit marker with code=0 and an ISO timestamp on a suc
             },
         });
 
-        const currentBranchPath = path.join(dir, 'current-branch.txt');
-        fs.writeFileSync(currentBranchPath, 'task/task-a\n');
-
-        const result = runNodeInline([
-            "import { main } from './src/orchestrator/main.ts';",
-            "process.argv = ['node', 'canon', 'task-a', '--step'];",
-            "main().catch(err => { console.error(err); process.exit(1); });",
-        ].join('\n'), {
-            ...process.env,
-            PATH: `${fakeGitDir}${path.delimiter}${fakeBins}${path.delimiter}${process.env.PATH ?? ''}`,
-            CANON_TASKS_DIR_OVERRIDE: tasksRoot,
-            FAKE_GIT_LOG: path.join(dir, 'git.log'),
-            FAKE_GIT_CURRENT_BRANCH: currentBranchPath,
-            FAKE_GIT_BASE_BRANCH: 'main',
-            FAKE_GIT_TASK_BRANCH: 'task/task-a',
-            FAKE_GIT_LOG_OUTPUT: 'abc123',
-        });
+        gitIn(localDir, 'checkout', '-b', 'task/task-a');
+        const result = runMainInline(taskId, ['--step'], {
+            ...process.env, CANON_TASKS_DIR_OVERRIDE: tasksRoot,
+            PATH: `${fakeBins}${path.delimiter}${process.env.PATH ?? ''}`,
+        }, localDir);
 
         assert.equal(result.status, 0, result.stderr);
         const markers = result.stderr.match(/^■ orchestrator exit .*$/gm) ?? [];
@@ -779,7 +766,7 @@ void test('recordMetric honors CANON_METRICS_FILE_OVERRIDE', () => {
         assert.equal(fs.existsSync(telemetryFile), true);
         const contents = fs.readFileSync(telemetryFile, 'utf8');
         assert.match(contents, /metrics-override/);
-        assert.match(contents, /\| ok \| high \|\n/);
+        assert.match(contents, /\| ok \| high \| - \|\n/);
     });
 });
 
@@ -1636,7 +1623,14 @@ for (const row of [
             status.phases.code_review!.status = row.phase === 'qa' ? 'done' : 'pending';
             status.phases.spec_review!.verdict = row.mode === 'revision' ? 'changes_requested' : 'approved';
             status.phases[row.phase]!.status = row.mode === 'resume' ? 'in_progress' : 'pending';
-            if (row.mode === 'reroute') status.phases.implement!.rerouted = true;
+            if (row.phase === 'implement' && (row.mode === 'resume' || row.mode === 'reroute')) {
+                status.sessions = { implementer: 'previous-session' };
+                status.session_backends = { implementer: 'codex' };
+            }
+            if (row.mode === 'reroute') {
+                status.phases.implement!.rerouted = true;
+                fs.appendFileSync(path.join(fixture.worktreeDir, 'initial-fixture.txt'), 'reroute edit\n');
+            }
             writeTaskStatus(fixture.tasksRoot, taskId, status);
             setupInvocationLoggingCliTools(fixture.fakeBins);
             const capture = path.join(dir, 'argv.jsonl');
@@ -1905,9 +1899,9 @@ void test('agy parses final result response and usage and fails headless runs wi
             const rows = fs.readFileSync(metricsFile, 'utf8').split('\n').filter(line => line.includes(`| agy-${scenario}-${childExit} |`));
             assert.equal(rows.length, 1);
             assert.match(rows[0], /\| implement \| agy \| gemini-helium-high \|/);
-            assert.match(rows[0], /\| high \|$/);
+            assert.match(rows[0], /\| high \| commands=0; empty=0; reasoning=- \|$/);
             assert.ok(rows[0].includes(expectedExit === 0 ? '| ok |' : '| failed |'));
-            if (hasResponse) assert.match(rows[0], /\| 42 \| (?:ok|failed) \| high \|$/);
+            if (hasResponse) assert.match(rows[0], /\| 42 \| (?:ok|failed) \| high \| commands=0; empty=0; reasoning=- \|$/);
         }
     });
 });

@@ -962,16 +962,29 @@ for (const mode of ['rename', 'commit', 'push'] as const) {
 }
 
 
-void test('fold appends a legacy nine-column fragment unchanged under the Effort header', () => {
+void test('fold appends a legacy nine-column fragment unchanged under the Health header', () => {
     withTempDir('fold-legacy-effort-', root => {
-        const legacyHeader = METRICS_SKELETON.replace(' | Effort |', ' |').replace('|---|---|---|---|---|---|---|---|---|---|', '|---|---|---|---|---|---|---|---|---|');
+        const legacyHeader = METRICS_SKELETON.replace(' | Effort | Health |', ' |').replace('|---|---|---|---|---|---|---|---|---|---|---|', '|---|---|---|---|---|---|---|---|---|');
         const row = '| 2026-01-01 | legacy | implement | codex | old-model | 1 | 2s | 42 | ok |\n';
         assert.ok(legacyHeader.includes('| Status |\n'));
-        assert.ok(METRICS_SKELETON.includes('| Status | Effort |\n'));
+        assert.ok(METRICS_SKELETON.includes('| Status | Effort | Health |\n'));
         writeRel(root, 'docs/pipeline-invocations.md', METRICS_SKELETON);
         writeRel(root, 'tasks/legacy/metrics.md', legacyHeader + row);
         applyTelemetryFold(planTelemetryFold(root, ['legacy'], id => path.join(root, 'tasks', id)));
         assert.equal(readRel(root, 'docs/pipeline-invocations.md'), METRICS_SKELETON + row);
+    });
+});
+
+void test('fold appends an eleven-column health row to a shared log with the older Effort header', () => {
+    withTempDir('fold-health-', root => {
+        const effortHeader = METRICS_SKELETON.replace(' | Health |', ' |')
+            .replace('|---|---|---|---|---|---|---|---|---|---|---|', '|---|---|---|---|---|---|---|---|---|---|');
+        const existing = effortHeader + '| 2026-01-01 | old | implement | codex | model | 1 | 1s | 12 | ok | high |\n';
+        const row = '| 2026-01-02 | new | implement | codex | model | 1 | 2s | 42 | ok | high | commands=3; empty=0; reasoning=8 |\n';
+        writeRel(root, 'docs/pipeline-invocations.md', existing);
+        writeRel(root, 'tasks/new/metrics.md', METRICS_SKELETON + row);
+        applyTelemetryFold(planTelemetryFold(root, ['new'], id => path.join(root, 'tasks', id)));
+        assert.equal(readRel(root, 'docs/pipeline-invocations.md'), existing + row);
     });
 });
 

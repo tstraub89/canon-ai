@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runCodex } from '../src/orchestrator/agents/codex.ts';
+import { runClaude } from '../src/orchestrator/agents/claude.ts';
+import { runAgy, runColdAgyReview } from '../src/orchestrator/agents/agy.ts';
 import { CODEX_HEADLESS } from '../src/orchestrator/prompts/helpers.ts';
 
 // Pins literal session flags and model/effort/budget defaults under a scrubbed env.
@@ -317,4 +319,213 @@ void test('Gemini dispatches each role to the expected backend and display name'
     const probes: string[] = [];
     checkDeps(cmd => { probes.push(cmd); return cmd !== 'codex'; }, 'gemini');
     assert.deepEqual(probes, ['git', 'claude', 'agy', 'gh']);
+});
+
+const healthContext = { taskId: 'test-health', phase: 'implement' };
+type HealthBinary = 'codex' | 'claude' | 'agy';
+
+async function withHealthStream(
+    binary: HealthBinary,
+    body: string,
+    check: (cwd: string, rows: () => string[][]) => Promise<void>,
+): Promise<void> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-health-'));
+    const metricsFile = path.join(dir, 'metrics.md');
+    const originalPath = process.env.PATH;
+    const originalOverride = process.env.CANON_METRICS_FILE_OVERRIDE;
+    try {
+        fs.writeFileSync(path.join(dir, binary), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+        process.env.PATH = dir + path.delimiter + (originalPath ?? '');
+        process.env.CANON_METRICS_FILE_OVERRIDE = metricsFile;
+        const rows = () => fs.readFileSync(metricsFile, 'utf8').split('\n')
+            .filter(line => line.startsWith('| 20'))
+            .map(line => line.split(/(?<!\\)\|/).slice(1, -1).map(cell => cell.trim()));
+        await check(dir, rows);
+    } finally {
+        if (originalPath === undefined) delete process.env.PATH;
+        else process.env.PATH = originalPath;
+        if (originalOverride === undefined) delete process.env.CANON_METRICS_FILE_OVERRIDE;
+        else process.env.CANON_METRICS_FILE_OVERRIDE = originalOverride;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+function streamEvents(...events: object[]): string {
+    return events.map(event => `console.log(${JSON.stringify(JSON.stringify(event))});`).join('\n');
+}
+
+function codexCommand(command: string, id: string, started = false): object {
+    return {
+        type: started ? 'item.started' : 'item.completed',
+        item: { type: 'command_execution', id, command, aggregated_output: '', exit_code: started ? null : 0,
+            status: started ? 'in_progress' : 'completed' },
+    };
+}
+
+void test('Codex Health counts each shell command once, distinguishes no output and sums completed turns', async () => {
+    const events = streamEvents(
+        codexCommand("/bin/zsh -lc 'echo hi'", 'item_0', true),
+        codexCommand("/bin/zsh -lc 'echo hi'", 'item_0'),
+        codexCommand('/bin/zsh -lc true', 'item_1'),
+        codexCommand("/bin/zsh -lc ''", 'item_2'),
+        codexCommand('/bin/bash -lc ""', 'item_3'),
+        codexCommand('', 'item_4'),
+        codexCommand("/bin/bash -l -c ''", 'item_5'),
+        codexCommand("bash --login -c ''", 'item_6'),
+        codexCommand("bash --login -c -c ''", 'item_7'),
+        codexCommand("/bin/bash -o pipefail -lc ''", 'item_8'),
+        codexCommand("/bin/zsh -lc '' --", 'item_9'),
+        codexCommand("bash -c '' argv0", 'item_10'),
+        codexCommand("bash --rcfile 'a file' -c ''", 'item_11'),
+        codexCommand("bash -c '' && echo hello", 'item_12'),
+        codexCommand(`bash -c 'echo "anything"' argv0`, 'item_13'),
+        { type: 'item.completed', item: { type: 'file_change', id: 'item_14' } },
+        { type: 'turn.completed', usage: { input_tokens: 36708, output_tokens: 74, reasoning_output_tokens: 5 } },
+        { type: 'turn.completed', usage: { input_tokens: 200, output_tokens: 25, reasoning_output_tokens: 7 } },
+    );
+    await withHealthStream('codex', events, async (dir, rows) => {
+        const result = await runCodex('fixture', false, null, 'test-model', 'high', healthContext, dir);
+        assert.deepEqual(result.health, { commands: 14, empty: 9, reasoning: 12 });
+        assert.equal(rows()[0][10], 'commands=14; empty=9; reasoning=12');
+    });
+});
+
+function bashBlock(id: string, command: string): object {
+    return { type: 'tool_use', id, name: 'Bash', input: { command, description: 'Fixture shell command' } };
+}
+
+function claudeAssistant(id: string, content: object[], parentToolId: string | null = null): object {
+    return { type: 'assistant', message: { id, content }, parent_tool_use_id: parentToolId };
+}
+
+function claudeResult(thinkingTokens: number, parentToolId: string | null = null): object {
+    return {
+        type: 'result', result: 'done', session_id: 'fresh-session', parent_tool_use_id: parentToolId,
+        usage: { input_tokens: 6, output_tokens: 302, output_tokens_details: { thinking_tokens: thinkingTokens } },
+    };
+}
+
+void test('Claude Health counts both Bash calls in one message, deduplicates tool IDs and ignores sub-agents', async () => {
+    const events = streamEvents(
+        claudeAssistant('msg_A', [bashBlock('toolu_1', 'echo hi'), bashBlock('toolu_2', ' "" ')]),
+        claudeAssistant('msg_A', [bashBlock('toolu_1', 'echo hi')]),
+        claudeAssistant('child', [bashBlock('toolu_child_bash', 'pwd')], 'toolu_child'),
+        claudeResult(154),
+        claudeResult(999, 'toolu_child'),
+    );
+    await withHealthStream('claude', events, async (dir, rows) => {
+        const result = await runClaude('fixture', false, null, 'test-model', 'high', '1', healthContext, dir);
+        assert.deepEqual(result.health, { commands: 2, empty: 1, reasoning: 154 });
+        assert.equal(rows()[0][10], 'commands=2; empty=1; reasoning=154');
+    });
+});
+
+void test('Claude Health reports only the fresh session after a missing-resume fallback', async () => {
+    const first = streamEvents(claudeAssistant('stale', [bashBlock('only-stale', '')]), claudeResult(999));
+    const second = streamEvents(claudeAssistant('fresh', [bashBlock('only-fresh', 'echo hi')]), claudeResult(12));
+    const events = `
+        if (process.argv.includes('--resume')) {
+            ${first}
+            console.error('No conversation found with session ID missing');
+            process.exit(1);
+        }
+        ${second}
+    `;
+    await withHealthStream('claude', events, async (dir, rows) => {
+        const result = await runClaude('fixture', false, 'missing', 'test-model', 'high', '1', healthContext, dir);
+        assert.equal(result.sessionId, 'fresh-session');
+        assert.equal(rows().length, 1);
+        assert.deepEqual(result.health, { commands: 1, empty: 0, reasoning: 12 });
+        assert.equal(rows()[0][10], 'commands=1; empty=0; reasoning=12');
+    });
+});
+
+function agyCommand(index: number, command: string, state: 'ACTIVE' | 'DONE'): object {
+    return {
+        event: 'step_update',
+        step_update: {
+            conversation_id: 'c', step_index: index, state, step_type: 'tool', tool_name: 'run_command',
+            tool_info: { name: 'run_command', parameters: { CommandLine: command } },
+        },
+    };
+}
+
+function agyReasoning(index: number, thinkingTokens: number): object {
+    return {
+        event: 'step_update',
+        step_update: {
+            conversation_id: 'c', step_index: index, state: 'DONE', step_type: 'agent_response',
+            usage: { input_tokens: 468, output_tokens: 111, thinking_tokens: thinkingTokens },
+        },
+    };
+}
+
+void test('agy Health deduplicates ACTIVE and DONE, counts unfinished commands and prefers the session total', async () => {
+    const events = streamEvents(
+        agyCommand(2, 'echo hi', 'ACTIVE'),
+        agyCommand(2, 'echo hi', 'DONE'),
+        agyCommand(3, '   ', 'ACTIVE'),
+        agyReasoning(4, 5),
+        agyReasoning(5, 7),
+        { event: 'result', result: { conversation_id: 'c', status: 'SUCCESS', response: 'Done.',
+            usage: { input_tokens: 21165, output_tokens: 264, thinking_tokens: 12, total_tokens: 21429 } } },
+    );
+    await withHealthStream('agy', events, async (dir, rows) => {
+        const result = await runAgy('fixture', false, null, 'test-model', 'high', healthContext, dir);
+        assert.deepEqual(result.health, { commands: 2, empty: 1, reasoning: 12 });
+        assert.equal(rows()[0][10], 'commands=2; empty=1; reasoning=12');
+        const cold = await runColdAgyReview({ baseSha: 'a', headSha: 'b', files: ['file'] }, 'test-model', 'high', dir,
+            { ...healthContext, phase: 'code_review' });
+        assert.ok(cold.success);
+        assert.equal(rows()[1][10], '-');
+    });
+});
+
+void test('failed Codex session records commands so far and unknown reasoning', async () => {
+    await withHealthStream('codex', streamEvents(codexCommand('echo hi', 'cmd', true)) + '\nprocess.exit(1);', async (dir, rows) => {
+        const result = await runCodex('fixture', false, null, 'test-model', 'high', healthContext, dir);
+        assert.equal(result.exitCode, 1);
+        assert.deepEqual(rows()[0].slice(8), ['failed', 'high', 'commands=1; empty=0; reasoning=-']);
+    });
+});
+
+void test('failed Claude session with no main result records unknown reasoning', async () => {
+    const events = streamEvents(claudeAssistant('m', [bashBlock('c', 'echo hi')]), claudeResult(999, 'child'));
+    await withHealthStream('claude', events + '\nprocess.exit(1);', async (dir, rows) => {
+        await assert.rejects(runClaude('fixture', false, null, 'test-model', 'high', '1', healthContext, dir), /claude session exited 1/);
+        assert.deepEqual(rows()[0].slice(8), ['failed', 'high', 'commands=1; empty=0; reasoning=-']);
+    });
+});
+
+for (const reasoning of [null, 4]) {
+    void test(`failed agy session records ${reasoning === null ? 'unknown' : 'partial'} reasoning`, async () => {
+        const events = streamEvents(agyCommand(2, '', 'ACTIVE'), ...(reasoning === null ? [] : [agyReasoning(3, reasoning)]));
+        await withHealthStream('agy', events + '\nprocess.exit(1);', async (dir, rows) => {
+            const result = await runAgy('fixture', false, null, 'test-model', 'high', healthContext, dir);
+            assert.equal(result.exitCode, 1);
+            assert.deepEqual(rows()[0].slice(8), ['failed', 'high', `commands=1; empty=1; reasoning=${reasoning ?? '-'}`]);
+        });
+    });
+}
+
+void test('interactive session records a dash in the Health cell', async () => {
+    await withHealthStream('codex', '', async (dir, rows) => {
+        const result = await runCodex('fixture', true, null, 'test-model', 'high', healthContext, dir);
+        assert.equal(result.health, undefined);
+        assert.equal(rows()[0].length, 11);
+        assert.equal(rows()[0][10], '-');
+    });
+});
+
+void test('red-first: an end-of-options marker after -c is skipped when finding the script', async () => {
+    const events = streamEvents(
+        codexCommand("bash -c -- ''", 'item_0'),
+        codexCommand('/bin/zsh -lc -- ""', 'item_1'),
+        codexCommand("bash -c -- 'npm test'", 'item_2'),
+    );
+    await withHealthStream('codex', events, async (dir, rows) => {
+        const result = await runCodex('fixture', false, null, 'test-model', 'high', healthContext, dir);
+        assert.deepEqual(result.health, { commands: 3, empty: 2, reasoning: null });
+        assert.equal(rows()[0][10], 'commands=3; empty=2; reasoning=-');
+    });
 });

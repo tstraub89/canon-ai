@@ -2,13 +2,14 @@ import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
 import { die, info, warn } from '../cli.js';
 import { REPO_ROOT } from '../env.js';
 import { runCommandOrDie } from '../git.js';
-import { recordMetric } from '../metrics.js';
+import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { getAgyConfig } from '../policy.js';
 import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { promptColdReviewAgy, type ColdReviewRange } from '../prompts/index.js';
 import type { AgentBackend, AgentMetricsContext, AgentRunResult, ColdReviewResult } from './backend.js';
 import { AgentSessionError } from './errors.js';
 import { formatLiveTick, streamProcess } from './stream.js';
+import type { SessionHealth } from '../types.js';
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -23,6 +24,7 @@ async function streamAgy(command: string, prompt: string, model: string, resumeI
     let resultStatus: string | null = null;
     let response = '';
     let tokens: number | undefined;
+    const health = createSessionHealthTally();
     const args = [
         '--output-format', 'stream-json', '--dangerously-skip-permissions', '--mode', 'accept-edits',
         '--model', model, ...(resumeId ? ['--conversation', resumeId] : []), '-p', prompt,
@@ -41,17 +43,27 @@ async function streamAgy(command: string, prompt: string, model: string, resumeI
             }
             if (event.event === 'init' && typeof event.conversation_id === 'string' && event.conversation_id.trim()) {
                 sessionId = event.conversation_id;
+            } else if (event.event === 'step_update') {
+                const step = asObject(event.step_update);
+                if (step?.step_type === 'tool' && step.tool_name === 'run_command') {
+                    const parameters = asObject(asObject(step.tool_info)?.parameters);
+                    health.command(typeof step.step_index === 'number' ? step.step_index : null, parameters?.CommandLine);
+                } else if (step?.step_type === 'agent_response' && step.state === 'DONE') {
+                    health.addReasoning(asObject(step.usage)?.thinking_tokens);
+                }
             } else if (event.event === 'result') {
                 sawResult = true;
                 const result = asObject(event.result);
                 resultStatus = typeof result?.status === 'string' ? result.status : null;
                 response = typeof result?.response === 'string' ? result.response : '';
-                const total = asObject(result?.usage)?.total_tokens;
+                const usage = asObject(result?.usage);
+                const total = usage?.total_tokens;
                 tokens = typeof total === 'number' ? total : undefined;
+                health.setReasoningTotal(usage?.thinking_tokens);
             }
         },
     });
-    return { ...processResult, sessionId, sawResult, resultStatus, response, tokens };
+    return { ...processResult, sessionId, sawResult, resultStatus, response, tokens, health: health.snapshot() };
 }
 
 export async function runAgy(
@@ -86,9 +98,11 @@ export async function runAgy(
 
     let success = false;
     let tokens: number | undefined;
+    let health: SessionHealth | undefined;
     try {
         const result = await streamAgy(command, `${CODEX_HEADLESS}\n\n${renderedPrompt}`, model, resumeId, cwd, 'agy');
         tokens = result.tokens;
+        health = result.health;
         if (result.response) process.stdout.write(`${result.response}\n`);
 
         if (result.spawnError) {
@@ -112,12 +126,12 @@ export async function runAgy(
         success = exitCode === 0;
         return {
             backend: 'agy', exitCode, sessionId: result.sessionId,
-            capturedStdout: result.capturedStdout, text: result.response,
+            capturedStdout: result.capturedStdout, text: result.response, health,
         };
     } finally {
         if (metricsContext) recordMetric({
             ...metricsContext, agent: 'agy', model, effort, durationMs: Date.now() - startMs,
-            status: success ? 'ok' : 'failed', tokens,
+            status: success ? 'ok' : 'failed', tokens, health,
         });
     }
 }

@@ -1,17 +1,29 @@
-import { lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
-import { roleAssignmentFor, type Provider } from '../policy.js';
-import { info, warn } from '../cli.js';
+import path from 'node:path';
+import {
+    evaluateImplementChangeGate, isChangeGateIgnoredPath, lintSpecManifestForTasks,
+    manifestPreflightMessage, readSpecManifestSnapshots, type ChangeGateTask, type TaskManifestLint,
+} from '../validation.js';
+import { detectTier, roleAssignmentFor, type AgentBackendId, type Provider } from '../policy.js';
+import { info, setExitReason, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
-import { agentBackendFor } from '../agents/backend.js';
+import { agentBackendFor, type AgentRunResult } from '../agents/backend.js';
 import { promptImplement, promptImplementResume, promptImplementParkResume, promptImplementReroute, promptImplementRevisions } from '../prompts/index.js';
-import { commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch } from '../git.js';
+import { collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, resolveCommit } from '../git.js';
+import { formatHealthCell } from '../metrics.js';
 import { getActiveCwd, TASK_ARTIFACT_FILES } from '../worktree.js';
-import { autoBlockPhase, clearSessionPair, readStatus, writeStatus } from '../state.js';
+import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, readStatus, storedSessionBackend, writeStatus } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
-import type { PipelineState, PhaseRunResult, TaskContext } from '../types.js';
+import { isVerdict, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
 import { taskPhase } from '../../task/index.js';
 
 const RESUMES_PARKED_IMPLEMENT: Record<Provider, boolean> = { mixed: false, claude: true, gemini: false };
+const printedManifestWarnings = new Set<string>();
+
+function warnManifestOnce(message: string): void {
+    if (printedManifestWarnings.has(message)) return;
+    printedManifestWarnings.add(message);
+    warn(message);
+}
 
 export function scaffoldCommitHint(baseBranch: string, unpushedScaffold: boolean | null): string | null {
     if (unpushedScaffold === false) return null;
@@ -35,23 +47,144 @@ export function shouldUseImplementRevision(
     });
 }
 
+function buildChangeGateReason(input: {
+    pass: 'first' | 'reroute';
+    taskIds: string[];
+    unchangedTaskIds: string[];
+    otherChanged: string[];
+    result: AgentRunResult;
+    backendName: string;
+    dirtyOutside: string[];
+    baseBranch: string;
+    missingBaseTaskIds: string[];
+    committed: 'present' | 'empty' | 'unreadable';
+    manifestProblem: boolean;
+    delicateFullSend: boolean;
+}): string {
+    const { pass, taskIds, unchangedTaskIds, otherChanged, result, backendName, dirtyOutside,
+        baseBranch, missingBaseTaskIds, committed, manifestProblem, delicateFullSend } = input;
+    const exitCode = result.exitCode ?? 'unknown';
+    const sentences: string[] = [];
+    const listFiles = (files: string[]) => files.slice(0, 20).map(file => JSON.stringify(file)).join(', ') +
+        (files.length > 20 ? ` (+${files.length - 20} more)` : '');
+    if (result.exitCode !== 0) sentences.push(`${backendName} exited with status ${exitCode}. The session failed.`);
+    sentences.push(pass === 'first'
+        ? `No Affected Files changed for: ${unchangedTaskIds.join(', ')}.`
+        : `This reroute changed no Affected Files for any gated task: ${unchangedTaskIds.join(', ')}.`);
+    if (otherChanged.length > 0) sentences.push(`Other files that did change: ${listFiles(otherChanged)}.`);
+    sentences.push(`Session exit code ${exitCode}${result.health ? `; ${formatHealthCell(result.health)}` : ''}.`);
+    sentences.push(`Check Blockers in ${taskIds.map(id => `tasks/${id}/handoff.md`).join(', ')}.`);
+
+    const rerunForce = manifestProblem || delicateFullSend;
+    sentences.push(`Re-run \`canon run ${taskIds.join(' ')}${rerunForce ? ' --force' : ''}\` for a fresh implementer session.`);
+    if (manifestProblem) sentences.push("The re-run needs --force because an Affected Files manifest has problems. Fix the spec's Affected Files to remove that requirement.");
+    if (delicateFullSend) sentences.push('The re-run needs --force because a delicate task has full-send on. Turn full-send off to remove that requirement.');
+
+    const acceptForce = missingBaseTaskIds.length > 0 || committed === 'unreadable' ||
+        (committed === 'empty' && dirtyOutside.length === 0);
+    const acceptCommand = `canon task accept ${taskIds.join(' ')} implement${acceptForce ? ' --force' : ''}`;
+    sentences.push("If no change is correct, fill in handoff.md before accepting. Code review's pre-flight still checks it.");
+    if (dirtyOutside.length > 0) {
+        sentences.push(`Commit or discard the uncommitted files first: ${listFiles(dirtyOutside)}. Accept refuses a dirty tree, and using --force on it would leave those files uncommitted and outside the code-review diff.`);
+    }
+    sentences.push(`Run \`${acceptCommand}\` to accept.`);
+    if (missingBaseTaskIds.length > 0) {
+        sentences.push(`Accept needs --force because status.json is missing base_branch for ${missingBaseTaskIds.join(', ')}.`);
+    } else if (acceptForce) {
+        sentences.push(`Accept needs --force because the committed diff against ${baseBranch} is ${committed}.`);
+    }
+    if (dirtyOutside.length > 0) {
+        sentences.push(acceptForce
+            ? 'Drop --force if, after cleanup, every task records the same base_branch and the committed diff against it is readable and non-empty.'
+            : `Use --force only if a task is missing base_branch or the committed diff against ${baseBranch} is still empty or unreadable after cleanup.`);
+    }
+    return sentences.join(' ');
+}
+
+function enforceImplementChangeGate(input: {
+    tasks: readonly TaskContext[];
+    taskIds: string[];
+    gated: ChangeGateTask[];
+    pass: 'first' | 'reroute';
+    activeCwd: string;
+    baseBranch: string;
+    preSessionHead: string | null;
+    backendName: string;
+    result: AgentRunResult;
+}): void {
+    const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+    if (gated.length === 0) return;
+
+    const changed = pass === 'first'
+        ? collectImplementChangeSet(activeCwd, { kind: 'branch', baseRef: baseBranch })
+        : preSessionHead
+            ? collectImplementChangeSet(activeCwd, { kind: 'session', fromSha: preSessionHead })
+            : { ok: false as const, detail: 'could not resolve HEAD before the session' };
+    if (!changed.ok) {
+        warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
+        return;
+    }
+    const decision = evaluateImplementChangeGate(pass, gated, changed.paths, taskIds);
+    if (!decision.blocked) return;
+
+    const branchDiff = pass === 'first' ? { ok: true as const, files: changed.committed } : getAffectedFiles(baseBranch, activeCwd);
+    // The next run reads the spec and status again, including any edits made during this session.
+    const manifestProblem = lintSpecManifestForTasks(taskIds).length > 0;
+    const statuses = taskIds.map(taskId => ({ taskId, status: readStatus(taskId) }));
+    const reason = buildChangeGateReason({
+        pass, taskIds, ...decision, result, backendName, baseBranch, manifestProblem,
+        dirtyOutside: changed.uncommitted.filter(file => !isChangeGateIgnoredPath(file, taskIds)),
+        missingBaseTaskIds: statuses.filter(({ status }) => !status.base_branch?.trim()).map(({ taskId }) => taskId),
+        committed: !branchDiff.ok ? 'unreadable' : branchDiff.files.length > 0 ? 'present' : 'empty',
+        delicateFullSend: statuses.some(({ status }) => status.delicate === true && status.full_send === true),
+    });
+    for (const { taskId, status } of statuses) {
+        clearSessionPair(status, 'implementer');
+        writeStatus(taskId, status);
+    }
+    warn(reason);
+    autoBlockPhase(taskIds, 'implement', tasks[0].iterations_current_loop, reason);
+    setExitReason(reason);
+    process.exit(2);
+}
+
+function checkImplementManifest(taskIds: string[], failures: readonly TaskManifestLint[], force: boolean): void {
+    if (failures.length === 0) return;
+    const message = manifestPreflightMessage(failures, 'implement', force, taskIds);
+    warnManifestOnce(message);
+    if (!force) {
+        autoBlockPhase(taskIds, 'implement', 0, message);
+        process.exit(2);
+    }
+}
+
+function implementSessionFromSnapshot(tasks: readonly TaskContext[], backend: AgentBackendId): string | null {
+    const sessionIds = tasks.map(({ status }) => status.sessions?.implementer ?? status.sessions?.codex ?? null);
+    let mismatch = false;
+    for (const [index, { taskId, status }] of tasks.entries()) {
+        if (!sessionIds[index]) continue;
+        const stored = storedSessionBackend(status, 'implementer');
+        if (stored === backend) continue;
+        warn(`[${taskId}] Session implementer: stored backend ${stored}, current backend ${backend}; clearing slot pair and starting fresh.`);
+        mismatch = true;
+    }
+    if (!mismatch) return sessionIds[0];
+    for (const { taskId, status } of tasks) {
+        clearSessionPair(status, 'implementer');
+        writeStatus(taskId, status);
+    }
+    return null;
+}
+
 export async function runImplementPhase(
     state: PipelineState,
     interactive: boolean,
-    resumeId: string | null,
+    _resumeId: string | null, // The session recorded in the active checkout is authoritative.
     force = false,
 ): Promise<PhaseRunResult> {
-    const { tasks } = state;
-    const taskIds = tasks.map(t => t.taskId);
-    const manifestFailures = lintSpecManifestForTasks(taskIds);
-    if (manifestFailures.length > 0) {
-        const message = manifestPreflightMessage(manifestFailures, 'implement', force, taskIds);
-        warn(message);
-        if (!force) {
-            autoBlockPhase(taskIds, 'implement', 0, message);
-            process.exit(2);
-        }
-    }
+    const entryTasks = state.tasks;
+    const taskIds = entryTasks.map(t => t.taskId);
+    checkImplementManifest(taskIds, lintSpecManifestForTasks(taskIds), force);
 
     // Gated on count > 0 so MAX_REVIEW_LOOPS=0 (a valid, tested "no retries"
     // override — tests/pipeline-policy.test.ts) still lets the very first
@@ -61,7 +194,7 @@ export async function runImplementPhase(
     // (src/orchestrator/phases/implement.ts). The retained review-entry
     // backstop in code-review.ts is unaffected and keeps blocking the
     // first review round for cap=0, matching pre-relocation behavior.
-    const codeReviewCheck = evaluateCodeReviewLoop(tasks, getMaxReviewLoops(tasks));
+    const codeReviewCheck = evaluateCodeReviewLoop(entryTasks, getMaxReviewLoops(entryTasks));
     if (codeReviewCheck.count > 0 && codeReviewCheck.blocked) {
         warn(codeReviewCheck.reason);
         autoBlockPhase(taskIds, 'code_review', codeReviewCheck.count, codeReviewCheck.reason);
@@ -88,6 +221,28 @@ export async function runImplementPhase(
     }
     ensureBranch(taskIds, { force });
 
+    // A legacy non-worktree task can switch branches in the same directory.
+    // Validate the same checkout that supplies Affected Files to the change gate.
+    const manifests = readSpecManifestSnapshots(taskIds);
+    const manifestFailures = [...manifests].flatMap(([taskId, { issues }]) => issues.length > 0 ? [{ taskId, issues }] : []);
+    checkImplementManifest(taskIds, manifestFailures, force);
+    const tasks: TaskContext[] = taskIds.map(taskId => {
+        const status = readStatus(taskId);
+        const codeReview = status.phases.code_review;
+        const loop = currentLoopReviewRounds(codeReview);
+        const verdict = status.phases.spec_review?.verdict;
+        return {
+            taskId,
+            title: status.title ?? '(untitled)',
+            specReviewVerdict: isVerdict(verdict) ? verdict : '',
+            iterations: loop,
+            iterations_current_loop: loop,
+            iterations_total: codeReview?.iterations_total ?? codeReview?.iterations ?? 0,
+            rerouteCount: status.phases.implement?.reroute_count ?? 0,
+            status,
+        };
+    });
+    const snapshot: PipelineState = { ...state, tasks, tier: detectTier(tasks.map(task => task.status)) };
     const activeCwd = getActiveCwd(taskIds);
     const baseBranch = getBaseBranch(taskIds);
     const affected = getAffectedFiles(baseBranch, activeCwd);
@@ -99,11 +254,12 @@ export async function runImplementPhase(
     const isRerouted = tasks.some(t => t.status.phases.implement?.rerouted === true);
     const wasImplementInProgress = tasks.some(t => t.status.phases.implement?.status === 'in_progress');
     const phaseLabel = isRevision ? ', revision' : isRerouted ? ', reroute (spec amended)' : '';
-    const backend = agentBackendFor('implementer', roleAssignmentFor(state.provider));
-    info(`Phase: implement (${backend.displayName}${state.isBundle ? ' bundle' : ''}${phaseLabel})`);
+    const backend = agentBackendFor('implementer', roleAssignmentFor(snapshot.provider));
+    const resumeId = implementSessionFromSnapshot(tasks, backend.id);
+    info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? ' bundle' : ''}${phaseLabel})`);
     for (const t of tasks) taskPhase(t.taskId, 'implement', 'in_progress');
 
-    const isParkResume = RESUMES_PARKED_IMPLEMENT[state.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some(t => t.status.phases.implement?.status === 'blocked');
+    const isParkResume = RESUMES_PARKED_IMPLEMENT[snapshot.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some(t => t.status.phases.implement?.status === 'blocked');
     const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
     // Only pass a resumeId when we're deliberately continuing an implement session.
     // A stored codex session from spec_review (full-tier tasks) must not bleed into
@@ -111,20 +267,43 @@ export async function runImplementPhase(
     // file ops would land in the wrong tree.
     const shouldResume = isRevision || isRerouted || isResume || isParkResume;
     const implementPrompt = isRevision
-        ? promptImplementRevisions(state, affectedFiles, baseBranch)
+        ? promptImplementRevisions(snapshot, affectedFiles, baseBranch)
         : isRerouted
-            ? promptImplementReroute(state, resumeId !== null, affectedFiles, baseBranch)
+            ? promptImplementReroute(snapshot, resumeId !== null, affectedFiles, baseBranch)
             : isParkResume
-                ? promptImplementParkResume(state, affectedFiles, baseBranch)
+                ? promptImplementParkResume(snapshot, affectedFiles, baseBranch)
                 : isResume
-                    ? promptImplementResume(state)
-                    : promptImplement(state, 'fresh', affectedFiles, baseBranch);
+                    ? promptImplementResume(snapshot)
+                    : promptImplement(snapshot, 'fresh', affectedFiles, baseBranch);
+    const gated: ChangeGateTask[] = [];
+    if (!isRevision) {
+        for (const { taskId, status } of tasks) {
+            const manifest = manifests.get(taskId)!;
+            if (manifest.issues.length > 0) {
+                warnManifestOnce(`Change gate skipped for ${taskId}: its spec's Affected Files has manifest problems and --force is set.`);
+                continue;
+            }
+            if (isRerouted && (status.phases.implement as { reroute_exempt?: unknown } | undefined)?.reroute_exempt === true) continue;
+            const affected = manifest.files
+                .map(entry => path.posix.normalize(entry))
+                .filter(entry => !isChangeGateIgnoredPath(entry, taskIds));
+            if (affected.length > 0) gated.push({ taskId, affected });
+        }
+    }
+    const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit('HEAD', activeCwd) : null;
     const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
             taskId: taskIds.join('+'),
             phase: 'implement',
             iteration: tasks[0].iterations_current_loop,
             activeCwd,
         }, cwd: activeCwd, wrapForResume: !isRerouted });
+
+    if (!isRevision) {
+        enforceImplementChangeGate({
+            tasks, taskIds, gated, pass: isRerouted ? 'reroute' : 'first', activeCwd, baseBranch,
+            preSessionHead, backendName: backend.displayName, result,
+        });
+    }
 
     if (isRevision) {
         const dirtyResult = gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');

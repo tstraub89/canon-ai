@@ -272,3 +272,74 @@ End-to-end tests are N/A: canon-ai has no UI or end-to-end surface.
 - [x] (Bug/flake fixes; N/A for features/refactors) *Problem* states the confirmed mechanism and how it was confirmed, with evidence matching the mechanism class (runtime-dependent mechanisms need executed confirmation), not merely a plausible cause; *Acceptance Criteria* includes a red-first regression-test AC or an explicit environment-bound and faithful-repro-impractical escape with a deterministic alternative
 - [x] (Refactors; N/A for features/bug fixes) *Problem* records the correctness audit of each behavior declared preserved, with one outcome each (correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk) stated before any "preserve" AC
 - [x] *Judgment Calls* lists every judgment call the spec makes, each with its strongest alternative and a Decided by value (`Human` or `Author`), or says `None — <reason>`
+
+## Amendment
+
+Round 3 of code review left three bugs and one spec gap open. This amendment covers all four. Where it conflicts with the text above, this section wins. Every other AC, Non-Goal and Judgment Call still holds.
+
+### Problem
+
+1. **A broken spec leaves changes behind.** The round-2 fix moved the first-pass manifest pre-flight in `runImplementPhase` to after `commitTaskArtifactsToBase` and `ensureBranch`. On a first pass in worktree mode with an invalid Affected Files table, canon now commits the scaffold to the base branch and creates the worktree before it blocks. Fixing the spec in the main checkout doesn't help, because the re-run reads the worktree's copy. Reproduced by the review's anchored lens.
+2. **`worktree: false` tasks can be judged on stale status.** `ensureBranch` can switch branches in the main checkout, but the pass kind and `reroute_exempt` come from the `status.json` read before the switch. A reroute that changed nothing can be judged as a first pass, and an earlier round's commit then satisfies the gate. Reproduced by the Codex lens.
+3. **`bash -c -- ''` is not counted as empty.** `isEmptyShellCommand` takes the word after `-c` as the script without skipping an end-of-options `--`.
+4. **The printed accept command without `--force` fails in a linked worktree.** Accept reads `git status --porcelain=v1 -uall` through `git()` in `src/task/index.ts`, which trims the output. That removes the leading space of a first line such as ` M tasks/<id>/status.json`. `parsePorcelainPath` then drops three characters and gets `asks/<id>/status.json`, so accept refuses the task's own file as uncommitted source. The mechanism is deterministic, was read in the code, and was reproduced by the implementer and the Codex lens. The bug is also in released canon.
+
+### Decision
+
+**Bugs 1 and 2 are one restructure of `runImplementPhase`:**
+
+- The manifest pre-flight runs at phase entry on every pass, before any git side effect.
+- After `ensureBranch`, and before implement is marked `in_progress`, canon reads each task's status and manifest once from the active checkout. The pass kind (first, resumed, reroute or revision), `reroute_exempt` and gate eligibility all come from that snapshot. So do the prompt choice and the task state the prompt is rendered from, including each member's exemption and the amendment round it names. The stored implementer session comes from it as well: a session is resumed only if the active checkout's status records it as usable, and otherwise the implementer starts fresh. Nothing after `ensureBranch` uses the earlier status for any of these. The block reason's re-run and accept instructions still read the status and manifest again after the session, because the session may have edited them.
+- If the snapshot's manifest has problems and the run has no `--force`, canon blocks before a session starts, as the pre-flight does today. Under `--force`, eligibility follows the snapshot only: a manifest that was malformed at entry but is valid after branch setup is gated. Each distinct pre-flight message, and the gate-skipped warning for each task, is printed at most once per run.
+
+**Bug 3:** skip one `--` between the `-c` option group and the script.
+
+**Bug 4:** accept's dirty-tree check parses untrimmed porcelain output. This is the only change allowed in `src/task/index.ts`. The shared `git()` helper keeps trimming for its other callers, and what accept treats as dirty is unchanged.
+
+### Judgment Calls
+
+| Call | Chosen | Strongest alternative | Why | Decided by |
+|---|---|---|---|---|
+| Accept bug | Fix it in this task | Record it as a known risk | The gate prints this command, and it fails in the default worktree mode | `Human` |
+| Scope of the accept fix | Read untrimmed output in accept's dirty check only | Stop trimming in the shared `git()` helper | Its other callers rely on trimmed output | `Author` |
+| `worktree: false` task started from another branch | Check the manifest in the starting checkout, then again after the switch; either can block | Skip the first check when a switch is coming | The first check is what released canon does, and the scaffold commit happens before the switch | `Author` |
+
+### Non-Goals
+
+- Any other change to `canon task accept`, or to other callers of `git()` in `src/task/index.ts`.
+- Re-running decisions made before `ensureBranch` for a `worktree: false` task whose branches disagree: which phase runs, and the review-loop cap. These behave as in released canon. The phase may keep receiving a session id from its caller, but must not use one that the active checkout doesn't record.
+
+This replaces "or `canon task accept`" in the original Non-Goals, only as far as Bug 4 needs.
+
+### Acceptance Criteria
+
+Tests use a real temporary git repository, as the original gate ACs do. "Red-first" here means the test fails on `9e5e1d6` for the reason given in this amendment's Problem.
+
+- [ ] AC-A1 (red-first): On a first pass of a `worktree: true` task that has no branch yet, with an invalid Affected Files table and no `--force`, canon exits `2` with implement `blocked`. The malformed `spec.md` is an uncommitted edit in the main checkout when the run starts, so a scaffold commit would be visible. After the block, the base branch tip is unchanged, the edit is still uncommitted, no task branch or worktree exists, and no agent was called.
+- [ ] AC-A2 (red-first): From the exact state AC-A1's block leaves, fixing the spec in the main checkout and re-running plain `canon run <id>` starts an implementer session.
+- [ ] AC-A3 (red-first): A `worktree: false` task is started from a branch whose `status.json` records no reroute, while the task branch's copy records one and already has a committed Affected File. The task branch is on reroute round 2. A session that changes nothing is blocked as a reroute, and the prompt the fake agent received is the reroute prompt and names `## Amendment Round 2`.
+- [ ] AC-A4 (red-first): In a `worktree: false` bundle reroute where only the task branch's `status.json` marks one member `reroute_exempt`, a change that matches only that member does not satisfy the gate, and the prompt the fake agent received treats that member as exempt rather than asking for its amendment.
+- [ ] AC-A10: In AC-A3's branch split, the starting branch's `status.json` records an implementer session. If the task branch records none, the agent is called without a resume id and receives the task branch's reroute prompt. If the task branch records a different session, only that one is resumed.
+- [ ] AC-A5: The existing `manifest pre-flight uses the checked-out task branch with worktree disabled` tests still pass with and without `--force`. Under `--force`, a manifest that is malformed in the same way at entry and after branch setup prints its pre-flight message once and the gate-skipped warning once per task. In the reverse case, where the starting checkout's manifest is malformed and the task branch's is valid, `--force` prints the pre-flight warning, prints no gate-skipped warning, and a session that changes nothing is blocked.
+- [ ] AC-A6 (red-first): `bash -c -- ''` and `/bin/zsh -lc -- ""` count as empty. `bash -c -- 'npm test'` does not.
+- [ ] AC-A7 (red-first): In a linked worktree, a reroute whose branch has commits changes nothing, and the only uncommitted files are tracked files under `tasks/<id>/`. The printed `canon task accept <id> implement`, run as printed without `--force`, succeeds, and the next `canon run` enters code review.
+- [ ] AC-A8: Without `--force`, accept still refuses a tree whose first porcelain line is an unstaged edit to a tracked source file, and the error shows that file's full path.
+- [ ] AC-A9 (replaces AC-22): `git diff --name-only` against the base lists none of `src/orchestrator/main.ts`, `.canon/templates/status.json` and `templates/.canon/templates/status.json`. The diff to `src/task/index.ts` touches only how accept's dirty-tree check reads git status, and the diff to `src/orchestrator/types.ts` adds no field to the phase-entry type (both verified by reading the diff).
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `src/orchestrator/phases/implement.ts` | Manifest pre-flight before git side effects; one status and manifest snapshot after branch setup |
+| `src/orchestrator/metrics.ts` | Skip one end-of-options marker before the script |
+| `src/task/index.ts` | Accept's dirty-tree check parses untrimmed porcelain output |
+| `tests/implement-change-gate.test.ts` | AC-A1 to AC-A5, AC-A7 and AC-A10. Fixtures that pass a resume id also store it in `status.json` |
+| `tests/agent-backend.test.ts` | AC-A6 |
+| `tests/task-cli.test.ts` | AC-A8 |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Change-gate section, only where it describes when the manifest is checked |
+| `dist/orchestrator/run-task.js`, `dist/cli/index.js` | Rebuilt by `npm run build` |
+
+### Known Risks
+
+- **A `worktree: false` task whose starting branch holds an old, malformed spec blocks at entry even if the task branch's spec is valid.** Checking out the task branch and re-running clears it. Released canon does the same.
+- **AC-A7 can pass without testing the bug** if the first porcelain line doesn't start with a space, for example when only untracked files are present. The fixture must assert that it does before running accept.
