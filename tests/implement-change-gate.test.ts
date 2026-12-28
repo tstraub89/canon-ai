@@ -556,7 +556,10 @@ function checkAcceptHint({ reroute, dirty, unreadable, forced, missingBase }: {
     reroute: boolean; dirty: boolean; unreadable: boolean; forced: boolean; missingBase?: 'change-gate' | 'sibling';
 }): void {
     withTempDir('change-gate-', dir => {
-        const f = fixture(dir, missingBase === 'sibling' ? ['change-gate', 'sibling'] : undefined);
+        // Without a worktree, implement commits the scaffold to the task branch, so the
+        // branch is not empty. (That commit is skipped when the temp path is an alias,
+        // as on macOS.) A worktree branch starts with the scaffold already on main.
+        const f = fixture(dir, missingBase === 'sibling' ? ['change-gate', 'sibling'] : undefined, !reroute);
         if (reroute) {
             commitEarlierChange(f);
             f.reroute();
