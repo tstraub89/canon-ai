@@ -210,7 +210,7 @@ Every round — the Round 1 body and each `## Round N` section — includes one 
 
 Include:
 - Stage 1: anchored lens validation gate result and AC table.
-- Stage 2 / Findings: surviving findings with altitude (`code-bug` or `spec-gap`), source lens, and file:line.
+- Stage 2 / Findings: surviving findings with altitude ({{#carryTestGaps}}`code-bug`, `spec-gap` or `test-gap`{{/carryTestGaps}}{{^carryTestGaps}}`code-bug` or `spec-gap`{{/carryTestGaps}}), source lens, and file:line.
 - Dismissed Cold Findings: every dropped cold finding plus the reason, {{#crossFamily}}including `Dismissed (cold-Claude): ...` and `Dismissed ({{coldLabel}}): ...` entries where applicable.{{/crossFamily}}{{^crossFamily}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/crossFamily}}
 - Final Verdict: check exactly one verdict checkbox, including `Spec gap` when applicable (except the missing-lens stop in step 1, which checks none).
 {{#carryTestGaps}}

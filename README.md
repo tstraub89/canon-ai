@@ -489,7 +489,7 @@ Telemetry rows record resolved Effort and end with Health, which reports shell c
 
 ### Configuring code review test findings
 
-Set code_review.test_findings in `.canon/config.json` to `"block"` (default)
+Set the `"code_review.test_findings"` key in `.canon/config.json` to `"block"` (default)
 or `"carry"`:
 
 ```json

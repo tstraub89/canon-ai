@@ -276,6 +276,19 @@ Switch an existing task with `canon task set <id> provider <mixed|claude|gemini>
 
 In `gemini` mode, Claude Code holds author, planner, code-review foreman and QA. Gemini via the Antigravity CLI (`agy`) handles spec review, implementation and the cold code-review lens. Install `agy` and sign in once in an interactive `agy` session. `canon doctor` checks that the resolved ids are listed by `agy models`. The catalog can be listed while signed out. The Codex binary, project-trust and sandbox-network checks run only when Codex is required.
 
+| Gemini phase | XS | S | M | L | XL / delicate |
+|---|---|---|---|---|---|
+| Spec review | light / medium | light / high | light / high | light / high | strong / high |
+| Implementation | light / medium | light / high | light / high | light / high | strong / high |
+| Cold code review | light / high | light / high | light / high | strong / high | strong / high |
+
+Light defaults to `gemini-helium` and strong to `gemini-4-neon`. Canon appends the cell's effort to the family, for example `gemini-helium-high`. Set `AGY_MODEL_LIGHT` or `AGY_MODEL_STRONG` to override `agy.models.light` or `agy.models.strong` in the main checkout's optional .canon/config.json. Blank environment values fall through to config, then defaults. Each override must start with `gemini-`. Supply the family name so the effort suffix is appended only once. Canon validates the agy section only for Gemini runs and Gemini doctor checks. Plain `--ship` skips provider resolution and agy checks. Gemini uses the built-in effort matrix independently of Codex configuration.
+
+Headless runs, including retries and the cold lens, pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. The cold lens is read-only by prompt only. Canon leaves every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) to the operator. Make sure deny rules allow canon, git and the project's test commands. A deny rule can let a run exit successfully while skipping phase bookkeeping, in which case canon uses the usual evidence check and one resumed retry.
+
+Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode settings. Check that the model shown by agy matches the model canon requested because agy can fall back to another model. A headless run needs a `SUCCESS` result and exit status 0. Fix sign-in or model availability before retrying a failed run. Neon availability and reliability can vary by account. The strong family can be set to `gemini-helium` if needed.
+
+
 ### Code review settings
 
 Set the optional `code_review.test_findings` key in the main checkout's
@@ -302,19 +315,6 @@ and cited. These cases still block, even if the fix is test-only:
 
 If any task in a run has a code bug or spec gap, no test gaps are carried in
 that run.
-
-| Gemini phase | XS | S | M | L | XL / delicate |
-|---|---|---|---|---|---|
-| Spec review | light / medium | light / high | light / high | light / high | strong / high |
-| Implementation | light / medium | light / high | light / high | light / high | strong / high |
-| Cold code review | light / high | light / high | light / high | strong / high | strong / high |
-
-Light defaults to `gemini-helium` and strong to `gemini-4-neon`. Canon appends the cell's effort to the family, for example `gemini-helium-high`. Set `AGY_MODEL_LIGHT` or `AGY_MODEL_STRONG` to override `agy.models.light` or `agy.models.strong` in the main checkout's optional .canon/config.json. Blank environment values fall through to config, then defaults. Each override must start with `gemini-`. Supply the family name so the effort suffix is appended only once. Canon validates the agy section only for Gemini runs and Gemini doctor checks. Plain `--ship` skips provider resolution and agy checks. Gemini uses the built-in effort matrix independently of Codex configuration.
-
-Headless runs, including retries and the cold lens, pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. The cold lens is read-only by prompt only. Canon leaves every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) to the operator. Make sure deny rules allow canon, git and the project's test commands. A deny rule can let a run exit successfully while skipping phase bookkeeping, in which case canon uses the usual evidence check and one resumed retry.
-
-Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode settings. Check that the model shown by agy matches the model canon requested because agy can fall back to another model. A headless run needs a `SUCCESS` result and exit status 0. Fix sign-in or model availability before retrying a failed run. Neon availability and reliability can vary by account. The strong family can be set to `gemini-helium` if needed.
-
 
 ## Claude Model/Effort Matrix
 

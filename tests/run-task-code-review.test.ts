@@ -592,7 +592,10 @@ void test('invalid code review setting stops before the cold lens and leaves pha
             else fs.writeFileSync(path.join(activeCwd, '.canon/config.json'), content);
             const events: string[] = [];
             const deps = makeDeps({ activeCwd, events });
-            deps.requireCodeReviewSection = root => requireCodeReviewSection(root ?? activeCwd);
+            deps.requireCodeReviewSection = (...roots) => {
+                assert.equal(roots.length, 0, 'the code-review phase must use the main checkout default, not pass its task worktree');
+                return requireCodeReviewSection(activeCwd);
+            };
             const message = await captureDie(() => runCodeReviewPhase(makeState([id]), false, null, deps));
             assert.match(message, /\.canon\/config\.json/);
             assert.deepEqual(events, ['verifyBranch']);

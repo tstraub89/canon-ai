@@ -44,7 +44,7 @@ Cross-reference **every** AC from the spec. Missing an AC from this table is its
 
 > If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch. Only when the reviewer's instructions allow carrying test gaps, Stage 2 still runs, and a round with only test gaps marks Stage 1 Pass.
 
-## Stage 2 — Code Quality (only if Stage 1 passed)
+## Stage 2 — Code Quality (only if Stage 1 passed, unless the reviewer's instructions allow carrying test gaps)
 
 ### Summary
 

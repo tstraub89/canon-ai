@@ -32,7 +32,7 @@
 | `tests/docs-freshness.test.ts` | Covers config defaults, valid and invalid values, unknown keys, loader errors and top-level recognition. |
 | `tests/run-task-codex-config.test.ts` | Covers startup validation in all providers, plain ship exemption and main-checkout precedence over both differing worktree values. |
 | `tests/run-task-code-review.test.ts` | Covers invalid/unreadable round stops, delicate bundle override, prompt mode and exactly one effective-mode line. |
-| `tests/cli.test.ts` | Covers doctor outcomes and Gemini check visibility; existing doctor status checks now account for unsupported Node majors. |
+| `tests/cli.test.ts` | Covers doctor outcomes and Gemini check visibility. |
 | `tests/run-task-prompts.test.ts`, `tests/run-task-prompts.golden.json` | Covers carry and default prompt behavior, blocking/verdict/QA rules and four carry goldens; updated three QA goldens. |
 | `tests/red-first-evidence-template.test.ts` | Covers charter and review-template conditional Stage 2 wording. |
 | `dist/cli/index.js`, `dist/orchestrator/run-task.js` | Rebuilt committed CLI artifacts. |
@@ -225,3 +225,58 @@ _Include only when this round makes an earlier Self-Check row incomplete or untr
 | `npm run build` | Pass | Re-run passed. |
 | `npm run sync-templates:check` | Pass | Re-run passed; all canon-managed files are in sync. |
 | `npm run docs-refs-check` | Pass | Re-run passed; all refs OK. |
+
+## Iteration 2 — addressing review round 1
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Moved Code review settings below the complete Gemini settings section, preserving the Gemini heading's content. |
+| `src/orchestrator/prompts/templates/code-review-foreman.md` | Lists `test-gap` as a carried-mode finding altitude while preserving default rendered wording. |
+| `src/orchestrator/prompts/templates/qa.md` | Tells QA to ignore headings in HTML comments and emit only the carried gap's `Test gap:` row. |
+| `.canon/templates/review.md`, `templates/.canon/templates/review.md` | Qualified the Stage 2 heading for reviews whose instructions allow carrying. |
+| `README.md`, `.canon/README.md`, `templates/.canon/README.md` | Formatted the config key and linked to the correct named section. |
+| `tests/run-task-prompts.test.ts`, `tests/run-task-prompts.golden.json` | Made the carry round 3 golden render Round 3, asserted the round 3+ retention rule and all required AC-10–12 prompt rules, and updated QA prompt goldens. |
+| `tests/run-task-code-review.test.ts` | Asserted the code-review phase calls the config helper without a worktree root argument. |
+| `dist/orchestrator/run-task.js` | Rebuilt output after foreman and QA prompt template changes. |
+| `tasks/test-only-review-findings/notes.md` | Recorded docs-refs-check's symbol handling for dotted inline config keys. |
+| `tasks/test-only-review-findings/handoff.md` | Corrected the stale doctor-test description and recorded the review fixes, self-check and validation. |
+
+### Findings addressed
+
+- _correctness bug:_ Code review settings interrupted the Gemini section → moved the section below the final Gemini settings paragraph in both docs copies.
+- _correctness bug:_ The carry round 3 golden rendered Round 2 → built it from a state with two completed iterations and asserted `This is Round 3` plus round 3+ retention.
+- _correctness bug:_ Required carry assertions were missing → added rendered-prompt assertions for bundle-wide blocking, Stage 2 absence, product-code confirmation/citation, conditional Stage 1 failure return, and carried-gap record fields on round 1 and round 3+.
+- _correctness bug:_ No phase test pinned use of the main checkout config → the phase test now fails with a specific assertion if a root argument is passed.
+- _correctness bug:_ Handoff overclaimed test coverage → corrected AC-9 through AC-12 deltas below, updated this iteration's Test integrity evidence, and removed the stale Node-major statement from the `tests/cli.test.ts` Changes description.
+- _risk/guardrail:_ QA could mistake the commented template heading for the final review round → explicitly ignores headings in HTML comments; the rendered prompt test pins this, and QA goldens were regenerated.
+- _optional cleanup/nit:_ Clarified QA follow-up exclusivity, carry-mode finding altitude, the Stage 2 heading, and README setting formatting/section link.
+
+### AC deltas
+
+- AC-5: Partial → Met; `tests/run-task-code-review.test.ts` asserts no task-worktree root is passed to the phase's config reader.
+- AC-9: Partial → Met; `tests/run-task-prompts.test.ts` renders a true Round 3 prompt and asserts its retention rule; the carry golden was regenerated.
+- AC-10: Partial → Met; rendered-prompt assertions now pin bundle-wide blocking, no approval without Stage 2, `spec_gap` behavior, and foreman product-code confirmation.
+- AC-11: Partial → Met; rendered-prompt assertions pin product-code `file:line` citations, Stage 2 after Stage 1 failure, conditional acceptance of that return, and absence of the exception in default mode.
+- AC-12: Partial → Met; round 1 and round 3+ prompt assertions pin the heading, entry fields, Partial note and Stage 1 Pass rule; round 3+ retention is asserted.
+- AC-13: Remains Met; the QA assertion additionally pins ignoring HTML-comment headings and the single `Test gap:` row.
+- AC-14: Partial → Met; Gemini settings now remain under `### Gemini settings`, with Code review settings placed after its last paragraph in both docs copies.
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | `tests/run-task-prompts.test.ts` asserts literal AC-9–12 carry rules, Round 3 and carried-gap retention; reverting the round-state change gives the old Round 2 output, and removing any conditional prompt rule makes its matching assertion fail. The QA test asserts HTML-comment handling and single-row mapping. `tests/run-task-code-review.test.ts` asserts `roots.length === 0`, so passing the worktree root fails with that reason. Existing AC-8 goldens remain unchanged. The scoped run `node --test --import ./tests/md-loader-register.mjs --import tsx tests/run-task-prompts.test.ts tests/run-task-code-review.test.ts` passed. |
+| Restatement sweep | Searched `README.md docs .canon templates/docs src/orchestrator/prompts tests/run-task-prompts.test.ts` for `Stage 2 (only if Stage 1 passed)`, `Stage 2 / Findings`, `last .*## Round N`, `code_review.test_findings`, and `Code review settings`. Relevant hits were in the changed in-scope docs/prompts/tests and their `templates/` mirrors, all updated. `docs-refs-check` initially rejected the bare dotted key as an unresolved symbol; quoting it in JSON key form fixed that reference, and the rerun passed. |
+
+### Re-run validation (only checks that re-ran)
+
+| Check | Result | Notes |
+|---|---|---|
+| `node --test --import ./tests/md-loader-register.mjs --import tsx tests/run-task-prompts.test.ts tests/run-task-code-review.test.ts` | Pass | 168 tests passed, 0 failed. |
+| `npm run lint` | Pass | Passed. |
+| `npm run type-check` | Pass | Passed. |
+| `npm run build` | Pass | Passed; generated `dist/orchestrator/run-task.js` is listed in Changes. |
+| `npm run sync-templates:check` | Pass | All canon-managed files in sync. |
+| `npm run docs-refs-check` | Pass | All refs OK after formatting the dotted config key as a quoted JSON key. |
