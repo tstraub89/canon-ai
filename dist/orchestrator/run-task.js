@@ -85,7 +85,7 @@ var AgentSessionError = class extends Error {
   signal;
   reason;
   sessionId;
-  rerouteHead;
+  implementHead;
   constructor(options) {
     super(options.reason);
     this.name = "AgentSessionError";
@@ -93,7 +93,7 @@ var AgentSessionError = class extends Error {
     this.kind = options.kind;
     this.reason = options.reason;
     this.sessionId = options.sessionId ?? null;
-    this.rerouteHead = options.rerouteHead ?? null;
+    this.implementHead = options.implementHead ?? null;
     this.exitCode = options.exitCode ?? null;
     this.signal = options.signal ?? null;
   }
@@ -104,13 +104,13 @@ function isAgentSessionError(error) {
 function endSentence(text) {
   return /[.!?…]$/.test(text) ? text : text + ".";
 }
-function usageLimitError(phase, message, sessionId, rerouteHead) {
+function usageLimitError(phase, message, sessionId, implementHead) {
   return new AgentSessionError({
     agent: "codex",
     kind: "usage_limit",
     reason: `Codex hit a usage limit during ${phase}: ${message}`,
     sessionId,
-    rerouteHead
+    implementHead
   });
 }
 
@@ -1407,6 +1407,14 @@ function getStoredSessionId(taskIds, agent) {
   const sessions = readStatus(taskIds[0]).sessions;
   return sessions?.[agent] ?? sessions?.[LEGACY_SESSION_SLOTS[agent]] ?? null;
 }
+function implementResumeRound(status) {
+  const review = status.phases.code_review;
+  return {
+    reroute_count: status.phases.implement?.reroute_count ?? 0,
+    code_review_iterations: review?.iterations_total ?? currentLoopReviewRounds(review),
+    code_review_preflight_rejections: review?.preflight_rejections_total ?? review?.preflight_rejections_current_loop ?? 0
+  };
+}
 function autoBlockPhase(taskIds, phase, iterationCount, reason, cause, options = {}) {
   const today2 = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   for (const taskId of taskIds) {
@@ -1424,8 +1432,8 @@ function autoBlockPhase(taskIds, phase, iterationCount, reason, cause, options =
       reason,
       ...cause ? { cause } : {},
       ...options.usageLimit ? { usage_limit: true } : {},
-      ...options.rerouteResume ? {
-        reroute_resume: { ...options.rerouteResume, reroute_count: phaseEntry?.reroute_count ?? 0 }
+      ...options.implementResume ? {
+        implement_resume: { ...options.implementResume, ...implementResumeRound(status) }
       } : {}
     });
     status.updated = today2;
@@ -9357,6 +9365,29 @@ function implementSessionFromSnapshot(tasks, backend) {
   }
   return null;
 }
+function usageLimitContinuationHead(input) {
+  const { tasks, blocks, sessionId, isRevision, baseBranch, activeCwd, currentHead } = input;
+  const baseline = blocks[0]?.implement_resume?.head ?? blocks[0]?.reroute_resume?.head;
+  if (!baseline || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseline)) return null;
+  const sameRound = tasks.every(({ status }, index) => {
+    const block = blocks[index];
+    const round = implementResumeRound(status);
+    const saved = block?.implement_resume;
+    if (saved) {
+      return saved.head === baseline && saved.session_id === sessionId && saved.reroute_count === round.reroute_count && saved.code_review_iterations === round.code_review_iterations && saved.code_review_preflight_rejections === round.code_review_preflight_rejections;
+    }
+    const legacy = block?.reroute_resume;
+    return !isRevision && legacy?.head === baseline && legacy.session_id === sessionId && legacy.reroute_count === round.reroute_count;
+  });
+  if (!sameRound || !isAncestorCommit(baseline, currentHead, activeCwd)) return null;
+  const baseHead = resolveCommit(baseBranch, activeCwd);
+  if (!baseHead) return null;
+  const originalBase = resolveMergeBase(baseHead, baseline, activeCwd);
+  return originalBase && originalBase === resolveMergeBase(baseHead, currentHead, activeCwd) ? baseline : null;
+}
+function isMeaningfulRevisionChange(file) {
+  return !file.startsWith("tasks/") || file.endsWith("/handoff.md") || file.endsWith("/notes.md");
+}
 async function runImplementPhase(state, interactive, _resumeId, force = false) {
   const entryTasks = state.tasks;
   const taskIds = entryTasks.map((t) => t.taskId);
@@ -9436,15 +9467,17 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       if (affected2.length > 0) gated.push({ taskId, affected: affected2 });
     }
   }
-  let preSessionHead = null;
-  if (isRerouted && gated.length > 0) {
-    const parkedHead = latestImplementBlocks[0]?.reroute_resume?.head;
-    const followsPark = !interactive && resumeId && resumesUsageLimit && parkedHead && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(parkedHead) && tasks.every((task, index) => {
-      const parked = latestImplementBlocks[index]?.reroute_resume;
-      return parked?.head === parkedHead && parked.session_id === resumeId && parked.reroute_count === task.rerouteCount;
-    });
-    preSessionHead = (followsPark ? resolveCommit(parkedHead, activeCwd) : null) ?? resolveCommit("HEAD", activeCwd);
-  }
+  const currentHead = backend.id === "codex" || isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
+  const continuationHead = (isRevision || isRerouted) && resumesUsageLimit && resumeId && currentHead ? usageLimitContinuationHead({
+    tasks,
+    blocks: latestImplementBlocks,
+    sessionId: resumeId,
+    isRevision,
+    baseBranch,
+    activeCwd,
+    currentHead
+  }) : null;
+  const preSessionHead = continuationHead ?? currentHead;
   const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "implement",
@@ -9468,14 +9501,10 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
     });
   }
   if (isRevision) {
-    const dirtyResult = gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
-    const meaningfulChanges = dirtyResult.ok ? [...parsePorcelain(dirtyResult.stdout)].filter((f) => {
-      if (!f.startsWith("tasks/")) return true;
-      if (f.endsWith("/handoff.md")) return true;
-      if (f.endsWith("/notes.md")) return true;
-      return false;
-    }) : ["<git-status-failed>"];
-    if (dirtyResult.ok && meaningfulChanges.length === 0) {
+    const continued = continuationHead ? collectImplementChangeSet(activeCwd, { kind: "session", fromSha: continuationHead }) : null;
+    const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
+    const changedPaths = continued?.ok ? continued.paths : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+    if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
       warn("");
       warn(`\u26A0\uFE0F  ${backend.displayName} revision iteration produced no source-file changes.`);
       warn(`    This is the resumed-session hallucination signature: ${backend.displayName} believed`);
@@ -9505,7 +9534,7 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
     sessionId: result.sessionId,
     exitCode: result.exitCode,
     ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
-    ...backend.id === "codex" && preSessionHead ? { rerouteHead: preSessionHead } : {}
+    ...backend.id === "codex" && preSessionHead ? { implementHead: preSessionHead } : {}
   };
 }
 
@@ -13749,7 +13778,7 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
     const complete = phase === "implement" ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
     if (!complete) {
       if (phase === "spec_review" && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
-      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.rerouteHead);
+      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementHead);
     }
   }
   return {
@@ -13828,8 +13857,8 @@ function parkAgentSessionFailure(phase, taskIds, error) {
     }
   }
   const reason = `${endSentence(error.reason)} ${recovery}`;
-  const rerouteResume = usageLimit && phase === "implement" && error.rerouteHead && error.sessionId ? { head: error.rerouteHead, session_id: error.sessionId } : void 0;
-  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, rerouteResume });
+  const implementResume = usageLimit && phase === "implement" && error.implementHead && error.sessionId ? { head: error.implementHead, session_id: error.sessionId } : void 0;
+  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
   const title = usageLimit ? "CODEX USAGE LIMIT" : "AGENT SESSION FAILED";
   console.log("");
   console.log("\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550");

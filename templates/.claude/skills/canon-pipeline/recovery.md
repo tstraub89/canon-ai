@@ -27,7 +27,7 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 
 Canon blocks the interrupted phase for every task in the run. The escalation and exit reason include Codex's message and a `canon run` command listing all task IDs. Run it after the limit resets or after you add credits or raise the cap or quota. The command leaves the startup guard and Affected Files pre-flight in effect. For a delicate full-send task, the stop explains that startup requires `--force` and that the flag lets implementation proceed past manifest problems and skips the change gate for tasks with those problems. Fix any manifest problems before adding the flag, or turn full-send off.
 
-Implement and spec review resume their stored Codex session when available. Implement continues from partial work, using the usual revision or reroute prompt when applicable. On a resumed reroute, commits from the interrupted attempt count toward the same amendment’s change gate. Spec review repeats the interrupted round with its phase-entry counters. A cold code review starts a fresh session.
+Implement and spec review resume their stored Codex session when available. Implement continues from partial work, using the usual revision or reroute prompt when applicable. On a resumed reroute or revision, commits from the interrupted attempt count when the saved starting commit still belongs to the same history and base. This also applies to interactive re-runs of the same session and round. Spec review repeats the interrupted round with its phase-entry counters. A cold code review starts a fresh session.
 
 ## Auto-block on `spec_review` or `code_review` (loop cap hit)
 

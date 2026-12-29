@@ -73,6 +73,12 @@ export type PhaseEntry = {
     operator_accepted_sha?: string;
 };
 
+export type ImplementResumeRound = {
+    reroute_count: number;
+    code_review_iterations: number;
+    code_review_preflight_rejections: number;
+};
+
 export type Escalation = {
     date: string;
     phase: Phase;
@@ -82,7 +88,9 @@ export type Escalation = {
     cause?: string;
     /** Set when a Codex usage limit stopped the phase. */
     usage_limit?: boolean;
-    /** Change-gate baseline for the interrupted Codex session and this task's amendment round. */
+    /** Pre-session Git baseline for the interrupted Codex implement session and round. */
+    implement_resume?: ImplementResumeRound & { head: string; session_id: string };
+    /** Baseline written by versions that only recorded reroutes. */
     reroute_resume?: { head: string; session_id: string; reroute_count: number };
 };
 
@@ -230,7 +238,7 @@ export type PhaseRunResult = {
     exitCode: number | null;
     failureMessage?: string | null;
     specReviewEntry?: SpecReviewCounterSnapshot;
-    rerouteHead?: string;
+    implementHead?: string;
 } | null;
 
 export type StreamResult = {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { MIXED_ROLE_ASSIGNMENT, type AgentBackendId, type RoleAssignment } from '../lib/pipeline-policy.js';
 import { die, warn } from './cli.js';
 import { REPO_ROOT, TASKS_DIR, WORKTREES_ROOT } from './env.js';
-import { PHASE_ORDER, type CurrentPhase, type Phase, type PhaseEntry, type SessionSlot, type StatusJson } from './types.js';
+import { PHASE_ORDER, type CurrentPhase, type ImplementResumeRound, type Phase, type PhaseEntry, type SessionSlot, type StatusJson } from './types.js';
 
 export function effectiveWorktreesRoot(): string {
     // Anchor a relative CANON_WORKTREES_ROOT on the supervising checkout
@@ -519,13 +519,22 @@ export function getStoredSessionId(taskIds: string[], agent: SessionSlot): strin
     return sessions?.[agent] ?? sessions?.[LEGACY_SESSION_SLOTS[agent]] ?? null;
 }
 
+export function implementResumeRound(status: StatusJson): ImplementResumeRound {
+    const review = status.phases.code_review;
+    return {
+        reroute_count: status.phases.implement?.reroute_count ?? 0,
+        code_review_iterations: review?.iterations_total ?? currentLoopReviewRounds(review),
+        code_review_preflight_rejections: review?.preflight_rejections_total ?? review?.preflight_rejections_current_loop ?? 0,
+    };
+}
+
 export function autoBlockPhase(
     taskIds: string[],
     phase: Phase,
     iterationCount: number,
     reason: string,
     cause?: string,
-    options: { usageLimit?: boolean; rerouteResume?: { head: string; session_id: string } } = {},
+    options: { usageLimit?: boolean; implementResume?: { head: string; session_id: string } } = {},
 ): void {
     const today = new Date().toISOString().slice(0, 10);
     for (const taskId of taskIds) {
@@ -540,8 +549,8 @@ export function autoBlockPhase(
             date: today, phase, iteration_count: iterationCount, reason,
             ...(cause ? { cause } : {}),
             ...(options.usageLimit ? { usage_limit: true } : {}),
-            ...(options.rerouteResume ? {
-                reroute_resume: { ...options.rerouteResume, reroute_count: phaseEntry?.reroute_count ?? 0 },
+            ...(options.implementResume ? {
+                implement_resume: { ...options.implementResume, ...implementResumeRound(status) },
             } : {}),
         });
         status.updated = today;

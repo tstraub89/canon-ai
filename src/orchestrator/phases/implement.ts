@@ -9,14 +9,14 @@ import { info, setExitReason, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
 import { agentBackendFor, type AgentRunResult } from '../agents/backend.js';
 import { promptImplement, promptImplementResume, promptImplementParkResume, promptImplementReroute, promptImplementRevisions } from '../prompts/index.js';
-import { decodePorcelainPath, filterGitIgnoredPaths, getDefaultBaseBranch, gitSafeAt, collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, resolveCommit } from '../git.js';
+import { decodePorcelainPath, filterGitIgnoredPaths, getDefaultBaseBranch, gitSafeAt, collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, isAncestorCommit, resolveCommit, resolveMergeBase } from '../git.js';
 import { endSentence, usageLimitError } from '../agents/errors.js';
 import { REPO_ROOT } from '../env.js';
 import { formatHealthCell } from '../metrics.js';
 import { getActiveCwd, worktreePath, TASK_ARTIFACT_FILES } from '../worktree.js';
-import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, readStatus, storedSessionBackend, taskDirFor, writeStatus } from '../state.js';
+import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, implementResumeRound, readStatus, storedSessionBackend, taskDirFor, writeStatus } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
-import { isVerdict, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
+import { isVerdict, type Escalation, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
 import { taskPhase } from '../../task/index.js';
 
 const RESUMES_PARKED_IMPLEMENT: Record<Provider, boolean> = { mixed: false, claude: true, gemini: false };
@@ -278,6 +278,46 @@ function implementSessionFromSnapshot(tasks: readonly TaskContext[], backend: Ag
     return null;
 }
 
+function usageLimitContinuationHead(input: {
+    tasks: readonly TaskContext[];
+    blocks: readonly (Escalation | undefined)[];
+    sessionId: string;
+    isRevision: boolean;
+    baseBranch: string;
+    activeCwd: string;
+    currentHead: string;
+}): string | null {
+    const { tasks, blocks, sessionId, isRevision, baseBranch, activeCwd, currentHead } = input;
+    const baseline = blocks[0]?.implement_resume?.head ?? blocks[0]?.reroute_resume?.head;
+    if (!baseline || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseline)) return null;
+    const sameRound = tasks.every(({ status }, index) => {
+        const block = blocks[index];
+        const round = implementResumeRound(status);
+        const saved = block?.implement_resume;
+        if (saved) {
+            return saved.head === baseline && saved.session_id === sessionId &&
+                saved.reroute_count === round.reroute_count &&
+                saved.code_review_iterations === round.code_review_iterations &&
+                saved.code_review_preflight_rejections === round.code_review_preflight_rejections;
+        }
+        const legacy = block?.reroute_resume;
+        return !isRevision && legacy?.head === baseline && legacy.session_id === sessionId &&
+            legacy.reroute_count === round.reroute_count;
+    });
+    if (!sameRound || !isAncestorCommit(baseline, currentHead, activeCwd)) return null;
+
+    // A merge or fast-forward from the task's base can retain ancestry while
+    // importing source edits that the parked attempt did not make.
+    const baseHead = resolveCommit(baseBranch, activeCwd);
+    if (!baseHead) return null;
+    const originalBase = resolveMergeBase(baseHead, baseline, activeCwd);
+    return originalBase && originalBase === resolveMergeBase(baseHead, currentHead, activeCwd) ? baseline : null;
+}
+
+function isMeaningfulRevisionChange(file: string): boolean {
+    return !file.startsWith('tasks/') || file.endsWith('/handoff.md') || file.endsWith('/notes.md');
+}
+
 export async function runImplementPhase(
     state: PipelineState,
     interactive: boolean,
@@ -400,18 +440,14 @@ export async function runImplementPhase(
             if (affected.length > 0) gated.push({ taskId, affected });
         }
     }
-    let preSessionHead: string | null = null;
-    if (isRerouted && gated.length > 0) {
-        // Count commits from the interrupted attempt only for the same Codex session
-        // and amendment round. An explicit new reroute may reuse the implementer ID.
-        const parkedHead = latestImplementBlocks[0]?.reroute_resume?.head;
-        const followsPark = !interactive && resumeId && resumesUsageLimit && parkedHead &&
-            /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(parkedHead) && tasks.every((task, index) => {
-                const parked = latestImplementBlocks[index]?.reroute_resume;
-                return parked?.head === parkedHead && parked.session_id === resumeId && parked.reroute_count === task.rerouteCount;
-            });
-        preSessionHead = (followsPark ? resolveCommit(parkedHead, activeCwd) : null) ?? resolveCommit('HEAD', activeCwd);
-    }
+    const currentHead = backend.id === 'codex' || (isRerouted && gated.length > 0)
+        ? resolveCommit('HEAD', activeCwd) : null;
+    const continuationHead = (isRevision || isRerouted) && resumesUsageLimit && resumeId && currentHead
+        ? usageLimitContinuationHead({
+            tasks, blocks: latestImplementBlocks, sessionId: resumeId, isRevision, baseBranch, activeCwd, currentHead,
+        })
+        : null;
+    const preSessionHead = continuationHead ?? currentHead;
     const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
             taskId: taskIds.join('+'),
             phase: 'implement',
@@ -431,16 +467,13 @@ export async function runImplementPhase(
     }
 
     if (isRevision) {
-        const dirtyResult = gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');
-        const meaningfulChanges = dirtyResult.ok
-            ? [...parsePorcelain(dirtyResult.stdout)].filter(f => {
-                if (!f.startsWith('tasks/')) return true;
-                if (f.endsWith('/handoff.md')) return true;
-                if (f.endsWith('/notes.md')) return true;
-                return false;
-            })
-            : ['<git-status-failed>'];
-        if (dirtyResult.ok && meaningfulChanges.length === 0) {
+        const continued = continuationHead
+            ? collectImplementChangeSet(activeCwd, { kind: 'session', fromSha: continuationHead })
+            : null;
+        const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');
+        const changedPaths = continued?.ok ? continued.paths
+            : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+        if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
             warn('');
             warn(`⚠️  ${backend.displayName} revision iteration produced no source-file changes.`);
             warn(`    This is the resumed-session hallucination signature: ${backend.displayName} believed`);
@@ -467,6 +500,6 @@ export async function runImplementPhase(
     return {
         agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
         ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
-        ...(backend.id === 'codex' && preSessionHead ? { rerouteHead: preSessionHead } : {}),
+        ...(backend.id === 'codex' && preSessionHead ? { implementHead: preSessionHead } : {}),
     };
 }

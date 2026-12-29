@@ -4409,7 +4409,7 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
     return (await runRetryForPhase(taskId, phase, evidenceNote, [taskId])).outcome;
 }
 
-type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'rerouteHead'>;
+type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementHead'>;
 type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
 
 async function runRetryForPhase(
@@ -4462,7 +4462,7 @@ async function runRetryForPhase(
         const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
         if (!complete) {
             if (phase === 'spec_review' && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
-            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.rerouteHead);
+            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementHead);
         }
     }
 
@@ -4567,10 +4567,10 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
     // Reopen even completed members so the whole bundle re-enters this phase.
     // This is safe only while no agent session runs after routing writes.
     const reason = `${endSentence(error.reason)} ${recovery}`;
-    const rerouteResume = usageLimit && phase === 'implement' && error.rerouteHead && error.sessionId
-        ? { head: error.rerouteHead, session_id: error.sessionId }
+    const implementResume = usageLimit && phase === 'implement' && error.implementHead && error.sessionId
+        ? { head: error.implementHead, session_id: error.sessionId }
         : undefined;
-    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, rerouteResume });
+    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
     const title = usageLimit ? 'CODEX USAGE LIMIT' : 'AGENT SESSION FAILED';
     console.log('');
     console.log('════════════════════════════════════════════════════════');

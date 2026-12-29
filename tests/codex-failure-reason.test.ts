@@ -567,7 +567,7 @@ void test('a non-limit spec review retry reports its failure in the exit reason'
     });
 });
 
-const commitRerouteEdit = `${changeSource}
+const commitImplementEdit = `${changeSource}
     execFileSync('git', ['add', '--', ${JSON.stringify(seed)}]);
     execFileSync('git', ['commit', '-m', 'reroute source change']);`;
 
@@ -581,14 +581,14 @@ for (const retry of [false, true]) {
             const contents = fs.readFileSync(handoff, 'utf8');
             fs.writeFileSync(handoff, '');
             const first = f.main([], {
-                ...f.script(`if (!process.argv.includes('resume')) { ${commitRerouteEdit} }`),
+                ...f.script(`if (!process.argv.includes('resume')) { ${commitImplementEdit} }`),
                 ...results(...(retry ? [success, limitResult] : [limitResult])),
             });
             let calls = retry ? 2 : 1;
             let reason = assertLimitBlock(f, first, 'implement', calls);
+            const firstPark = f.status().escalations?.at(-1)?.implement_resume;
+            assert.ok(firstPark, combinedOutput(first));
             if (!retry) {
-                const firstPark = f.status().escalations?.at(-1)?.reroute_resume;
-                assert.ok(firstPark, combinedOutput(first));
                 const interruptedAgain = rerun(f, reason, {
                     ...results(success, limitResult),
                     FAKE_CODEX_THREAD_ID: '',
@@ -596,7 +596,7 @@ for (const retry of [false, true]) {
                 assert.equal(interruptedAgain.status, 2, combinedOutput(interruptedAgain));
                 const latest = f.status().escalations?.at(-1);
                 assert.equal(latest?.usage_limit, true, combinedOutput(interruptedAgain));
-                assert.deepEqual(latest.reroute_resume, firstPark);
+                assert.deepEqual(latest.implement_resume, firstPark);
                 reason = latest.reason;
                 calls++;
             }
@@ -622,7 +622,7 @@ for (const discontinuity of ['a later amendment', 'a different session'] as cons
         withTempDir('reroute-old-limit-', dir => {
             const f = makeImplementGateFixture(dir);
             f.reroute();
-            const first = f.main([], { ...f.script(commitRerouteEdit), ...results(limitResult) });
+            const first = f.main([], { ...f.script(commitImplementEdit), ...results(limitResult) });
             const reason = assertLimitBlock(f, first, 'implement', 1);
 
             f.save(f.ids[0], state => {
@@ -641,6 +641,116 @@ for (const discontinuity of ['a later amendment', 'a different session'] as cons
             assert.equal(next.status, 2, combinedOutput(next));
             assert.match(f.status().escalations?.at(-1)?.reason ?? '', /This reroute changed no Affected Files/);
             assert.equal(f.status().escalations?.at(-1)?.usage_limit, undefined);
+        });
+    });
+}
+
+function makeHistoryFixture(dir: string): Fixture {
+    const f = makeImplementGateFixture(dir);
+    // Keep phase bookkeeping out of fixture history so the test can move the
+    // branch even on platforms where the scaffold commit runs.
+    fs.appendFileSync(path.join(f.localDir, '.git', 'info', 'exclude'), '\n/tasks/\n');
+    return f;
+}
+
+for (const move of ['rebase', 'merge', 'fast-forward', 'reset'] as const) {
+    void test(`a parked reroute does not credit changes from a branch ${move}`, () => {
+        withTempDir('reroute-moved-limit-', dir => {
+            const f = makeHistoryFixture(dir);
+            f.reroute();
+            writeValidHandoff(f);
+            if (move === 'reset') {
+                f.edit(seed, '\nOld task work\n');
+                gitIn(f.localDir, 'add', '--', seed);
+                gitIn(f.localDir, 'commit', '-m', 'previous task round');
+            } else if (move !== 'fast-forward') {
+                f.edit('prior-round.txt', 'unrelated old task work\n');
+                gitIn(f.localDir, 'add', 'prior-round.txt');
+                gitIn(f.localDir, 'commit', '-m', 'previous task round');
+            }
+            const first = f.main([], results(limitResult));
+            const reason = assertLimitBlock(f, first, 'implement', 1);
+            if (move === 'reset') {
+                gitIn(f.localDir, 'reset', '--hard', 'HEAD^');
+            } else {
+                const upstream = path.join(dir, 'upstream');
+                gitIn(f.localDir, 'worktree', 'add', upstream, 'main');
+                fs.appendFileSync(path.join(upstream, seed), '\nUpstream work\n');
+                gitIn(upstream, 'add', '--', seed);
+                gitIn(upstream, 'commit', '-m', 'upstream edit');
+                if (move === 'rebase') gitIn(f.localDir, 'rebase', 'main');
+                else gitIn(f.localDir, 'merge', move === 'merge' ? '--no-ff' : '--ff-only', 'main');
+            }
+            const [, , id, ...args] = printedCommand(reason);
+            const next = runMainInline(id, [...args, '--step'], {
+                ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
+            }, f.localDir);
+            assert.equal(next.status, 2, combinedOutput(next));
+            assert.match(f.status().escalations?.at(-1)?.reason ?? '', /This reroute changed no Affected Files/);
+            assert.equal(f.status().escalations?.at(-1)?.usage_limit, undefined);
+        });
+    });
+}
+
+void test('an interactive reroute continuation counts the interrupted Codex commits', () => {
+    withTempDir('reroute-interactive-limit-', dir => {
+        const f = makeHistoryFixture(dir);
+        f.reroute();
+        writeValidHandoff(f);
+        const first = f.main([], { ...f.script(commitImplementEdit), ...results(limitResult) });
+        const reason = assertLimitBlock(f, first, 'implement', 1);
+        f.save(f.ids[0], state => {
+            const park = state.escalations!.at(-1)!;
+            const saved = park.implement_resume;
+            assert.ok(saved, reason);
+            park.reroute_resume = { head: saved.head, session_id: saved.session_id, reroute_count: saved.reroute_count };
+            delete park.implement_resume;
+        });
+        const [, , id, ...args] = printedCommand(reason);
+        const next = runMainInline(id, [...args, '--step', '--interactive'], {
+            ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
+        }, f.localDir);
+        assert.equal(f.argv()[1]?.argv[0], '-m', combinedOutput(next));
+        assert.equal(next.status, 0, combinedOutput(next));
+        assert.match(next.stdout, /Next phase: code_review/);
+        assert.equal(f.status().escalations?.length, 1);
+    });
+});
+
+for (const newReviewRound of [false, true]) {
+    void test(`a clean revision after a usage limit ${newReviewRound ? 'rejects work from an earlier review round' : 'counts its committed fix and handoff'}`, () => {
+        withTempDir('revision-committed-limit-', dir => {
+            const f = makeHistoryFixture(dir);
+            setImplementRevision(f);
+            writeValidHandoff(f);
+            const handoff = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+            const first = f.main([], {
+                ...f.script(`${commitImplementEdit}
+                    execFileSync('git', ['add', '-f', '--', ${JSON.stringify(handoff)}]);
+                    execFileSync('git', ['commit', '-m', 'revision handoff']);`),
+                ...results(limitResult),
+            });
+            const reason = assertLimitBlock(f, first, 'implement', 1);
+            if (newReviewRound) {
+                f.save(f.ids[0], state => {
+                    state.phases.code_review!.iterations_current_loop = 2;
+                    state.phases.code_review!.iterations_total = (state.phases.code_review!.iterations_total ?? 0) + 1;
+                    state.phases.implement!.status = 'in_progress';
+                });
+            }
+            const [, , id, ...args] = printedCommand(reason);
+            const next = runMainInline(id, [...args, '--step'], {
+                ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
+            }, f.localDir);
+            assert.deepEqual(f.argv()[1]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread'], combinedOutput(next));
+            if (newReviewRound) {
+                assert.equal(next.status, 2, combinedOutput(next));
+                assert.match(f.status().escalations?.at(-1)?.reason ?? '', /resumed-session hallucination signature/);
+            } else {
+                assert.equal(next.status, 0, combinedOutput(next));
+                assert.match(next.stdout, /Next phase: code_review/);
+                assert.equal(f.status().escalations?.length, 1);
+            }
         });
     });
 }
