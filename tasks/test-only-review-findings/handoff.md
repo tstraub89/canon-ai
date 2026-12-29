@@ -110,7 +110,7 @@ Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC
 | Check | Evidence |
 |---|---|
 | Test integrity | `tests/docs-freshness.test.ts`: literal mode/default/error assertions; `tests/run-task-codex-config.test.ts`: nonzero startup, unchanged status and no agent log; `tests/run-task-code-review.test.ts`: no cold/foreman event, still-pending status, exact mode line and carry-only prompt; `tests/cli.test.ts`: doctor status/detail; `tests/run-task-prompts.test.ts`: carry-only rules, all six blocking cases, verdict rules and both forbidden phrases; `tests/red-first-evidence-template.test.ts`: charter/template qualifications. Reverting the parser, startup gate, mode decision or conditional prompt makes these assertions fail; existing AC-8 goldens verify default bytes. |
-| Restatement sweep | Ran `grep -rnEi 'stage 1|stage 2|test.integrity|round.?3|code-bug|Codex config|`agy` section' README.md docs .canon .claude src/orchestrator/prompts`. Updated all in-scope code-review statements in `README.md`, `docs/pipeline-orchestrator.md`, `.canon/README.md`, `docs/decisions.md`, the review template and foreman/QA prompts. Hits in `docs/patterns.md` describe Codex/Agy model-policy reads; `docs/codebase-map.md` identifies the Codex config test file; `.claude/agents/code-review-cold.md` intentionally keeps cold-lens test-integrity wording. None contradicts the separate setting, so no outside-scope edit was needed. |
+| Restatement sweep | Ran `grep -rnEi 'stage 1\|stage 2\|test.integrity\|round.?3\|code-bug\|Codex config\|`agy` section' README.md docs .canon .claude src/orchestrator/prompts`. Updated all in-scope code-review statements in `README.md`, `docs/pipeline-orchestrator.md`, `.canon/README.md`, `docs/decisions.md`, the review template and foreman/QA prompts. Hits in `docs/patterns.md` describe Codex/Agy model-policy reads; `docs/codebase-map.md` identifies the Codex config test file; `.claude/agents/code-review-cold.md` intentionally keeps cold-lens test-integrity wording. None contradicts the separate setting, so no outside-scope edit was needed. |
 | Sibling parity | Startup parse/doctor: section recognized in docs freshness, validated in mixed/Claude/Gemini, doctor unconditional; plain ship skips validation. Round handling: all providers use the main-checkout default-root helper before cold lens; delicate is bundle-wide; unknown keys warn once. Prompt parity: default branch stays unchanged; carry-specific rules reach mixed/Claude/Gemini; QA mapping is unconditional as specified. |
 
 ## Validation Outcomes
@@ -192,3 +192,36 @@ _Include only when this round makes an earlier Self-Check row incomplete or untr
 |---|---|---|
 | `<lint>` | Pass | |
 -->
+
+## Iteration 1 — addressing pre-flight rejection
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `tasks/test-only-review-findings/handoff.md` | Escaped the literal alternation pipes in the baseline Restatement sweep command so the Self-Check row parses as exactly two Markdown table cells. |
+
+### Findings addressed
+
+- _pre-flight rejection:_ Restatement sweep row had extra cells because literal `|` characters in the grep expression were unescaped; repaired the baseline row in place with `\|` escapes.
+
+### AC deltas
+
+- None. No product code or tests changed in this iteration.
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Restatement sweep | The baseline row now contains escaped regex alternation pipes; the command and hit classification remain unchanged. This addresses the table-structure rejection without changing the recorded search evidence. |
+
+### Re-run validation (only checks that re-ran)
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run lint` | Pass | Re-run passed. |
+| `npm run type-check` | Pass | Re-run passed. |
+| `npm test` | Pass | Re-run full suite: 2,629 passed, 1 skipped, 0 failed. |
+| `npm run build` | Pass | Re-run passed. |
+| `npm run sync-templates:check` | Pass | Re-run passed; all canon-managed files are in sync. |
+| `npm run docs-refs-check` | Pass | Re-run passed; all refs OK. |
