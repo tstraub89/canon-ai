@@ -268,7 +268,7 @@ canon widens a task's `metrics.md` header the next time it records a row, and `c
 
 `CANON_PROVIDER=mixed|claude|gemini` selects the default for new tasks, `canon init`, and `canon doctor`. Unset or empty means `mixed`; other values are refused, and Codex-only mode is not supported yet. Doctor reports the environment setting it checks, rather than inspecting providers pinned on existing tasks. Claude mode requires Claude Code and git; Codex, its project-trust check, and its Linux sandbox network check are not required.
 
-`canon task new` stamps `status.json.provider`. Existing tasks without the field stay mixed. `canon run` resolves each task's pin once at startup and uses that assignment throughout the process, regardless of later metadata edits. A bundle must have one provider; a mismatch is refused before any phase starts. `canon run --ship` (without `--dry-run`) spawns no agent and does not resolve provider pins, so an invalid pin or mismatched bundle still ships; `--dry-run`, with or without `--ship`, keeps the refusal. `canon doctor` with an invalid `CANON_PROVIDER` reports the failing provider check and skips the Codex dependency, project-trust, and Linux sandbox network checks (Claude Code and Codex config checks still run). Mixed keeps author/reviewer/QA on Claude and spec_reviewer/implementer/cold_reviewer on Codex. Gemini keeps the same Claude roles and assigns the other three to `agy`. Claude assigns every role to Claude.
+`canon task new` stamps `status.json.provider`. Existing tasks without the field stay mixed. `canon run` resolves each task's pin once at startup and uses that assignment throughout the process, regardless of later metadata edits. A bundle must have one provider; a mismatch is refused before any phase starts. `canon run --ship` (without `--dry-run`) spawns no agent and does not resolve provider pins, so an invalid pin or mismatched bundle still ships; `--dry-run`, with or without `--ship`, keeps the refusal. `canon doctor` with an invalid `CANON_PROVIDER` reports the failing provider check and skips the Codex dependency, project-trust, and Linux sandbox network checks (the Claude Code, Codex config and Code review config checks still run). Mixed keeps author/reviewer/QA on Claude and spec_reviewer/implementer/cold_reviewer on Codex. Gemini keeps the same Claude roles and assigns the other three to `agy`. Claude assigns every role to Claude.
 
 Switch an existing task with `canon task set <id> provider <mixed|claude|gemini>`. This clears and reports stored role/legacy session pairs whose backend differs from the new assignment, retaining compatible sessions. It takes effect on the next run and may start fresh over partial work left by the previous backend.
 
@@ -288,11 +288,10 @@ Headless runs, including retries and the cold lens, pin the model and pass `--da
 
 Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode settings. Check that the model shown by agy matches the model canon requested because agy can fall back to another model. A headless run needs a `SUCCESS` result and exit status 0. Fix sign-in or model availability before retrying a failed run. Neon availability and reliability can vary by account. The strong family can be set to `gemini-helium` if needed.
 
-
 ### Code review settings
 
-Set the optional `code_review.test_findings` key in the main checkout's
-.canon/config.json to `"block"` (default) or `"carry"`. Canon validates it at
+In the optional `code_review` section of the main checkout's
+.canon/config.json, set `test_findings` to `"block"` (default) or `"carry"`. Canon validates it at
 startup and reads it again at each code review round in mixed, Claude and Gemini
 providers. Task worktree copies have no effect; plain `--ship` neither reads nor
 validates this setting. `canon doctor` always shows a separate **Code review

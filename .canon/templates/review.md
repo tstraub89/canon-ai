@@ -40,7 +40,7 @@ Cross-reference **every** AC from the spec. Missing an AC from this table is its
 ### Stage 1 Verdict
 
 - [ ] **Pass** — proceed to Stage 2
-- [ ] **Fail** — skip Stage 2, final verdict below is `Changes requested`
+- [ ] **Fail** — skip Stage 2 (unless the reviewer's instructions allow carrying test gaps), final verdict below is `Changes requested`
 
 > If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch. Only when the reviewer's instructions allow carrying test gaps, Stage 2 still runs, and a round with only test gaps marks Stage 1 Pass.
 

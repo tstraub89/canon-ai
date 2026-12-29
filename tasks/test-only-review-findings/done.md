@@ -93,24 +93,13 @@ No breaking change: the default behavior and the rendered reviewer prompt are un
 
 ## Open Questions
 
-- Should the ten untracked round 2 nits be fixed before `--pr`, or deferred? They are small wording and test-assertion items. Round 2 approved with nits, so the pipeline does not require a fix.
+None. The ten round 2 nits were fixed after QA and cross-reviewed by Codex with no findings.
 
 ## Follow-ups
 
 | Category | Follow-up | Tracked |
 |---|---|---|
-| nit | `README.md:492`: "Set the `"code_review.test_findings"` key" reads as a flat JSON key, and a flat key leaves the mode at `block`. Name `test_findings` under `code_review`, as the nested example below it shows. | untracked |
-| nit | `src/orchestrator/prompts/index.ts:735`: the round 3+ line tells the foreman to record every `test-gap` under the carried heading, without saying this applies only when the round carries gaps. Add that qualifier. | untracked |
-| nit | `.canon/templates/review.md:43`: the Stage 1 Fail checkbox says "skip Stage 2" with no exception. The note two lines below has the exception. Qualify the checkbox the same way. | untracked |
-| nit | `docs/pipeline-orchestrator.md:271` and `README.md:435`: two sentences about which config checks still run or fail do not mention the Code review config check. Neither is false. Add the new check. | untracked |
-| nit | `docs/pipeline-orchestrator.md:290`: two blank lines before the new heading. | untracked |
-| nit | `tests/run-task-prompts.test.ts:837`: the "Never use an H2" clause, the "report every test problem as a `code-bug`" clause and the fallback for a skipped Stage 2 are pinned only by goldens. Add explicit assertions. | untracked |
-| nit | `tests/run-task-prompts.test.ts:1208`: one pattern matches both the quality-log and root-cause sentences, so each is protected only by its golden. Split the pattern. | untracked |
-| nit | `tests/run-task-prompts.test.ts:1202`: the new `risk`-row assertion is a substring of the next assertion, and the older carried-heading assertion is now redundant. | untracked |
-| nit | `tests/run-task-code-review.test.ts`: the plain `block` pattern also matches the delicate-override line, and the invalid-setting test creates a task it never uses. | untracked |
-| nit | `tasks/test-only-review-findings/handoff.md`: the Iteration 2 Test integrity row covers only that round's two test files, not the whole branch. Restate it for the branch. | untracked |
 | scope | The spec's Docs Impact asks QA to update `docs/product-context.md`, `docs/architecture.md`, `docs/codebase-map.md` and `docs/patterns.md` (the Review and Verdict terms, the code review step, the config loader and doctor rows, and the config-section lists). The QA prompt limits QA's permanent-doc edits to contradicted references, so these were not edited. | post-ship |
-| observation | Run `npm test` on the final head before `--pr`. The handoff's 2,629 count predates iteration 2, and the round 2 reviewer's scratch run reported 2,630. | untracked |
 | observation | Run the spec's Human Test Plan steps 3 and 4 on one non-delicate task before turning carry on in an adopter project. No carry-mode review has run on a real task yet. | untracked |
 | observation | A project that sets `"carry"` without refreshing its canon-managed files keeps today's verdict rules, because its installed reviewer charter still says to skip Stage 2. A doctor warning for a stale charter would make this visible. | untracked |
 

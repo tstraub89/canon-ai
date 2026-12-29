@@ -864,16 +864,18 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
         assert.match(prompt, /For each test problem in either stage.*citing product code by `file:line`/);
         assert.match(prompt, /This round, `STAGE_1: fail` may come with Stage 2 findings/);
         assert.match(prompt, /### Test Gaps Carried to QA/);
+        assert.match(prompt, /Never use an H2, which would cut the verdict off from the round/);
+        assert.match(prompt, /report every test problem as a `code-bug` finding in the task it belongs to/);
+        assert.match(prompt, /If that would leave no blocking finding, keep the Stage 1 gaps the lens reported as `code-bug` findings/);
         assert.match(prompt, /Each entry gives the untested behavior, the acceptance criterion or test file, and the product-code `file:line`/);
         assert.match(prompt, /Mark each affected acceptance criterion Partial with the note `test gap only`, and mark Stage 1 as Pass/);
         assert.match(prompt, /Only `test-gap` findings, with or without nits/);
         assert.match(prompt, /Stage 2.*even if Stage 1 fails/);
-        assert.match(prompt, /Test Gaps Carried to QA/);
         assert.doesNotMatch(prompt, /Test-integrity findings are always code-bugs\./);
         assert.doesNotMatch(prompt, /or test integrity is compromised/);
     }
     assert.match(normalize(carryRounds.promptCodeReview_carry_round3), /This is Round 3/);
-    assert.match(normalize(carryRounds.promptCodeReview_carry_round3), /Test gaps are not nits: keep every `test-gap` finding/);
+    assert.match(normalize(carryRounds.promptCodeReview_carry_round3), /Test gaps are not nits: keep every `test-gap` finding and, when this round carries gaps, record it/);
     assert.match(normalize(carryRounds.promptCodeReview_carry_round3), /### Test Gaps Carried to QA/);
     assert.doesNotMatch(promptCodeReview(baseState), /This round, `STAGE_1: fail` may come with Stage 2 findings/);
     assert.doesNotMatch(promptCodeReview(baseState), /`test-gap`|Test Gaps Carried to QA/);
@@ -1199,13 +1201,13 @@ void test('promptQa maps carried test gaps to risk follow-ups without counting t
     const prompt = promptQa(baseState);
     assert.match(prompt, /final review round.*last real `## Round N` section.*Test Gaps Carried to QA/);
     assert.match(prompt, /Ignore headings inside HTML comments/);
-    assert.match(prompt, /one `risk` row per gap/);
     assert.match(prompt, /one `risk` row per gap, Tracked `untracked`, with text starting `Test gap:`/);
     assert.match(prompt, /Do not also list its Partial acceptance criterion as `scope`/);
     assert.match(prompt, /Do not write or edit tests for these rows/);
     assert.match(prompt, /If the heading is absent, skip this/);
     assert.match(prompt, /except one that is Partial only because of a carried test gap/);
-    assert.match(prompt, /does not count as dropped/);
+    assert.match(prompt, /Dropped ACs:.*Partial only because of a carried test gap does not count as dropped>/);
+    assert.match(prompt, /`unrequested-change`.*Partial only because of a carried test gap does not count as dropped\. If the task had none/);
 });
 
 void test('promptQa renders each task’s own lessons fragment and combined buffer count', () => {

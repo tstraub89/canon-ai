@@ -571,7 +571,7 @@ void test('code review mode applies carry only to all-plain runs and prints one 
                 assert.equal(modeLines.length, 1);
                 assert.match(modeLines[0] ?? '', expectedMode === 'overridden'
                     ? /block \(code_review\.test_findings is "carry", but a delicate task keeps this run strict\)/
-                    : new RegExp(`Code review test findings: ${expectedMode}`));
+                    : expectedMode === 'carry' ? /Code review test findings: carry \(/ : /Code review test findings: block$/);
                 assert.equal(prompt.includes('`test-gap`'), carry);
             }
         } finally { console.log = originalLog; }
@@ -580,7 +580,6 @@ void test('code review mode applies carry only to all-plain runs and prints one 
 
 void test('invalid code review setting stops before the cold lens and leaves phase pending', { concurrency: false }, async () => {
     await withTempTasksAsync(async (tasksRoot, activeCwd) => {
-        writeTask(tasksRoot, 'invalid-review-mode');
         fs.mkdirSync(path.join(activeCwd, '.canon'));
         for (const [name, content] of [
             ['invalid-review-mode', '{"code_review":{"test_findings":null}}'],

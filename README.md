@@ -432,8 +432,9 @@ branch's docs-freshness/ship settings, so uncommitted main-checkout changes are 
 Invalid docs-freshness/ship settings stop their consumers, including reroute and ship,
 and fail the docs-freshness check in `canon doctor`. Invalid Codex settings fail the
 separate Codex config check and stop mixed and `claude`-mode runs except plain `--ship`;
-Gemini runs and doctor ignore the `codex` section. Malformed JSON
-fails the docs-freshness check and the provider's Codex or agy config check. Because Codex settings require parsing the main
+Gemini runs and doctor ignore the `codex` section. Invalid `code_review` settings fail the
+Code review config check and stop runs in every provider except plain `--ship`. Malformed JSON
+fails the docs-freshness check, the Code review config check and the provider's Codex or agy config check. Because Codex settings require parsing the main
 checkout's file, malformed main-checkout JSON also stops mixed worktree-task and
 `claude`-mode runs at startup (Gemini runs through the `agy` section), and in-flight mixed tasks at their next Codex
 resolution. Unknown keys warn. Telemetry files and task-artifact paths cannot be
@@ -489,8 +490,8 @@ Telemetry rows record resolved Effort and end with Health, which reports shell c
 
 ### Configuring code review test findings
 
-Set the `"code_review.test_findings"` key in `.canon/config.json` to `"block"` (default)
-or `"carry"`:
+In the `code_review` section of `.canon/config.json`, set `test_findings` to `"block"`
+(default) or `"carry"`:
 
 ```json
 {
