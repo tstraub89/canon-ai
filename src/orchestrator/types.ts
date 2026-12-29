@@ -80,6 +80,8 @@ export type Escalation = {
     reason: string;
     /** The failure cause without operator recovery text; set when an agent session is parked. */
     cause?: string;
+    /** Set when a Codex usage limit stopped the phase. */
+    usage_limit?: boolean;
 };
 
 export type CanonStamp = {
@@ -212,12 +214,20 @@ export type CodexRunResult = {
     capturedStderr: string;
     sessionId: string | null;
     health?: SessionHealth;
+    failureMessage?: string | null;
+    usageLimit?: boolean;
 };
+
+export type SpecReviewCounterFields = Pick<PhaseEntry,
+    'verdict' | 'iterations' | 'iterations_current_loop' | 'iterations_total' | 'changes_requested_total' | 'preflight_rejections_current_loop'>;
+export type SpecReviewCounterSnapshot = ReadonlyArray<{ taskId: string; fields: SpecReviewCounterFields }>;
 
 export type PhaseRunResult = {
     agent: import('../lib/pipeline-policy.js').AgentBackendId | null;
     sessionId: string | null;
     exitCode: number | null;
+    failureMessage?: string | null;
+    specReviewEntry?: SpecReviewCounterSnapshot;
 } | null;
 
 export type StreamResult = {

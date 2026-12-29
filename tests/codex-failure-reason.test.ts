@@ -1,0 +1,531 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { classifyIdle } from '../src/cli/commands/watch.js';
+import { readStatusFromPath } from '../src/orchestrator/state.js';
+import { gatherRunContext } from '../src/orchestrator/run-context.js';
+import { codexUsageLimit, createCodexFailureTracker } from '../src/orchestrator/agents/codex.js';
+import { pathToFileURL } from 'node:url';
+import {
+    WORKTREE_ROOT, PLAN_LIMIT, codexLimitEvents, combinedOutput, implementGateSeedFile,
+    API_SPEND, OUT_OF_CREDITS, QUOTA, SPEND_CAP, TSX_LOADER, gitIn, makeImplementGateFixture,
+    makeReviewLoopStatus, readAgentInvocations, runMainInline, runNodeInline, withTempDir,
+    writeApprovedSpecReview, writeImplementEvidenceFixture,
+} from './run-task-safety-helpers.js';
+
+const codexUrl = JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/agents/codex.ts')).href);
+const limitResult = { events: codexLimitEvents(), exit: 1 };
+
+function runFakeCodex(dir: string, events: unknown[], end = 'process.exitCode = 1;') {
+    const stream = events.map(event => `console.log(${JSON.stringify(JSON.stringify(event))});`).join('\n');
+    fs.writeFileSync(path.join(dir, 'codex'), `#!${process.execPath}\n${stream}\n${end}\n`, { mode: 0o755 });
+    return runNodeInline(`
+        import { runCodex } from ${codexUrl};
+        try {
+            const result = await runCodex('test', false, null, 'fake', 'high', undefined, process.cwd());
+            console.log('RESULT', JSON.stringify({ failureMessage: result.failureMessage, usageLimit: result.usageLimit }));
+        } catch (error) {
+            console.log('THROWN', error.name, error.reason);
+        }
+    `, { ...process.env, PATH: dir + path.delimiter + process.env.PATH }, dir);
+}
+
+void test('red-first AC-1: Codex warning includes the exit and exactly one copy of the message', () => {
+    withTempDir('codex-failure-', dir => {
+        const result = runFakeCodex(dir, limitResult.events);
+        assert.equal(result.status, 0, combinedOutput(result));
+        const warning = result.stderr.split('\n').find(line => line.includes('Codex exited with status 1'));
+        assert.ok(warning, combinedOutput(result));
+        assert.equal(warning.split(PLAN_LIMIT).length - 1, 1, warning);
+    });
+});
+
+void test('red-first AC-6: a limit stops the first changed implement pass before a retry', () => {
+    withTempDir('implement-limit-', dir => {
+        const fixture = makeImplementGateFixture(dir);
+        const result = fixture.main([], {
+            ...fixture.script(`fs.appendFileSync(${JSON.stringify(implementGateSeedFile)}, 'partial');`),
+            FAKE_CODEX_RESULTS: JSON.stringify([limitResult]),
+        });
+        assert.deepEqual(readAgentInvocations(fixture.agentLog), ['codex'], combinedOutput(result));
+        assert.equal(result.status, 2, combinedOutput(result));
+        assert.equal(fixture.status().phases.implement?.status, 'blocked');
+        assert.doesNotMatch(combinedOutput(result), /Attempting one-shot retry|Retry produced artifact/);
+        assertLimitBlock(fixture, result, 'implement', 1);
+        const id = fixture.ids[0];
+        const context = gatherRunContext(id, { resolveTaskDirImpl: () => path.join(fixture.tasksRoot, id) });
+        const idle = classifyIdle(context, id);
+        assert.equal(idle.kind, 'auto_block');
+        assert.equal(idle.phase, 'implement');
+        assert.equal(idle.state, 'blocked');
+    });
+});
+
+const failedTurn = (message: unknown) => ({ type: 'turn.failed', error: { message } });
+const errorEvent = (message: unknown) => ({ type: 'error', message });
+
+void test('Codex failure tracker keeps the latest usable message with turn.failed precedence', () => {
+    const invalid = [failedTurn(42), failedTurn('  '), { type: 'turn.failed', error: 'text' }, errorEvent(null)];
+    const cases = [
+        { events: [errorEvent('first'), failedTurn('old turn'), failedTurn('last turn'), errorEvent('last error'), ...invalid], message: 'last turn' },
+        { events: [errorEvent('old error'), errorEvent('last error'), ...invalid], message: 'last error' },
+        { events: invalid, message: null },
+        { events: [failedTurn(' first\nsecond\r\n  third\t')], message: 'first second third' },
+        { events: [failedTurn('x'.repeat(600))], message: 'x'.repeat(499) + '…' },
+    ];
+    for (const { events, message } of cases) {
+        const tracker = createCodexFailureTracker();
+        for (const event of events) tracker.observe(event);
+        assert.equal(tracker.message(), message);
+    }
+});
+
+void test('only the five Codex usage-limit phrases qualify on a numeric non-zero exit', () => {
+    for (const message of [PLAN_LIMIT, OUT_OF_CREDITS, SPEND_CAP, QUOTA, API_SPEND]) {
+        assert.equal(codexUsageLimit(1, message), true, message);
+        assert.equal(codexUsageLimit(1, message.toUpperCase()), true, message);
+        assert.equal(codexUsageLimit(0, message), false, message);
+        assert.equal(codexUsageLimit(null, message), false, message);
+    }
+    for (const message of ["You've reached your usage limit", 'Rate limit reached for requests', 'Quota exceeded']) {
+        assert.equal(codexUsageLimit(1, message), false, message);
+    }
+});
+
+void test('a successful Codex call ignores an earlier error event', () => {
+    withTempDir('codex-success-', dir => {
+        const result = runFakeCodex(dir, [errorEvent(PLAN_LIMIT), { type: 'turn.completed' }], '');
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.match(result.stdout, /RESULT \{"failureMessage":null,"usageLimit":false\}/);
+        assert.ok(!combinedOutput(result).includes(PLAN_LIMIT), combinedOutput(result));
+    });
+});
+
+void test('malformed Codex failure events leave the exit warning intact', () => {
+    withTempDir('codex-malformed-', dir => {
+        const result = runFakeCodex(dir, [null, failedTurn({ text: PLAN_LIMIT }), errorEvent(''), failedTurn('  ')],
+            'console.log("{broken json"); process.exitCode = 1;');
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.match(result.stderr, /Codex exited with status 1 —/);
+        assert.match(result.stdout, /RESULT \{"failureMessage":null,"usageLimit":false\}/);
+        assert.doesNotMatch(result.stdout, /THROWN/);
+    });
+});
+
+for (const message of [null, 'The stream disconnected']) {
+    void test(`Codex signal error ${message ? 'includes the failure message' : 'keeps the existing reason'}`, () => {
+        withTempDir('codex-signal-', dir => {
+            const result = runFakeCodex(dir, message ? [failedTurn(message)] : [],
+                'setTimeout(() => process.kill(process.pid, "SIGTERM"), 30);');
+            assert.equal(result.status, 0, combinedOutput(result));
+            const thrown = result.stdout.split('\n').find(line => line.startsWith('THROWN'));
+            assert.equal(thrown, 'THROWN AgentSessionError codex session received signal SIGTERM' + (message ? `; Codex reported: ${message}` : ''));
+        });
+    });
+}
+
+type Fixture = ReturnType<typeof makeImplementGateFixture>;
+type RunResult = ReturnType<Fixture['main']>;
+const seed = implementGateSeedFile;
+const changeSource = `fs.appendFileSync(${JSON.stringify(seed)}, 'work in progress');`;
+const results = (...entries: (typeof limitResult & { stderr?: string })[]) => ({
+    FAKE_CODEX_RESULTS: JSON.stringify(entries),
+});
+const success = { events: [], exit: 0 };
+const firstFailure = { events: [failedTurn('The initial stream disconnected')], exit: 1 };
+
+function assertLimitBlock(f: Fixture, run: RunResult, phase: 'implement' | 'spec_review' | 'code_review', calls: number, message = PLAN_LIMIT): string {
+    assert.equal(run.status, 2, combinedOutput(run));
+    for (const id of f.ids) {
+        const status = f.status(id);
+        assert.equal(status.phases[phase]?.status, 'blocked', id);
+        assert.equal(status.phases[phase]?.auto_block_count, 1, id);
+        assert.equal(status.escalations?.length, 1, id);
+        const escalation = status.escalations?.[0];
+        assert.equal(escalation?.usage_limit, true, combinedOutput(run));
+        assert.equal(escalation.phase, phase);
+        assert.ok(escalation.cause, escalation.reason);
+        assert.ok(escalation.cause.includes(message), escalation.cause);
+        assert.doesNotMatch(escalation.cause, /canon run|Once the limit clears/);
+        assert.ok(escalation.reason.includes(message), escalation.reason);
+        assert.match(escalation.reason, /it resets, or you add credits or raise the cap or quota/);
+        assert.doesNotMatch(escalation.reason, /Fix the cause|canon task accept|hallucination|No Affected Files changed|changed no Affected Files/);
+        assert.deepEqual(printedCommand(escalation.reason).slice(0, 2), ['canon', 'run']);
+        assert.deepEqual(printedCommand(escalation.reason).slice(2), f.ids);
+        assert.ok(run.stderr.includes(`[reason=${escalation.reason}]`), run.stderr);
+    }
+    assert.deepEqual(f.argv().map(call => call.agent), Array.from({ length: calls }, () => 'codex'));
+    return f.status().escalations![0].reason;
+}
+
+function printedCommand(reason: string): string[] {
+    return reason.match(/\x60(canon run [^\x60]+)\x60/)?.[1].split(' ') ?? [];
+}
+
+function rerun(f: Fixture, reason: string, env: NodeJS.ProcessEnv = {}): RunResult {
+    const [, , taskId, ...args] = printedCommand(reason);
+    assert.ok(taskId, reason);
+    return runMainInline(taskId, args, { ...f.env, ...env }, f.localDir);
+}
+
+function setImplementRevision(f: Fixture): void {
+    f.save(f.ids[0], status => { status.phases.code_review!.iterations_current_loop = 1; });
+}
+
+function writeValidHandoff(f: Fixture, id = f.ids[0]): void {
+    const spec = path.join(f.tasksRoot, id, 'spec.md');
+    const contents = fs.readFileSync(spec, 'utf8');
+    writeImplementEvidenceFixture(f.tasksRoot, id, ['`' + seed + '`']);
+    fs.writeFileSync(spec, contents);
+}
+
+function preserveHandoffBeforeSession(f: Fixture): void {
+    writeValidHandoff(f);
+    const file = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+    gitIn(f.localDir, 'add', '-f', file);
+    gitIn(f.localDir, 'commit', '-m', 'prior round handoff');
+}
+
+for (const { scenario, revision, reroute: isReroute, partial, validHandoff } of [
+    { scenario: 'first pass without changes' },
+    { scenario: 'reroute without changes', reroute: true },
+    { scenario: 'revision with a previous valid handoff and no changes', revision: true, validHandoff: true },
+    { scenario: 'revision with a previous valid handoff and partial changes', revision: true, partial: true, validHandoff: true },
+    { scenario: 'reroute with a previous valid handoff and partial changes', reroute: true, partial: true, validHandoff: true },
+    { scenario: 'first pass marked done with invalid handoff and no changes' },
+    { scenario: 'revision marked done with invalid handoff and no changes', revision: true },
+]) {
+    void test(`usage limit blocks implement before gates or evidence recovery: ${scenario}`, () => {
+        withTempDir('implement-limit-', dir => {
+            const f = makeImplementGateFixture(dir);
+            if (revision) setImplementRevision(f);
+            if (isReroute) f.reroute();
+            if (validHandoff) preserveHandoffBeforeSession(f);
+            const run = f.main([], {
+                ...results(limitResult),
+                ...(partial ? f.script(changeSource) : {}),
+                ...(scenario.includes('marked done') ? { FAKE_AGENT_COMPLETE_PHASE: 'implement' } : {}),
+            });
+            const reason = assertLimitBlock(f, run, 'implement', 1);
+            assert.doesNotMatch(combinedOutput(run), /Current phase: code_review|Attempting one-shot retry|Auto-advanced/);
+            assert.equal(f.status().sessions?.implementer, 'test-thread');
+            if (validHandoff && (revision && !partial || isReroute)) {
+                rerun(f, reason, partial ? f.script(changeSource) : {});
+                assert.deepEqual(f.argv()[1]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread']);
+                const prompt = f.argv()[1].argv.join('\n');
+                assert.match(prompt, revision ? /ITERATION 2/ : /[Rr]eroute/);
+                assert.doesNotMatch(prompt, /Work may be partial/);
+            }
+        });
+    });
+}
+
+for (const initial of [firstFailure, success]) {
+    void test(`an incomplete implement retry parks on a usage limit after initial exit ${initial.exit}`, () => {
+        withTempDir('implement-retry-limit-', dir => {
+            const f = makeImplementGateFixture(dir);
+            writeValidHandoff(f);
+            const handoff = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+            const contents = fs.readFileSync(handoff, 'utf8');
+            fs.writeFileSync(handoff, '');
+            const run = f.main([], {
+                ...results(initial, limitResult),
+                ...f.script(`${changeSource}
+                    if (process.argv.includes('resume')) fs.writeFileSync(${JSON.stringify(handoff)}, ${JSON.stringify(contents)});`),
+            });
+            assertLimitBlock(f, run, 'implement', 2);
+            assert.match(combinedOutput(run), /Attempting one-shot retry/);
+            assert.doesNotMatch(combinedOutput(run), /Retry produced artifact|Current phase: code_review/);
+        });
+    });
+}
+
+void test('a retry that finished implement with valid evidence can report a trailing limit', () => {
+    withTempDir('implement-retry-complete-', dir => {
+        const f = makeImplementGateFixture(dir);
+        writeValidHandoff(f);
+        const handoff = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+        const contents = fs.readFileSync(handoff, 'utf8');
+        fs.writeFileSync(handoff, '');
+        const run = f.main(['--step'], {
+            ...results(success, limitResult),
+            ...f.script(`${changeSource}
+                if (process.argv.includes('resume')) fs.writeFileSync(${JSON.stringify(handoff)}, ${JSON.stringify(contents)});`),
+            FAKE_AGENT_COMPLETE_SEQUENCE: 'skip,implement',
+        });
+        assert.equal(run.status, 0, combinedOutput(run));
+        assert.match(run.stdout, /Next phase: code_review/);
+        assert.deepEqual(f.status().escalations, []);
+        assert.equal(f.argv().length, 2);
+    });
+});
+
+void test('a complete implement with a trailing limit still runs the Affected Files change gate', () => {
+    withTempDir('implement-complete-limit-', dir => {
+        const f = makeImplementGateFixture(dir);
+        preserveHandoffBeforeSession(f);
+        const run = f.main([], { ...results(limitResult), FAKE_AGENT_COMPLETE_PHASE: 'implement' });
+        assert.equal(run.status, 2, combinedOutput(run));
+        const escalation = f.status().escalations?.[0];
+        assert.match(escalation?.reason ?? '', /No Affected Files changed/);
+        assert.equal(escalation?.usage_limit, undefined);
+        assert.equal(f.argv().length, 1);
+    });
+});
+
+for (const where of ['retry', 'initial', 'only agent, command and stderr'] as const) {
+    void test(`ordinary implement failure retries and selects the correct exit reason: ${where}`, () => {
+        withTempDir('implement-ordinary-failure-', dir => {
+            const f = makeImplementGateFixture(dir);
+            const retryMessage = 'The retry stream disconnected';
+            const noise = {
+                events: [
+                    { type: 'item.completed', item: { type: 'agent_message', text: PLAN_LIMIT } },
+                    { type: 'item.completed', item: { type: 'command_execution', command: 'test', aggregated_output: PLAN_LIMIT } },
+                ],
+                stderr: PLAN_LIMIT,
+                exit: 1,
+            };
+            const run = f.main([], {
+                ...results(where === 'only agent, command and stderr' ? noise : firstFailure,
+                    where === 'retry' ? { events: [failedTurn(retryMessage)], exit: 1 } : success),
+                ...f.script(changeSource),
+            });
+            assert.deepEqual(f.argv().map(call => call.agent), ['codex', 'codex'], combinedOutput(run));
+            assert.equal(run.status, 2, combinedOutput(run));
+            assert.deepEqual(f.status().escalations, []);
+            const marker = run.stderr.split('\n').find(line => line.includes('orchestrator exit code=2'));
+            assert.ok(marker, run.stderr);
+            assert.ok(marker.includes("reason=Phase 'implement' did not reach 'done'"), marker);
+            if (where === 'retry') {
+                assert.ok(marker.includes(retryMessage));
+                assert.ok(!marker.includes('initial stream'));
+            } else if (where === 'initial') {
+                assert.ok(marker.includes('The initial stream disconnected'));
+            } else {
+                assert.ok(!marker.includes(PLAN_LIMIT));
+            }
+        });
+    });
+}
+
+for (const phaseStatus of ['blocked', 'in_progress', 'provider switched'] as const) {
+    void test(`first-pass usage-limit continuity when implement is ${phaseStatus}`, () => {
+        withTempDir('implement-resume-limit-', dir => {
+            const f = makeImplementGateFixture(dir);
+            const run = f.main([], { ...results({ events: codexLimitEvents(OUT_OF_CREDITS), exit: 1 }),
+                ...f.script(changeSource), FAKE_CODEX_THREAD_ID: 'limit-thread' });
+            const reason = assertLimitBlock(f, run, 'implement', 1, OUT_OF_CREDITS);
+            assert.equal(f.status().sessions?.implementer, 'limit-thread');
+            assert.equal(f.status().session_backends?.implementer, 'codex');
+            if (phaseStatus === 'provider switched') {
+                const taskUrl = JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/task/index.ts')).href);
+                const change = runNodeInline(`import { taskCmd } from ${taskUrl}; taskCmd(['set', 'change-gate', 'provider', 'claude']);`, f.env, f.localDir);
+                assert.equal(change.status, 0, combinedOutput(change));
+            } else {
+                f.save(f.ids[0], state => { state.phases.implement!.status = phaseStatus; });
+            }
+            const next = rerun(f, reason);
+            const call = f.argv()[1];
+            assert.ok(call, combinedOutput(next));
+            const prompt = call.argv.join('\n');
+            if (phaseStatus === 'provider switched') {
+                assert.equal(call.agent, 'claude');
+                assert.doesNotMatch(prompt, /limit-thread/);
+            } else {
+                assert.deepEqual(call.argv.slice(0, 3), ['exec', 'resume', 'limit-thread']);
+                assert.match(prompt, /Work may be partial/);
+                assert.ok(prompt.includes(OUT_OF_CREDITS));
+                assert.doesNotMatch(prompt, /Once the limit clears|re-run `canon run|The code changes are already complete/);
+            }
+        });
+    });
+}
+
+for (const limitWithoutId of [true, false]) {
+    void test(limitWithoutId ? 'fresh limit with no thread.started clears the stale implementer id' :
+        'latest ordinary implement block starts fresh with a stored mixed session', () => {
+        withTempDir('implement-stale-session-', dir => {
+            const f = makeImplementGateFixture(dir);
+            f.save(f.ids[0], state => {
+                state.sessions = { implementer: 'stale-id', codex: 'stale-legacy-id' };
+                state.session_backends = { implementer: 'codex' };
+                if (!limitWithoutId) {
+                    state.phases.implement!.status = 'blocked';
+                    state.escalations = [
+                        { date: '2026-01-01', phase: 'implement', usage_limit: true, reason: PLAN_LIMIT },
+                        { date: '2026-01-02', phase: 'implement', reason: 'Ordinary block' },
+                    ];
+                }
+            });
+            const first = f.main([], limitWithoutId ? { ...results(limitResult), FAKE_CODEX_THREAD_ID: '' } : {});
+            assert.ok(!f.argv()[0].argv.includes('resume'), combinedOutput(first));
+            if (limitWithoutId) {
+                const reason = assertLimitBlock(f, first, 'implement', 1);
+                assert.equal(f.status().sessions?.implementer, undefined);
+                assert.equal(f.status().sessions?.codex, undefined);
+                assert.equal(f.status().session_backends?.implementer, undefined);
+                const second = rerun(f, reason);
+                assert.ok(f.argv()[1] && !f.argv()[1].argv.includes('resume'), combinedOutput(second));
+            }
+        });
+    });
+}
+
+const missingManifest = '# Spec\n\n## Design\n\nThe manifest is missing.\n';
+for (const scenario of ['delicate full-send', 'forced invalid manifest', 'late invalid manifest', 'delicate bundle with late sibling manifest'] as const) {
+    void test(`the printed implement usage-limit command honors startup and manifest gates: ${scenario}`, () => {
+        withTempDir('implement-limit-command-', dir => {
+            const bundled = scenario === 'delicate bundle with late sibling manifest';
+            const delicate = bundled || scenario === 'delicate full-send';
+            const forcedInvalid = scenario === 'forced invalid manifest';
+            const f = makeImplementGateFixture(dir, bundled ? ['change-gate', 'sibling'] : undefined);
+            const manifest = path.join(f.tasksRoot, bundled ? 'sibling' : f.ids[0], 'spec.md');
+            if (forcedInvalid) fs.writeFileSync(manifest, missingManifest);
+            if (delicate) f.save(f.ids[0], state => { state.delicate = true; state.full_send = true; });
+            const edit = bundled || scenario === 'late invalid manifest'
+                ? f.script(`fs.writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(missingManifest)});`)
+                : {};
+            const run = f.main(delicate || forcedInvalid ? ['--force'] : [], { ...results(limitResult), ...edit });
+            const reason = assertLimitBlock(f, run, 'implement', 1);
+            assert.equal(reason.includes('startup requires --force'), delicate);
+            if (delicate) assert.match(reason, /skips the change gate for each task with a manifest problem/);
+            const next = rerun(f, reason);
+            assert.equal(next.status, delicate ? 1 : 2, combinedOutput(next));
+            assert.match(combinedOutput(next), delicate ? /requires --force/ : /Spec manifest pre-flight before implement/);
+            assert.equal(f.argv().length, 1);
+        });
+    });
+}
+
+function prepareSpecReview(f: Fixture, count: number): void {
+    for (const id of f.ids) {
+        f.save(id, state => {
+            const review = makeReviewLoopStatus(id, 'spec_review', count, 0, true) as typeof state;
+            state.phases = review.phases;
+            state.phases.spec_review!.verdict = 'approved_with_nits';
+            state.phases.spec_review!.preflight_rejections_current_loop = 1;
+            state.sessions = { spec_reviewer: 'previous-review-thread' };
+            state.session_backends = { spec_reviewer: 'codex' };
+        });
+    }
+}
+
+const reviewState = (f: Fixture, id: string) => {
+    const entry = f.status(id).phases.spec_review!;
+    return {
+        verdict: entry.verdict,
+        iterations: entry.iterations,
+        iterations_current_loop: entry.iterations_current_loop,
+        iterations_total: entry.iterations_total,
+        changes_requested_total: entry.changes_requested_total,
+        preflight_rejections_current_loop: entry.preflight_rejections_current_loop,
+    };
+};
+const taskUrl = JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/task/index.ts')).href);
+function recordReview(f: Fixture, id: string, reopen: boolean, amendment = false): string {
+    const statusPath = path.join(f.tasksRoot, id, 'status.json');
+    const commands = [
+        `import { taskPhase } from ${taskUrl};`,
+        `taskPhase(${JSON.stringify(id)}, 'spec_review', 'done', 'changes_requested');`,
+        ...(reopen ? [`taskPhase(${JSON.stringify(id)}, 'spec_review', 'in_progress');`] : []),
+    ];
+    const heading = amendment ? '## Amendment Review' : '## Verdict';
+    const review = `# Review
+
+${heading}
+
+- [x] **Changes requested**
+`;
+    return `
+        fs.writeFileSync(${JSON.stringify(path.join(f.tasksRoot, id, 'spec-review.md'))}, ${JSON.stringify(review)});
+        execFileSync(process.execPath, ['--import', ${JSON.stringify(TSX_LOADER)}, '-e', ${JSON.stringify(commands.join(' '))}],
+            { stdio: 'inherit' });
+        fs.copyFileSync(${JSON.stringify(statusPath)}, ${JSON.stringify(statusPath + '.observed')});
+    `;
+}
+
+for (const mode of ['single', 'bundle', 'retry', 'delicate full-send', 'worktree'] as const) {
+    void test(`spec_review usage limit restores phase-entry counters and parks: ${mode}`, () => {
+        withTempDir('spec-review-limit-', dir => {
+            const bundle = mode === 'bundle';
+            const worktree = mode === 'worktree';
+            const f = makeImplementGateFixture(dir, bundle ? ['change-gate', 'sibling'] : undefined, worktree);
+            prepareSpecReview(f, 2);
+            const id = f.ids[0];
+            if (worktree) f.reroute();
+            if (mode === 'single') f.save(id, state => { delete state.phases.spec_review!.changes_requested_total; });
+            if (mode === 'delicate full-send') f.save(id, state => { state.delicate = true; state.full_send = true; });
+            if (mode !== 'retry') writeApprovedSpecReview(f.tasksRoot, id);
+            const before = f.ids.map(member => reviewState(f, member));
+            const completed = bundle ? 'sibling' : id;
+            const record = recordReview(f, completed, worktree || mode === 'retry', worktree);
+            const completion = bundle || worktree ? f.script(record)
+                : mode === 'retry' ? f.script(`if (fs.readFileSync(${JSON.stringify(f.agentLog)}, 'utf8').trim().split('\\n').length === 2) { ${record} }`)
+                    : {};
+            const cap = '3';
+            const run = f.main(mode === 'delicate full-send' ? ['--force'] : [], {
+                ...results(...(mode === 'retry' ? [success, limitResult] : [limitResult])),
+                ...completion,
+                MAX_REVIEW_LOOPS: cap,
+            });
+            const reason = assertLimitBlock(f, run, 'spec_review', mode === 'retry' ? 2 : 1);
+            assert.deepEqual(f.ids.map(member => reviewState(f, member)), before);
+            assert.doesNotMatch(combinedOutput(run), /Auto-advanced|Retry produced artifact|out-of-credits, auth/);
+            if (bundle || worktree || mode === 'retry') {
+                const observed = readStatusFromPath(path.join(f.tasksRoot, completed, 'status.json.observed'), completed);
+                assert.equal(observed.phases.spec_review?.iterations_current_loop, 3);
+                assert.equal(observed.phases.spec_review?.verdict, 'changes_requested');
+                if (bundle) assert.equal(observed.phases.spec_review?.status, 'done');
+            }
+            if (worktree) {
+                assert.equal(readStatusFromPath(path.join(f.rootTasks, id, 'status.json'), id).phases.spec_review?.status, 'done');
+                assert.equal(f.status().phases.spec_review?.status, 'blocked');
+            }
+            if (mode === 'single' || bundle || mode === 'delicate full-send') {
+                const priorCalls = f.argv().length;
+                const next = rerun(f, reason, { MAX_REVIEW_LOOPS: cap });
+                if (mode === 'delicate full-send') {
+                    assert.match(reason, /startup requires --force/);
+                    assert.equal(next.status, 1, combinedOutput(next));
+                    assert.match(combinedOutput(next), /requires --force/);
+                    assert.equal(f.argv().length, priorCalls);
+                } else {
+                    assert.deepEqual(f.argv()[priorCalls]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread'], combinedOutput(next));
+                }
+            }
+        });
+    });
+}
+
+void test('a non-limit spec_review crash adds the event message to its escalation', () => {
+    withTempDir('spec-review-ordinary-failure-', dir => {
+        const f = makeImplementGateFixture(dir);
+        prepareSpecReview(f, 1);
+        writeApprovedSpecReview(f.tasksRoot, f.ids[0]);
+        const run = f.main([], results(firstFailure));
+        assert.equal(run.status, 2, combinedOutput(run));
+        assert.match(f.status().escalations?.[0].reason ?? '', /no verdict was recorded this round\. Codex reported: The initial stream disconnected/);
+        assert.equal(f.status().escalations?.[0].usage_limit, undefined);
+        assert.equal(f.argv().length, 1);
+    });
+});
+
+void test('a limit on a retry parks the whole implement bundle when only the retried task finished', () => {
+    withTempDir('implement-bundle-retry-', dir => {
+        const f = makeImplementGateFixture(dir, ['change-gate', 'sibling']);
+        for (const id of f.ids) writeValidHandoff(f, id);
+        const handoff = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+        const contents = fs.readFileSync(handoff, 'utf8');
+        fs.writeFileSync(handoff, '');
+        const run = f.main([], {
+            ...results(success, limitResult),
+            ...f.script(`${changeSource}
+                if (process.argv.includes('resume')) fs.writeFileSync(${JSON.stringify(handoff)}, ${JSON.stringify(contents)});`),
+            FAKE_AGENT_COMPLETE_SEQUENCE: 'skip,implement',
+        });
+        assertLimitBlock(f, run, 'implement', 2);
+        assert.doesNotMatch(combinedOutput(run), /Retry succeeded|Auto-advanced/);
+    });
+});

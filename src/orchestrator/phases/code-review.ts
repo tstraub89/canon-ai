@@ -1,5 +1,5 @@
 import { roleAssignmentFor, providerRunsColdLens } from '../policy.js';
-import { AgentSessionError } from '../agents/errors.js';
+import { AgentSessionError, endSentence, usageLimitError } from '../agents/errors.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -449,11 +449,15 @@ export async function runCodeReviewPhase(
             const startMs = Date.now();
             const review = await coldBackend.coldReview(coldRequest);
             if (!review.success) {
+                if (review.usageLimit && review.failureMessage) {
+                    throw usageLimitError('code_review', review.failureMessage, null);
+                }
+                const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')}`;
+                const detail = review.failureMessage ? `. Codex reported: ${endSentence(review.failureMessage)}`
+                    : ' (no findings output / spawn error / stall / signal).';
                 throw new AgentSessionError({
                     agent: coldBackend.id, kind: 'exit_code',
-                    reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')} ` +
-                        `(no findings output / spawn error / stall / signal). Re-run when Codex is available — ` +
-                        `the code_review phase has not advanced.`,
+                    reason: `${subject}${detail} Re-run when Codex is available — the code_review phase has not advanced.`,
                 });
             }
             coldFindings = review.findings;

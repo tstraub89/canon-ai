@@ -6,102 +6,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deriveTopLevelStatus, readStatusFromPath } from '../src/orchestrator/state.js';
 import {
-    WORKTREE_ROOT, combinedOutput, gitIn, makeGitFixture, makeReviewLoopStatus,
-    readAgentInvocations, runMainInline, runNodeInline, setupInvocationLoggingCliTools, withTempDir,
-    writeAffectedFilesSpec, writeImplementEvidenceFixture, writeTaskStatus,
+    WORKTREE_ROOT, combinedOutput, gitIn,
+    makeImplementGateFixture as fixture, implementGateBranch as branch, implementGateSeedFile as seedFile,
+    readAgentInvocations, runMainInline, runNodeInline, withTempDir,
+    writeAffectedFilesSpec, writeImplementEvidenceFixture,
 } from './run-task-safety-helpers.js';
 
-const seedFile = 'initial-fixture.txt';
-const branch = 'task/change-gate';
 const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, file)).href);
 const gitOutput = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
-
-function fixture(dir: string, ids = ['change-gate'], mode: boolean | 'bootstrap' = false) {
-    const { localDir } = makeGitFixture(dir);
-    const worktree = mode !== false;
-    const worktreesRoot = path.join(dir, 'worktrees');
-    const activeCwd = worktree ? path.join(worktreesRoot, ids[0]) : localDir;
-    const rootTasks = path.join(localDir, 'tasks');
-    const tasksRoot = mode === 'bootstrap' ? rootTasks : path.join(activeCwd, 'tasks');
-    const bins = path.join(dir, 'bin');
-    const agentLog = path.join(dir, 'agents.log');
-    const argvLog = path.join(dir, 'argv.log');
-    const editScript = path.join(dir, 'edit.cjs');
-    fs.mkdirSync(bins);
-    setupInvocationLoggingCliTools(bins);
-    if (!worktree) gitIn(localDir, 'checkout', '-b', branch);
-    for (const id of ids) {
-        const status = makeReviewLoopStatus(id, 'code_review', 0);
-        writeTaskStatus(rootTasks, id, { ...status, branch: mode === 'bootstrap' ? undefined : branch, delicate: false, worktree });
-        writeAffectedFilesSpec(rootTasks, id, ['`' + seedFile + '`']);
-        fs.appendFileSync(path.join(rootTasks, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
-    }
-    if (worktree) {
-        gitIn(localDir, 'add', 'tasks');
-        gitIn(localDir, 'commit', '-m', 'add scaffold');
-        if (mode === true) gitIn(localDir, 'worktree', 'add', '-b', branch, activeCwd);
-    }
-    const env = {
-        ...process.env,
-        CANON_PROVIDER: undefined,
-        CANON_TASKS_DIR_OVERRIDE: worktree ? undefined : tasksRoot,
-        CANON_WORKTREES_ROOT: worktreesRoot,
-        PATH: bins + path.delimiter + (process.env.PATH ?? ''),
-        FAKE_AGENT_LOG: agentLog,
-        FAKE_AGENT_ARGV_LOG: argvLog,
-        FAKE_AGENT_COMPLETER: path.join(bins, 'complete-agent-phase.mjs'),
-        FAKE_CODEX_THREAD_ID: 'test-thread',
-        FAKE_AGENT_TASK_ID: ids[0],
-    };
-    const status = (id = ids[0]) => readStatusFromPath(path.join(tasksRoot, id, 'status.json'), id);
-    const main = (args: readonly string[] = [], extra: NodeJS.ProcessEnv = {}) =>
-        runMainInline(ids[0], [...ids.slice(1), ...args], { ...env, ...extra }, localDir);
-    const script = (content: string) => {
-        fs.writeFileSync(editScript, "const fs = require('node:fs');\nconst { execFileSync } = require('node:child_process');\n" + content);
-        return { FAKE_AGENT_EDIT_SCRIPT: editScript };
-    };
-    const phase = (options: { interactive?: boolean; resumeId?: string; force?: boolean; env?: NodeJS.ProcessEnv } = {}) => {
-        for (const id of ids) {
-            const current = status(id);
-            assert.equal(deriveTopLevelStatus(current), 'implement', id);
-            if (options.resumeId && !(current.sessions?.implementer ?? current.sessions?.codex)) {
-                save(id, state => {
-                    state.sessions = { ...state.sessions, implementer: options.resumeId };
-                    state.session_backends = { ...state.session_backends, implementer: 'codex' };
-                });
-            }
-        }
-        return runNodeInline(`
-            import { buildPipelineState } from ${sourceUrl('src/orchestrator/main.ts')};
-            import { runImplementPhase } from ${sourceUrl('src/orchestrator/phases/implement.ts')};
-            await runImplementPhase(buildPipelineState(${JSON.stringify(ids)}), ${options.interactive ?? false},
-                ${JSON.stringify(options.resumeId ?? null)}, ${options.force ?? false});
-        `, { ...env, ...options.env }, localDir);
-    };
-    const edit = (file = seedFile, contents = 'changed\n') => {
-        const target = path.join(activeCwd, file);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.appendFileSync(target, contents);
-    };
-    const save = (id: string, update: (state: ReturnType<typeof status>) => void) => {
-        const state = status(id);
-        update(state);
-        writeTaskStatus(tasksRoot, id, state);
-    };
-    const reroute = (...exempt: string[]) => {
-        for (const id of ids) {
-            save(id, state => Object.assign(state.phases.implement!, {
-                rerouted: true, reroute_count: 1, reroute_exempt: exempt.includes(id),
-            }));
-            fs.appendFileSync(path.join(tasksRoot, id, 'spec.md'), '\n## Amendment\n\nFixture amendment.\n');
-        }
-    };
-    const spec = (id: string, ...paths: string[]) =>
-        writeAffectedFilesSpec(tasksRoot, id, paths.map(file => '`' + file + '`'));
-    const argv = () => readAgentInvocations(argvLog)
-        .map(line => JSON.parse(line) as { agent: string; argv: string[] });
-    return { ids, localDir, activeCwd, tasksRoot, rootTasks, env, status, main, script, agentLog, phase, edit, save, reroute, spec, argv };
-}
 
 void test('red-first: a first pass whose handoff lists only its own handoff.md is blocked before code review', () => {
     withTempDir('change-gate-', dir => {
@@ -486,8 +398,12 @@ for (const [provider, name] of [['mixed', 'Codex'], ['gemini', 'Gemini']] as con
         withTempDir('change-gate-', dir => {
             const f = fixture(dir);
             f.save(f.ids[0], state => { state.provider = provider; });
-            const env = provider === 'mixed' ? f.script('process.exit(3);') : { FAKE_AGY_EXIT: '3' };
-            assertBlocked(f, f.phase({ env }), new RegExp(`^${name} exited with status 3\\. The session failed\\.`));
+            const message = 'Codex authentication expired';
+            const env = provider === 'mixed'
+                ? { FAKE_CODEX_RESULTS: JSON.stringify([{ events: [{ type: 'turn.failed', error: { message } }], exit: 3 }]) }
+                : { FAKE_AGY_EXIT: '3' };
+            const reason = assertBlocked(f, f.phase({ env }), new RegExp(`^${name} exited with status 3\\. The session failed\\.`));
+            if (provider === 'mixed') assert.ok(reason.includes(`Codex reported: ${message}`), reason);
         });
     });
 }
@@ -850,5 +766,17 @@ void test('red-first: the printed unforced accept succeeds in a linked worktree 
         assert.equal(accepted.status, 0, combinedOutput(accepted));
         assert.equal(f.status().phases.implement?.status, 'done');
         assert.match(f.main(['--step']).stdout, /Current phase: code_review/);
+    });
+});
+
+void test('the no-change revision escalation includes the ordinary Codex failure message', () => {
+    withTempDir('change-gate-', dir => {
+        const f = fixture(dir);
+        f.save(f.ids[0], state => { state.phases.code_review!.iterations_current_loop = 1; });
+        const events = [{ type: 'turn.failed', error: { message: 'Codex stream disconnected' } }];
+        const run = f.main([], { FAKE_CODEX_RESULTS: JSON.stringify([{ events, exit: 1 }]) });
+        const reason = assertBlocked(f, run, /resumed-session hallucination signature/);
+        assert.match(reason, /Codex reported: Codex stream disconnected/);
+        assert.equal(f.status().escalations?.[0].usage_limit, undefined);
     });
 });

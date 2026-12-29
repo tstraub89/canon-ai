@@ -11,6 +11,45 @@ import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/he
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { CodexRunResult } from '../types.js';
 
+// codex-rs/protocol/src/error.rs at rust-v0.177.4.
+const CODEX_USAGE_LIMIT_PHRASES = [
+    'hit your usage limit',
+    'workspace is out of credits',
+    'hit your spend cap',
+    'quota exceeded. check your plan and billing details',
+    'has reached its spend limit',
+];
+
+export function codexUsageLimit(exitCode: number | null, message: string | null): boolean {
+    if (exitCode === null || exitCode === 0 || !message) return false;
+    const lower = message.toLowerCase();
+    return CODEX_USAGE_LIMIT_PHRASES.some(phrase => lower.includes(phrase));
+}
+
+type CodexFailureEvent = { type?: string; message?: unknown; error?: unknown };
+
+export function createCodexFailureTracker() {
+    let lastError: string | null = null;
+    let lastTurnFailure: string | null = null;
+    return {
+        observe(event: CodexFailureEvent): void {
+            if (event.type !== 'error' && event.type !== 'turn.failed') return;
+            const raw = event.type === 'error' ? event.message
+                : event.error && typeof event.error === 'object' && 'message' in event.error ? event.error.message : null;
+            if (typeof raw !== 'string') return;
+            const line = raw.replace(/\s+/g, ' ').trim();
+            if (!line) return;
+            const characters = Array.from(line);
+            const message = characters.length > 500 ? characters.slice(0, 499).join('') + '…' : line;
+            if (event.type === 'turn.failed') lastTurnFailure = message;
+            else lastError = message;
+        },
+        message(): string | null {
+            return lastTurnFailure ?? lastError;
+        },
+    };
+}
+
 export function invalidCodexEffortMessage(effort: string): string | null {
     if ((VALID_CODEX_EFFORTS as readonly string[]).includes(effort)) return null;
     return (
@@ -80,14 +119,16 @@ export async function runCodex(
         let tokenTotal = 0;
         let sawUsage = false;
 
+        const failures = createCodexFailureTracker();
         const onLine = (line: string): void => {
-            let event: {
-                type?: string;
+            let event: CodexFailureEvent & {
                 thread_id?: string;
                 item?: { type?: string; text?: string; name?: string; id?: string; command?: string };
                 usage?: { input_tokens?: number; output_tokens?: number; reasoning_output_tokens?: number };
             };
             try { event = JSON.parse(line) as typeof event; } catch { return; }
+            if (!event || typeof event !== 'object') return;
+            failures.observe(event);
             const tick = formatLiveTick(event);
             if (tick) console.log(tick);
             if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
@@ -114,23 +155,26 @@ export async function runCodex(
             process.stdout.write(`${displayChunks.join('\n\n')}\n`);
         }
 
+        const failed = result.exitCode !== 0 || result.spawnError || result.stalled || result.signal;
+        const failureMessage = failed ? failures.message() : null;
+        const report = failureMessage ? `; Codex reported: ${failureMessage}` : '';
         if (result.spawnError) {
             console.error(result.spawnError.message);
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'spawn_error', reason: `codex session spawn error: ${result.spawnError.message}` });
+            throw new AgentSessionError({ agent: 'codex', kind: 'spawn_error', reason: `codex session spawn error: ${result.spawnError.message}${report}` });
         }
         if (result.stalled) {
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'stalled', reason: 'codex session stalled' });
+            throw new AgentSessionError({ agent: 'codex', kind: 'stalled', reason: `codex session stalled${report}` });
         }
         if (result.signal) {
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'signal', reason: `codex session received signal ${result.signal}`, signal: result.signal });
+            throw new AgentSessionError({ agent: 'codex', kind: 'signal', reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
         }
 
         if (result.exitCode !== 0) {
             status = 'failed';
-            warn(`Codex exited with status ${result.exitCode ?? 0} — will verify phase completion via status.json.`);
+            warn(`Codex exited with status ${result.exitCode ?? 0}${failureMessage ? `: ${failureMessage}` : ''} — will verify phase completion via status.json.`);
         }
 
         return {
@@ -138,6 +182,8 @@ export async function runCodex(
             sessionId,
             text: displayChunks.join('\n\n'),
             health: health.snapshot(),
+            failureMessage,
+            usageLimit: codexUsageLimit(result.exitCode, failureMessage),
         };
     } catch (err) {
         status = 'failed';
@@ -183,13 +229,15 @@ export async function runColdCodexReview(
     let findings = '';
 
     try {
+        const failures = createCodexFailureTracker();
         const onLine = (line: string): void => {
-            let event: {
-                type?: string;
+            let event: CodexFailureEvent & {
                 item?: { type?: string; text?: string };
                 usage?: { input_tokens?: number; output_tokens?: number };
             };
             try { event = JSON.parse(line) as typeof event; } catch { return; }
+            if (!event || typeof event !== 'object') return;
+            failures.observe(event);
             const tick = formatLiveTick(event);
             if (tick) console.log(tick);
             if (event.type === 'turn.completed') {
@@ -227,8 +275,11 @@ export async function runColdCodexReview(
             !result.stalled &&
             !result.signal;
 
+        const failureMessage = success ? null : failures.message();
         return {
             success,
+            ...(failureMessage ? { failureMessage } : {}),
+            ...(codexUsageLimit(result.exitCode, failureMessage) ? { usageLimit: true } : {}),
             findings,
             durationMs: Date.now() - startMs,
         };
@@ -262,7 +313,10 @@ export const codexBackend: AgentBackend = {
         const result = await runCodex(request.prompt, request.interactive, request.resumeId,
             cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume);
         return { backend: codexBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
-            capturedStdout: result.capturedStdout, text: result.text, health: result.health };
+            capturedStdout: result.capturedStdout, text: result.text, health: result.health,
+            ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+            ...(result.usageLimit ? { usageLimit: true } : {}),
+        };
     },
     coldReview(request) {
         const cfg = codexBackend.resolveConfig(request.phase, request.tasks);

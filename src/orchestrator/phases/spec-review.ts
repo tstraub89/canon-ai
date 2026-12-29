@@ -5,8 +5,9 @@ import path from 'node:path';
 import { info, warn } from '../cli.js';
 import { getMaxReviewLoops, isPlanCombined } from '../policy.js';
 import { agentBackendFor } from '../agents/backend.js';
-import { autoBlockPhase, resolveTaskCwd, taskDirFor, writeStatus } from '../state.js';
-import type { PipelineState, PhaseRunResult } from '../types.js';
+import { usageLimitError } from '../agents/errors.js';
+import { autoBlockPhase, readStatus, resolveTaskCwd, taskDirFor, writeStatus } from '../state.js';
+import type { PipelineState, PhaseRunResult, SpecReviewCounterFields, SpecReviewCounterSnapshot } from '../types.js';
 import { promptSpecReview } from '../prompts/index.js';
 import { extractCheckedVerdict, isTemplateUnfilled } from '../validation.js';
 import { getActiveCwd } from '../worktree.js';
@@ -42,6 +43,32 @@ function recordFastTierSpecApproval(taskId: string, reviewer: string): void {
             ? checked
             : `${content}\n## Verdict\n\n- [x] **Approved** — fast tier human approval\n`) + note,
     );
+}
+
+const SPEC_REVIEW_COUNTER_FIELDS = [
+    'verdict', 'iterations', 'iterations_current_loop', 'iterations_total',
+    'changes_requested_total', 'preflight_rejections_current_loop',
+] as const satisfies readonly (keyof SpecReviewCounterFields)[];
+
+export function snapshotSpecReviewCounters(taskIds: readonly string[]): SpecReviewCounterSnapshot {
+    return taskIds.map(taskId => ({ taskId, fields: { ...readStatus(taskId).phases.spec_review } }));
+}
+
+export function restoreSpecReviewCounters(snapshot: SpecReviewCounterSnapshot): void {
+    for (const { taskId, fields } of snapshot) {
+        const status = readStatus(taskId);
+        const entry = status.phases.spec_review;
+        if (!entry) continue;
+        for (const key of SPEC_REVIEW_COUNTER_FIELDS) {
+            if (fields[key] === undefined) delete entry[key];
+            else Object.assign(entry, { [key]: fields[key] });
+        }
+        writeStatus(taskId, status);
+    }
+}
+
+export function specReviewPhaseComplete(taskIds: readonly string[]): boolean {
+    return taskIds.every(id => readStatus(id).phases.spec_review?.status === 'done');
 }
 
 export async function runSpecReviewPhase(
@@ -101,6 +128,7 @@ export async function runSpecReviewPhase(
     }
 
     info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? 's' : ''})`);
+    const specReviewEntry = backend.id === 'codex' && !interactive ? snapshotSpecReviewCounters(taskIds) : undefined;
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
     const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
     const specReviewPrompt = isReReview
@@ -113,6 +141,11 @@ export async function runSpecReviewPhase(
         iteration: specReviewCheck.count,
         activeCwd,
     }, cwd: activeCwd });
+
+    if (result.usageLimit && result.failureMessage && !specReviewPhaseComplete(taskIds)) {
+        if (specReviewEntry) restoreSpecReviewCounters(specReviewEntry);
+        throw usageLimitError('spec_review', result.failureMessage, result.sessionId ?? resumeId);
+    }
 
     // Mirror the post-run template check that code-review.ts and plan.ts
     // already run for their artifacts. Catches the failure mode where Codex
@@ -130,5 +163,9 @@ export async function runSpecReviewPhase(
         }
     }
 
-    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+    return {
+        agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
+        ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+        ...(specReviewEntry ? { specReviewEntry } : {}),
+    };
 }

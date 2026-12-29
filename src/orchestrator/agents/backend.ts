@@ -24,6 +24,8 @@ export type AgentRunResult = {
     capturedStdout: string;
     text: string;
     health?: SessionHealth;
+    failureMessage?: string | null;
+    usageLimit?: boolean;
 };
 export type ColdReviewRequest = {
     role: AgentRole;
@@ -34,11 +36,18 @@ export type ColdReviewRequest = {
     cwd: string;
     metricsContext?: AgentMetricsContext;
 };
-export type ColdReviewResult = { success: boolean; findings: string; durationMs: number };
+export type ColdReviewResult = {
+    success: boolean;
+    findings: string;
+    durationMs: number;
+    failureMessage?: string | null;
+    usageLimit?: boolean;
+};
 export type AgentConfig = { model: string; effort: string; budget?: string };
 /**
  * Non-interactive failure semantics are backend-specific. Claude throws AgentSessionError
- * on non-zero exit. Codex and agy warn and return a non-zero code. agy also
+ * on non-zero exit. Codex and agy warn and return a non-zero code. Codex can
+ * include a failure message and classify it as a usage limit. agy also
  * treats an exit of zero without a SUCCESS event as a failure. All three throw
  * on spawn error, stall or signal. Interactive failures retain their terminal
  * exit behavior. Claude does not support an orchestrator-run cold review.
