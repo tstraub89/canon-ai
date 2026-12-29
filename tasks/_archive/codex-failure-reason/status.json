@@ -1,7 +1,7 @@
 {
   "id": "codex-failure-reason",
   "title": "Show why Codex failed and stop on usage limits",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-28",
   "updated": "2026-12-29",
   "branch": "task/codex-failure-reason",
@@ -60,7 +60,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
