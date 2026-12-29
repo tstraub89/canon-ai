@@ -172,3 +172,88 @@ Re-fill this table with every AC from spec.md against the latest code. Earlier A
 
 > Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
 -->
+
+## Round 2 — verifying iteration 2's response to round 1
+
+**Scope:** Delta — base `90c6fe67652ea4427b0826cc6e10d8be2b64a7a5` — reason: small fix within the files already under review
+
+> The anchored lens reviewed the full task diff and ran Stage 2 in full, which round 1 had not done. The cold lenses reviewed the delta. The handoff section that answers review round 1 is headed "Iteration 2"; its "Iteration 1" answered the earlier pre-flight rejection.
+
+### Stage 1 — Acceptance Criteria Re-Check
+
+Validation gate: pass. The handoff has no `Fail` rows, every required check was run, the spec has no red-first ACs, and the effective Self-Check rows are not contradicted by the diff. In a scratch clone at `6a3cb9d`, the anchored lens ran lint, type-check, build, template sync, docs-refs and the full `npm test`; all passed (2,630 tests passed, 0 failed).
+
+| AC | Status | Notes |
+|---|---|---|
+| AC-1 | Met | `src/orchestrator/docs-freshness.ts:226`, default in `src/orchestrator/policy.ts:88`. Tested. |
+| AC-2 | Met | `src/orchestrator/docs-freshness.ts:59` admits the key; errors name key, value and allowed values. Tested. |
+| AC-3 | Met | `src/orchestrator/main.ts:5088`. Removing the line fails all three provider tests. |
+| AC-4 | Met | `src/cli/commands/doctor.ts:934`, registered in every provider. Tested. |
+| AC-5 | Met | `src/orchestrator/phases/code-review.ts:405`. A test now fails if the phase passes its worktree root, and `tests/run-task-codex-config.test.ts:55` covers the default root. |
+| AC-6 | Met | Bundle-wide check at `src/orchestrator/phases/code-review.ts:404`. All four cases asserted. |
+| AC-7 | Met | Exactly one mode line asserted for each of the three outcomes. |
+| AC-8 | Met | All eight named golden values are identical to `main`. |
+| AC-9 | Met | `promptCodeReview_carry_round3` now renders Round 3. |
+| AC-10 | Met | All four verdict rules asserted. |
+| AC-11 | Met | Citation request and conditional return form asserted, including its absence with carrying off. |
+| AC-12 | Met | Heading level, entry fields, Partial note, Stage 1 Pass and round 3+ retention asserted. |
+| AC-13 | Met | `src/orchestrator/prompts/templates/qa.md:17` now also ignores commented headings. |
+| AC-14 | Met | The new section sits after the complete Gemini section in both copies, and the listed statements are qualified. |
+| AC-15 | Met | Decision entry present; names no adopter. |
+| AC-16 | Met | Template sync passes and a fresh build leaves `dist/` unchanged. |
+
+Non-Goals, Known Risks and the Human Test Plan are intact.
+
+Stage 1 verdict: **Pass**
+
+### Verifying Round 1 findings
+
+- Finding 1, Gemini settings section split → addressed. The Gemini section's text again matches `main` exactly. ✓
+- Finding 2, "round 3" golden rendered Round 2 → addressed. Removing the retention sentence now fails a test. ✓
+- Finding 3, missing carry assertions → addressed. ✓
+- Finding 4, worktree config not covered → addressed. The mutation that survived round 1 now fails. ✓
+- Finding 5, handoff overclaimed coverage → addressed. ✓
+- Finding 6, QA could stop at the commented heading → addressed. ✓
+- The four round 1 nits → addressed. The README fix introduced the first nit below.
+
+### Stage 2 — Findings
+
+#### Correctness Bugs
+
+(none)
+
+#### Risk / Guardrails
+
+(none)
+
+#### Spec Gaps
+
+(none)
+
+#### Optional Cleanup / Nit
+
+None of these block. For the test items, the product behavior is correct and the goldens or other assertions still fail if the text is lost, so they are cleanup rather than test-integrity failures.
+
+- `README.md:492` (flagged by 2 lenses: anchored, cold-Claude): "Set the `"code_review.test_findings"` key" reads like a flat JSON key. Setting that flat key leaves the mode at `block` with only an unknown-key warning at startup. The nested example below it is correct. Suggested wording: set `test_findings` under `code_review`.
+- `src/orchestrator/prompts/index.ts:735` (cold-Claude): the round 3+ line says to record every `test-gap` under the carried heading, without saying "only when the round carries gaps". The verdict rules do say to carry nothing when any task has a `code-bug` or `spec-gap`, and to report test problems as `code-bug`, so the outcome is defined. A short qualifier would remove the tension.
+- `.canon/templates/review.md:43` (cold-Claude): the Stage 1 Fail checkbox still says "skip Stage 2" with no exception. The note two lines below it has the exception.
+- `docs/pipeline-orchestrator.md:271`, `README.md:435` (anchored): two older sentences about which config checks still run or fail don't mention the Code review config check. Neither is false.
+- `docs/pipeline-orchestrator.md:290` (cold-Claude): two blank lines before the new heading.
+- `tests/run-task-prompts.test.ts:837` (anchored): the "Never use an H2" clause, the "report every test problem as a `code-bug`" clause and the fallback for a skipped Stage 2 are pinned only by goldens.
+- `tests/run-task-prompts.test.ts:1208` (anchored): one pattern matches both the quality-log and root-cause sentences, so only the goldens protect each one separately.
+- `tests/run-task-prompts.test.ts:1202` (cold-Claude): the new `risk`-row assertion is a substring of the next one, and the older carried-heading assertion is now redundant.
+- `tests/run-task-code-review.test.ts` (anchored): the plain `block` pattern would also match the delicate-override line, and the invalid-setting test creates one task it never uses.
+- `tasks/test-only-review-findings/handoff.md` (anchored): the Iteration 2 Test integrity row covers only that round's two test files, not the whole branch. This is an omission, not a contradiction.
+
+### Dismissed Cold Findings
+
+- Dismissed (cold-Claude): the phase test doesn't check that the no-argument default resolves to the main checkout - another test does: `tests/run-task-codex-config.test.ts:55` runs the helper from inside a worktree with differing copies, in both directions.
+
+Cold-Codex reported no actionable findings, so it has nothing to dismiss.
+
+### Verdict for this round
+
+- [ ] Approved
+- [x] Approved with nits
+- [ ] Changes requested
+- [ ] Spec gap

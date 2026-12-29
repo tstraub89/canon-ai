@@ -16,3 +16,9 @@
 | 2026-12-29T03:14:39.433Z | test-only-review-findings | code_review | codex | gpt-6-luna | 0 | 57.0s | - | ok | high |
 | 2026-12-29T03:20:26.229Z | test-only-review-findings | code_review | claude | opus | 0 | 346.7s | 1182164 | ok | medium |
 | 2026-12-29T03:20:26.235Z | test-only-review-findings | code_review | claude:code-review-cold | claude-opus-5-6 | 0 | 109.1s | 673961 | ok | - |
+| 2026-12-29T03:25:23.370Z | test-only-review-findings | implement | codex | gpt-6-luna | 1 | 294.5s | 29199868 | ok | high |
+| 2026-12-29T03:25:55.995Z | test-only-review-findings | code_review | codex | gpt-6-luna | 1 | 26.6s | - | ok | high |
+| 2026-12-29T03:33:54.942Z | test-only-review-findings | code_review | claude | opus | 1 | 478.9s | 3318102 | ok | medium |
+| 2026-12-29T03:33:54.945Z | test-only-review-findings | code_review | claude:code-review-cold | claude-opus-5-6 | 1 | 64.4s | 416798 | ok | - |
+| 2026-12-29T03:36:23.572Z | test-only-review-findings | qa | claude | claude-haiku-5-5 | 0 | 146.8s | 999196 | ok | medium |
+| 2026-12-29T03:36:31.423Z | test-only-review-findings | qa_fixup | claude | claude-haiku-5-5 | - | 6.0s | 296262 | ok | medium |
