@@ -132,3 +132,21 @@ Re-fill this table with every AC from spec.md against the latest code. Earlier A
 
 > Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
 -->
+
+---
+
+## Validation Gate
+
+## Pre-Flight Rejection
+
+**BLOCKED — pre-flight rejected before full review:**
+
+### Fix the handoff
+
+- Self-Check row "Restatement sweep" must have exactly two cells — repair the baseline `## Self-Check` table in place and escape literal pipes as `\|`.
+
+Fix the handoff structure called out above, then resubmit.
+
+## Verdict
+
+- [x] **Changes requested** — address the items above and resubmit.

@@ -4,7 +4,7 @@
   "status": "implement",
   "created": "2026-12-29",
   "updated": "2026-12-29",
-  "branch": "",
+  "branch": "task/test-only-review-findings",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
@@ -52,8 +52,10 @@
       "iterations": 0,
       "iterations_current_loop": 0,
       "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "changes_requested_total": 1,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 1,
+      "preflight_rejections_total": 1
     },
     "qa": {
       "status": "pending",
@@ -74,13 +76,15 @@
     }
   ],
   "sessions": {
-    "spec_reviewer": "01a2bf98-784c-7152-afb7-e137ac9ec2d5"
+    "spec_reviewer": "01a2bf98-784c-7152-afb7-e137ac9ec2d5",
+    "implementer": "01a2bf9d-dacf-7d70-b135-cdb8bbca8b6f"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
   "provider": "mixed",
   "session_backends": {
-    "spec_reviewer": "codex"
+    "spec_reviewer": "codex",
+    "implementer": "codex"
   }
 }
