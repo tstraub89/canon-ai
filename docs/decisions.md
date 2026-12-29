@@ -355,7 +355,7 @@ What the orchestrator does uniquely (and these stand): routes between phases and
 
 The foreman still spawns only the two Claude lenses. It synthesizes anchored Claude, cold-Claude, and cold-Codex with verify-don't-relay discipline: cold findings are checked against the diff/code, anchored findings are reconciled against spec scope, and a verified cold finding is not dismissed merely for being off-AC.
 
-Failure is deterministic: if the cold-Codex review produces no findings output or the subprocess cannot run, `code_review` stops before any Claude session. There is no new verdict, no `codex_error`, and no graceful two-Claude-lens fallback.
+If the cold-Codex review is unavailable or incomplete, `code_review` stops before any Claude session. The stop includes any Codex failure message and gives usage-limit recovery instructions when applicable. There is no new verdict, no `codex_error`, and no graceful two-Claude-lens fallback.
 
 Bundle contract: a bundle shares one branch and one combined diff, so the orchestrator runs one cold-Codex review per `code_review` invocation. The same captured findings reach every member's foreman prompt/artifact, and failure is atomic across the bundle.
 
@@ -548,7 +548,7 @@ Provider selection and session safety are extended by "Per-task provider pins an
 
 **Why**: A session id belongs to the backend that created it. A provider switch must not resume a Codex id through Claude, and an environment change must not silently reroute an existing task. This replaced the routing foundation's earlier precondition that provider pinning land before role assignments changed.
 
-**Rule**: Every stored role session has a backend tag in `session_backends`; clears remove the role key, legacy key and tag. Untagged role and legacy sessions are attributed to the mixed assignment. Validate compatibility at slot use, warning and clearing mismatches before starting fresh. Only Claude-provider implement and spec_review failures retain a yielded Claude session id when parked; the next run resumes unfinished work, while revision and reroute prompts keep precedence. Other phases and mixed-provider failures keep their prior park semantics. Codex-only mode is unsupported. Claude implementation budgets are provisional ($10/$15/$25/$40/$60); `CLAUDE_BUDGET` overrides all Claude phases, including spec_review and implement. Calibrate the curve against subsequent invocation metrics.
+**Rule**: Every stored role session has a backend tag in `session_backends`; clears remove the role key, legacy key and tag. Untagged role and legacy sessions are attributed to the mixed assignment. Validate compatibility at slot use, warning and clearing mismatches before starting fresh. Claude-provider implement and spec review failures retain a yielded Claude session ID when parked. A mixed-mode Codex usage-limit stop retains the interrupted implement or spec review session. A fresh implement call that reaches the limit without yielding an ID clears any older implementer session. Headless re-runs resume unfinished work from the stored session. Interactive Codex opens a fresh session in the same checkout. Revision and reroute prompts take precedence. Cold reviews use one-off sessions. Codex-only mode is unsupported. Claude implementation budgets are provisional ($10/$15/$25/$40/$60); `CLAUDE_BUDGET` overrides all Claude phases, including spec_review and implement. Calibrate the curve against subsequent invocation metrics.
 
 ## Guard hooks: canon-managed script, recommend-only registration (2026-11)
 

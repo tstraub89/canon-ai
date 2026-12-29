@@ -84,14 +84,18 @@ var AgentSessionError = class extends Error {
   exitCode;
   signal;
   reason;
+  failureMessage;
   sessionId;
+  implementAttempt;
   constructor(options) {
     super(options.reason);
     this.name = "AgentSessionError";
     this.agent = options.agent;
     this.kind = options.kind;
     this.reason = options.reason;
+    this.failureMessage = options.failureMessage ?? null;
     this.sessionId = options.sessionId ?? null;
+    this.implementAttempt = options.implementAttempt;
     this.exitCode = options.exitCode ?? null;
     this.signal = options.signal ?? null;
   }
@@ -99,10 +103,18 @@ var AgentSessionError = class extends Error {
 function isAgentSessionError(error) {
   return error instanceof AgentSessionError;
 }
-
-// src/orchestrator/docs-freshness.ts
-import fs8 from "fs";
-import path7 from "path";
+function endSentence(text) {
+  return /[.!?…]$/.test(text) ? text : text + ".";
+}
+function usageLimitError(phase, message, sessionId, implementAttempt) {
+  return new AgentSessionError({
+    agent: "codex",
+    kind: "usage_limit",
+    reason: `Codex hit a usage limit during ${phase}: ${message}`,
+    sessionId,
+    implementAttempt
+  });
+}
 
 // src/lib/pipeline-policy.ts
 var VALID_CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -433,6 +445,10 @@ function roleAssignmentFor(provider) {
 function providerRunsColdLens(provider) {
   return RUNS_COLD_LENS[provider];
 }
+
+// src/orchestrator/docs-freshness.ts
+import fs8 from "fs";
+import path7 from "path";
 
 // src/orchestrator/cli.ts
 import fs from "fs";
@@ -1393,7 +1409,15 @@ function getStoredSessionId(taskIds, agent) {
   const sessions = readStatus(taskIds[0]).sessions;
   return sessions?.[agent] ?? sessions?.[LEGACY_SESSION_SLOTS[agent]] ?? null;
 }
-function autoBlockPhase(taskIds, phase, iterationCount, reason, cause) {
+function implementResumeRound(status) {
+  const review = status.phases.code_review;
+  return {
+    reroute_count: status.phases.implement?.reroute_count ?? 0,
+    code_review_iterations: review?.iterations_total ?? currentLoopReviewRounds(review),
+    code_review_preflight_rejections: review?.preflight_rejections_total ?? review?.preflight_rejections_current_loop ?? 0
+  };
+}
+function autoBlockPhase(taskIds, phase, iterationCount, reason, cause, options = {}) {
   const today2 = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   for (const taskId of taskIds) {
     const status = readStatus(taskId);
@@ -1403,7 +1427,17 @@ function autoBlockPhase(taskIds, phase, iterationCount, reason, cause) {
       phaseEntry.auto_block_count = (phaseEntry.auto_block_count ?? 0) + 1;
     }
     status.escalations = status.escalations ?? [];
-    status.escalations.push({ date: today2, phase, iteration_count: iterationCount, reason, ...cause ? { cause } : {} });
+    status.escalations.push({
+      date: today2,
+      phase,
+      iteration_count: iterationCount,
+      reason,
+      ...cause ? { cause } : {},
+      ...options.usageLimit ? { usage_limit: true } : {},
+      ...options.implementResume ? {
+        implement_resume: { ...options.implementResume, ...implementResumeRound(status) }
+      } : {}
+    });
     status.updated = today2;
     writeStatus(taskId, status);
   }
@@ -2635,7 +2669,7 @@ function resolveDocsFreshness(config3, diff) {
 // src/orchestrator/main.ts
 import { spawnSync as spawnSync9 } from "child_process";
 import { createHash } from "crypto";
-import fs28 from "fs";
+import fs29 from "fs";
 import os2 from "os";
 import path27 from "path";
 
@@ -3432,19 +3466,60 @@ ${request.prompt}` : request.prompt;
 };
 
 // src/orchestrator/agents/codex.ts
+var CODEX_USAGE_LIMIT_PHRASES = [
+  "hit your usage limit",
+  "workspace is out of credits",
+  "hit your spend cap",
+  "quota exceeded. check your plan and billing details",
+  "has reached its spend limit"
+];
+function codexUsageLimit(exitCode, message) {
+  if (exitCode === null || exitCode === 0 || !message) return false;
+  const lower = message.toLowerCase();
+  return CODEX_USAGE_LIMIT_PHRASES.some((phrase) => lower.includes(phrase));
+}
+function createCodexFailureTracker() {
+  let lastError = null;
+  let lastTurnFailure = null;
+  const selectedMessage = () => lastTurnFailure ?? lastError;
+  return {
+    observe(event) {
+      if (event.type !== "error" && event.type !== "turn.failed") return;
+      const raw = event.type === "error" ? event.message : event.error && typeof event.error === "object" && "message" in event.error ? event.error.message : null;
+      if (typeof raw !== "string") return;
+      const line = raw.replace(/\s+/g, " ").trim();
+      if (!line) return;
+      if (event.type === "turn.failed") lastTurnFailure = line;
+      else lastError = line;
+    },
+    message() {
+      const message = selectedMessage();
+      if (message === null) return null;
+      const characters = Array.from(message);
+      return characters.length > 500 ? characters.slice(0, 499).join("") + "\u2026" : message;
+    },
+    usageLimit(exitCode) {
+      return codexUsageLimit(exitCode, selectedMessage());
+    }
+  };
+}
 function invalidCodexEffortMessage(effort) {
   if (VALID_CODEX_EFFORTS.includes(effort)) return null;
   return `Invalid Codex reasoning effort "${effort}" \u2014 canon resolved this value for the current phase/size and passes it via \`-c model_reasoning_effort=${effort}\`, but the Codex CLI only accepts: ${VALID_CODEX_EFFORTS.join("|")}. This is a bug in canon rather than in your setup: config values are validated before resolution. Editing model_reasoning_effort in ~/.codex/config.toml will not help: the per-invocation override supersedes it. Please report this along with the task size and phase.`;
+}
+function codexLaunchResumeId(resumeId, interactive) {
+  return interactive ? null : resumeId;
 }
 async function runCodex(prompt, interactive, resumeId, model, effort, metricsContext, cwd = REPO_ROOT, wrapForResume = true) {
   const invalidEffort = invalidCodexEffortMessage(effort);
   if (invalidEffort) die(invalidEffort);
   const safePrompt = makePromptArgSafe(prompt);
-  const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+  const launchResumeId = codexLaunchResumeId(resumeId, interactive);
+  const renderedPrompt = launchResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
   const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}
 
 ${renderedPrompt}`;
-  info(resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : "Calling Codex...");
+  info(launchResumeId ? `Calling Codex (resuming ${launchResumeId.slice(0, 8)}...)...` : "Calling Codex...");
   info(`Model: ${model} | Effort: ${effort}`);
   const startMs = Date.now();
   let status = "ok";
@@ -3455,7 +3530,7 @@ ${renderedPrompt}`;
   try {
     if (interactive) {
       console.log("");
-      console.log(resumeId ? "\u2500\u2500\u2500 Resuming interactive Codex session \u2500\u2500\u2500" : "\u2500\u2500\u2500 Opening interactive Codex session \u2500\u2500\u2500");
+      console.log("\u2500\u2500\u2500 Opening interactive Codex session \u2500\u2500\u2500");
       console.log("Prompt loaded. You're in the driver's seat.");
       console.log("\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
       console.log("");
@@ -3472,10 +3547,11 @@ ${renderedPrompt}`;
       };
     }
     const sandboxFlags = ["--sandbox", "workspace-write"];
-    const args = resumeId ? ["exec", "resume", resumeId, "--json", ...effortFlag, "-c", 'sandbox_mode="workspace-write"', effectivePrompt, "-m", model] : ["exec", "--json", ...effortFlag, ...sandboxFlags, effectivePrompt, "-m", model, "-C", cwd];
+    const args = launchResumeId ? ["exec", "resume", launchResumeId, "--json", ...effortFlag, "-c", 'sandbox_mode="workspace-write"', effectivePrompt, "-m", model] : ["exec", "--json", ...effortFlag, ...sandboxFlags, effectivePrompt, "-m", model, "-C", cwd];
     const displayChunks = [];
     let tokenTotal = 0;
     let sawUsage = false;
+    const failures = createCodexFailureTracker();
     const onLine = (line) => {
       let event;
       try {
@@ -3483,6 +3559,8 @@ ${renderedPrompt}`;
       } catch {
         return;
       }
+      if (!event || typeof event !== "object") return;
+      failures.observe(event);
       const tick = formatLiveTick(event);
       if (tick) console.log(tick);
       if (event.type === "thread.started" && typeof event.thread_id === "string") {
@@ -3507,28 +3585,33 @@ ${renderedPrompt}`;
       process.stdout.write(`${displayChunks.join("\n\n")}
 `);
     }
+    const failed = result.exitCode !== 0 || result.spawnError || result.stalled || result.signal;
+    const failureMessage = failed ? failures.message() : null;
+    const report = failureMessage ? `; Codex reported: ${failureMessage}` : "";
     if (result.spawnError) {
       console.error(result.spawnError.message);
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "spawn_error", reason: `codex session spawn error: ${result.spawnError.message}` });
+      throw new AgentSessionError({ agent: "codex", kind: "spawn_error", failureMessage, reason: `codex session spawn error: ${result.spawnError.message}${report}` });
     }
     if (result.stalled) {
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "stalled", reason: "codex session stalled" });
+      throw new AgentSessionError({ agent: "codex", kind: "stalled", failureMessage, reason: `codex session stalled${report}` });
     }
     if (result.signal) {
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "signal", reason: `codex session received signal ${result.signal}`, signal: result.signal });
+      throw new AgentSessionError({ agent: "codex", kind: "signal", failureMessage, reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
     }
     if (result.exitCode !== 0) {
       status = "failed";
-      warn(`Codex exited with status ${result.exitCode ?? 0} \u2014 will verify phase completion via status.json.`);
+      warn(`Codex exited with status ${result.exitCode ?? 0}${failureMessage ? `: ${failureMessage}` : ""} \u2014 will verify phase completion via status.json.`);
     }
     return {
       ...result,
       sessionId,
       text: displayChunks.join("\n\n"),
-      health: health.snapshot()
+      health: health.snapshot(),
+      failureMessage,
+      usageLimit: failures.usageLimit(result.exitCode)
     };
   } catch (err) {
     status = "failed";
@@ -3572,6 +3655,7 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
   let success = false;
   let findings = "";
   try {
+    const failures = createCodexFailureTracker();
     const onLine = (line) => {
       let event;
       try {
@@ -3579,6 +3663,8 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
       } catch {
         return;
       }
+      if (!event || typeof event !== "object") return;
+      failures.observe(event);
       const tick = formatLiveTick(event);
       if (tick) console.log(tick);
       if (event.type === "turn.completed") {
@@ -3599,8 +3685,11 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
     });
     findings = displayChunks.join("\n\n");
     success = findings.trim().length > 0 && sawTurnCompleted && !result.spawnError && !result.stalled && !result.signal;
+    const failureMessage = success ? null : failures.message();
     return {
       success,
+      ...failureMessage ? { failureMessage } : {},
+      ...!success && failures.usageLimit(result.exitCode) ? { usageLimit: true } : {},
       findings,
       durationMs: Date.now() - startMs
     };
@@ -3645,7 +3734,9 @@ var codexBackend = {
       exitCode: result.exitCode,
       capturedStdout: result.capturedStdout,
       text: result.text,
-      health: result.health
+      health: result.health,
+      ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
+      ...result.usageLimit ? { usageLimit: true } : {}
     };
   },
   coldReview(request) {
@@ -7505,14 +7596,14 @@ function promptImplement(state, mode = "fresh", affectedFiles, baseBranch) {
     phaseCommands: phaseCommands(taskIds, "implement", "done")
   });
 }
-function promptImplementParkResume(state, affectedFiles, baseBranch) {
+function promptImplementParkResume(state, affectedFiles, baseBranch, continuationPrompt) {
   const escalation = state.tasks.flatMap((task) => task.status.escalations ?? []).filter((entry) => entry.phase === "implement").at(-1);
   const reason = escalation?.cause ?? escalation?.reason ?? "agent session failure";
   return [
     `The previous session stopped before finishing: ${reason}`,
     "Work may be partial. Re-read the spec and plan and inspect the current working tree. Continue the implementation against the spec and plan, then validate, write handoff.md, and run the phase command for every task.",
     "",
-    promptImplement(state, "fresh", affectedFiles, baseBranch).replace(
+    continuationPrompt ?? promptImplement(state, "fresh", affectedFiles, baseBranch).replace(
       "- Mode: **fresh** \u2014 first implementation pass \u2014 no prior work on this phase",
       "- Mode: **park resume** \u2014 previous session stopped before finishing; work may be partial"
     )
@@ -7568,7 +7659,7 @@ function promptImplementRevisions(state, affectedFiles, baseBranch) {
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "implement", "done")
   });
 }
-function promptImplementReroute(state, isResumedSession = false, affectedFiles, baseBranch) {
+function promptImplementReroute(state, isResumedSession = false, affectedFiles, baseBranch, isInteractiveContinuation = false) {
   const { tasks } = state;
   const stateHeader = buildImplementStateHeader(state, "reroute");
   const taskIds = tasks.map((t) => t.taskId);
@@ -7594,9 +7685,9 @@ function promptImplementReroute(state, isResumedSession = false, affectedFiles, 
     const expectedHeading = t.rerouteCount <= 1 ? "`## Amendment`" : `\`## Amendment Round ${t.rerouteCount}\``;
     return `- \`${t.taskId}\`: "${t.title}" (entering reroute round ${t.rerouteCount}) \u2014 a human amended the spec and rerouted this task after implementation began. Locate ${expectedHeading} in tasks/${t.taskId}/spec.md: it holds the newest requirements and wins where it conflicts with an earlier section; earlier sections (the original ACs and prior amendment rounds) stay binding wherever their work is not yet implemented. Your previous handoff is at tasks/${t.taskId}/handoff.md (use it only if it has been filled in).${archivedReviewGuidance(t.taskId)}`;
   }).join("\n");
-  const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
+  const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : isInteractiveContinuation ? "A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
   const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? "" : implementationStartup(state.provider);
-  const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
+  const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : isInteractiveContinuation ? "Grounding rule: read the amended spec and any completed handoff before changing anything. Inspect the current checkout to establish what is already implemented." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
   return render3("implement-reroute.md", {
     ...roleView(state),
     projectName: config.projectName,
@@ -9057,10 +9148,19 @@ Add them to the affected task spec's ### Affected Files table in the active chec
       const startMs = Date.now();
       const review = await coldBackend.coldReview(coldRequest);
       if (!review.success) {
+        const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")}`;
+        if (review.usageLimit && review.failureMessage) {
+          throw new AgentSessionError({
+            agent: coldBackend.id,
+            kind: "usage_limit",
+            reason: `${subject}. The code_review phase has not advanced. Codex reported: ${endSentence(review.failureMessage)}`
+          });
+        }
+        const detail = review.failureMessage ? `. Codex reported: ${endSentence(review.failureMessage)}` : " (no findings output / spawn error / stall / signal).";
         throw new AgentSessionError({
           agent: coldBackend.id,
           kind: "exit_code",
-          reason: `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")} (no findings output / spawn error / stall / signal). Re-run when Codex is available \u2014 the code_review phase has not advanced.`
+          reason: `${subject}${detail} Re-run when Codex is available \u2014 the code_review phase has not advanced.`
         });
       }
       coldFindings = review.findings;
@@ -9143,6 +9243,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
 }
 
 // src/orchestrator/phases/implement.ts
+import fs22 from "fs";
 import path20 from "path";
 var RESUMES_PARKED_IMPLEMENT = { mixed: false, claude: true, gemini: false };
 var printedManifestWarnings = /* @__PURE__ */ new Set();
@@ -9154,6 +9255,69 @@ function warnManifestOnce(message) {
 function scaffoldCommitHint(baseBranch, unpushedScaffold) {
   if (unpushedScaffold === false) return null;
   return `Scaffold committed to local ${baseBranch}; --pr, --push and full-send push it to origin/${baseBranch} when every unpushed ${baseBranch} commit carries only task artifacts and pipeline telemetry.`;
+}
+function checkImplementEvidence(taskId) {
+  const { files, malformed } = parseHandoffChangesRows(taskId);
+  if (files.length === 0 && malformed.length === 0) {
+    return { advanced: false, note: "handoff.md Changes table is empty" };
+  }
+  if (malformed.length > 0) {
+    const sample = malformed.slice(0, 3).map((m) => `'${m.cell}': ${m.reason}`).join("; ");
+    const tail = malformed.length > 3 ? ` (+${malformed.length - 3} more)` : "";
+    return { advanced: false, note: `handoff.md Changes table has malformed row(s): ${sample}${tail}` };
+  }
+  const issues = validateHandoffAgainstSpec(
+    path20.join(taskDirFor(taskId), "spec.md"),
+    path20.join(taskDirFor(taskId), "handoff.md")
+  );
+  if (issues.length > 0) return { advanced: false, note: `handoff.md validation failed: ${issues.join("; ")}` };
+  const checkRoots = [REPO_ROOT];
+  const sForEvidence = readStatus(taskId);
+  if (sForEvidence.worktree === true) {
+    const wt = worktreePath(taskId);
+    if (fs22.existsSync(wt)) checkRoots.push(wt);
+  }
+  const ignoreCwd = checkRoots[checkRoots.length - 1];
+  const gitIgnored = filterGitIgnoredPaths(files, ignoreCwd);
+  const verifiableFiles = files.filter((f) => !gitIgnored.has(f));
+  if (verifiableFiles.length === 0) {
+    return {
+      advanced: false,
+      note: `handoff.md lists ${files.length} file(s) but all are gitignored \u2014 at least one tracked source file is required as evidence`
+    };
+  }
+  const existingFiles = verifiableFiles.filter(
+    (f) => checkRoots.some((root) => fs22.existsSync(path20.join(root, f)))
+  );
+  if (existingFiles.length === 0) {
+    const evidenceCwd = checkRoots[checkRoots.length - 1];
+    const deletedDiff = gitSafeAt(evidenceCwd, "diff", "HEAD", "--name-only", "--no-renames", "--diff-filter=D");
+    const deletedAgainstHead = new Set(
+      (deletedDiff.ok ? deletedDiff.stdout : "").split("\n").map((l) => l.trim()).filter(Boolean).map(decodePorcelainPath)
+    );
+    const baseBranch = sForEvidence.base_branch || getDefaultBaseBranch();
+    const committedDiff = gitSafeAt(
+      evidenceCwd,
+      "diff",
+      "--name-status",
+      "--no-renames",
+      `${baseBranch}...HEAD`
+    );
+    const deletedInCommits = new Set(
+      committedDiff.stdout.split("\n").filter((l) => l.startsWith("D")).map((l) => l.split("	")[1]?.trim()).filter((p) => Boolean(p)).map(decodePorcelainPath)
+    );
+    const deletedFiles = verifiableFiles.filter(
+      (f) => deletedAgainstHead.has(f) || deletedInCommits.has(f)
+    );
+    if (deletedFiles.length === 0) {
+      return { advanced: false, note: `handoff.md lists ${files.length} file(s) but none exist on disk or are git-tracked deletions` };
+    }
+    return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${deletedFiles.length} verified as git-tracked deletions, ${gitIgnored.size} gitignored), validation clean` };
+  }
+  return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${existingFiles.length} verified on disk, ${gitIgnored.size} gitignored), validation clean` };
+}
+function implementPhaseComplete(taskIds) {
+  return taskIds.every((id) => readStatus(id).phases.implement?.status === "done" && checkImplementEvidence(id).advanced);
 }
 function shouldUseImplementRevision(tasks) {
   return tasks.some((t) => {
@@ -9180,6 +9344,7 @@ function buildChangeGateReason(input) {
   const sentences = [];
   const listFiles = (files) => files.slice(0, 20).map((file) => JSON.stringify(file)).join(", ") + (files.length > 20 ? ` (+${files.length - 20} more)` : "");
   if (result.exitCode !== 0) sentences.push(`${backendName} exited with status ${exitCode}. The session failed.`);
+  if (result.failureMessage) sentences.push(`${backendName} reported: ${endSentence(result.failureMessage)}`);
   sentences.push(pass === "first" ? `No Affected Files changed for: ${unchangedTaskIds.join(", ")}.` : `This reroute changed no Affected Files for any gated task: ${unchangedTaskIds.join(", ")}.`);
   if (otherChanged.length > 0) sentences.push(`Other files that did change: ${listFiles(otherChanged)}.`);
   sentences.push(`Session exit code ${exitCode}${result.health ? `; ${formatHealthCell(result.health)}` : ""}.`);
@@ -9206,9 +9371,9 @@ function buildChangeGateReason(input) {
   return sentences.join(" ");
 }
 function enforceImplementChangeGate(input) {
-  const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+  const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, interruptedRanges, backendName, result } = input;
   if (gated.length === 0) return;
-  const changed = pass === "first" ? collectImplementChangeSet(activeCwd, { kind: "branch", baseRef: baseBranch }) : preSessionHead ? collectImplementChangeSet(activeCwd, { kind: "session", fromSha: preSessionHead }) : { ok: false, detail: "could not resolve HEAD before the session" };
+  const changed = pass === "first" ? collectImplementChangeSet(activeCwd, { kind: "branch", baseRef: baseBranch }) : preSessionHead ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges) : { ok: false, detail: "could not resolve HEAD before the session" };
   if (!changed.ok) {
     warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
     return;
@@ -9266,6 +9431,34 @@ function implementSessionFromSnapshot(tasks, backend) {
   }
   return null;
 }
+function isCommitRangeList(value) {
+  const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  return Array.isArray(value) && value.every(
+    (range) => typeof range === "object" && range !== null && "start" in range && typeof range.start === "string" && commitId.test(range.start) && "stop" in range && typeof range.stop === "string" && commitId.test(range.stop)
+  );
+}
+function usageLimitContinuationRanges(tasks, blocks, sessionId, activeCwd, currentHead) {
+  const ranges = blocks[0]?.implement_resume?.commit_ranges;
+  if (!isCommitRangeList(ranges)) return null;
+  const sameRound = tasks.every(({ status }, index) => {
+    const saved = blocks[index]?.implement_resume;
+    const round = implementResumeRound(status);
+    return saved?.session_id === sessionId && saved.reroute_count === round.reroute_count && saved.code_review_iterations === round.code_review_iterations && saved.code_review_preflight_rejections === round.code_review_preflight_rejections && isCommitRangeList(saved.commit_ranges) && saved.commit_ranges.length === ranges.length && saved.commit_ranges.every((range, i) => range.start === ranges[i].start && range.stop === ranges[i].stop);
+  });
+  if (!sameRound) return null;
+  return ranges.filter(
+    ({ start, stop }) => isAncestorCommit(start, stop, activeCwd) && isAncestorCommit(stop, currentHead, activeCwd)
+  );
+}
+function collectContinuedImplementChanges(cwd, startHead, interruptedRanges) {
+  const current = collectImplementChangeSet(cwd, { kind: "session", fromSha: startHead });
+  if (!current.ok || interruptedRanges.length === 0) return current;
+  const interruptedPaths = interruptedRanges.flatMap(({ start, stop }) => getPathsInRange(`${start}..${stop}`, cwd) ?? []);
+  return { ...current, paths: [.../* @__PURE__ */ new Set([...current.paths, ...interruptedPaths])].sort() };
+}
+function isMeaningfulRevisionChange(file) {
+  return !file.startsWith("tasks/") || file.endsWith("/handoff.md") || file.endsWith("/notes.md");
+}
 async function runImplementPhase(state, interactive, _resumeId, force = false) {
   const entryTasks = state.tasks;
   const taskIds = entryTasks.map((t) => t.taskId);
@@ -9321,10 +9514,23 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
   const resumeId = implementSessionFromSnapshot(tasks, backend.id);
   info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? " bundle" : ""}${phaseLabel})`);
   for (const t of tasks) taskPhase(t.taskId, "implement", "in_progress");
-  const isParkResume = RESUMES_PARKED_IMPLEMENT[snapshot.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some((t) => t.status.phases.implement?.status === "blocked");
+  const latestImplementBlocks = tasks.map(
+    ({ status }) => status.escalations?.filter((entry) => entry.phase === "implement").at(-1)
+  );
+  const resumesUsageLimit = backend.id === "codex" && tasks.every(({ status }, index) => {
+    const phaseStatus = status.phases.implement?.status;
+    return latestImplementBlocks[index]?.usage_limit === true && (phaseStatus === "blocked" || phaseStatus === "in_progress");
+  });
+  const isParkResume = resumeId !== null && !isRevision && !isRerouted && (resumesUsageLimit || RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some((t) => t.status.phases.implement?.status === "blocked"));
   const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
   const shouldResume = isRevision || isRerouted || isResume || isParkResume;
-  const implementPrompt = isRevision ? promptImplementRevisions(snapshot, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(snapshot, resumeId !== null, affectedFiles, baseBranch) : isParkResume ? promptImplementParkResume(snapshot, affectedFiles, baseBranch) : isResume ? promptImplementResume(snapshot) : promptImplement(snapshot, "fresh", affectedFiles, baseBranch);
+  const storedResumeId = shouldResume ? resumeId : null;
+  const launchResumeId = backend.id === "codex" ? codexLaunchResumeId(storedResumeId, interactive) : storedResumeId;
+  const isInteractiveContinuation = interactive && resumesUsageLimit && resumeId !== null;
+  let implementPrompt = isRevision ? promptImplementRevisions(snapshot, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(snapshot, launchResumeId !== null, affectedFiles, baseBranch, isInteractiveContinuation) : isParkResume ? promptImplementParkResume(snapshot, affectedFiles, baseBranch) : isResume ? promptImplementResume(snapshot) : promptImplement(snapshot, "fresh", affectedFiles, baseBranch);
+  if (isInteractiveContinuation && (isRevision || isRerouted)) {
+    implementPrompt = promptImplementParkResume(snapshot, affectedFiles, baseBranch, implementPrompt);
+  }
   const gated = [];
   if (!isRevision) {
     for (const { taskId, status } of tasks) {
@@ -9338,13 +9544,18 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       if (affected2.length > 0) gated.push({ taskId, affected: affected2 });
     }
   }
-  const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
-  const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
+  const preSessionHead = backend.id === "codex" || isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
+  const interruptedRanges = (isRevision || isRerouted) && resumesUsageLimit && resumeId && preSessionHead ? usageLimitContinuationRanges(tasks, latestImplementBlocks, resumeId, activeCwd, preSessionHead) : null;
+  const implementAttempt = backend.id === "codex" && preSessionHead ? { cwd: activeCwd, startHead: preSessionHead, interruptedRanges: interruptedRanges ?? [] } : void 0;
+  const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: launchResumeId, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "implement",
     iteration: tasks[0].iterations_current_loop,
     activeCwd
   }, cwd: activeCwd, wrapForResume: !isRerouted });
+  if (result.usageLimit && result.failureMessage && !implementPhaseComplete(taskIds)) {
+    throw usageLimitError("implement", result.failureMessage, result.sessionId ?? launchResumeId, implementAttempt);
+  }
   if (!isRevision) {
     enforceImplementChangeGate({
       tasks,
@@ -9354,19 +9565,16 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       activeCwd,
       baseBranch,
       preSessionHead,
+      interruptedRanges: interruptedRanges ?? [],
       backendName: backend.displayName,
       result
     });
   }
   if (isRevision) {
-    const dirtyResult = gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
-    const meaningfulChanges = dirtyResult.ok ? [...parsePorcelain(dirtyResult.stdout)].filter((f) => {
-      if (!f.startsWith("tasks/")) return true;
-      if (f.endsWith("/handoff.md")) return true;
-      if (f.endsWith("/notes.md")) return true;
-      return false;
-    }) : ["<git-status-failed>"];
-    if (dirtyResult.ok && meaningfulChanges.length === 0) {
+    const continued = interruptedRanges && preSessionHead ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges) : null;
+    const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
+    const changedPaths = continued?.ok ? continued.paths : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+    if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
       warn("");
       warn(`\u26A0\uFE0F  ${backend.displayName} revision iteration produced no source-file changes.`);
       warn(`    This is the resumed-session hallucination signature: ${backend.displayName} believed`);
@@ -9380,20 +9588,28 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
           writeStatus(taskId, s);
         }
       }
+      const report = result.failureMessage ? ` ${backend.displayName} reported: ${endSentence(result.failureMessage)}` : "";
+      if (report) warn(report.trim());
       autoBlockPhase(
         taskIds,
         "implement",
         tasks[0].iterations_current_loop + 1,
-        `Revision iteration produced no source-file diff \u2014 ${backend.displayName} resumed-session hallucination signature. Stored session cleared. Re-run pipeline for a fresh attempt, or apply the fix inline.`
+        `Revision iteration produced no source-file diff \u2014 ${backend.displayName} resumed-session hallucination signature. Stored session cleared. Re-run pipeline for a fresh attempt, or apply the fix inline.${report}`
       );
       process.exit(2);
     }
   }
-  return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+  return {
+    agent: result.backend,
+    sessionId: result.sessionId,
+    exitCode: result.exitCode,
+    ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
+    ...implementAttempt ? { implementAttempt } : {}
+  };
 }
 
 // src/orchestrator/phases/plan.ts
-import fs22 from "fs";
+import fs23 from "fs";
 import path21 from "path";
 async function runPlanPhase(state, interactive, force = false) {
   const { tasks } = state;
@@ -9421,7 +9637,7 @@ async function runPlanPhase(state, interactive, force = false) {
     const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
     let planContent = null;
     try {
-      planContent = fs22.readFileSync(planPath, "utf8");
+      planContent = fs23.readFileSync(planPath, "utf8");
     } catch {
     }
     if (isTemplateUnfilled(planContent)) {
@@ -9433,7 +9649,7 @@ async function runPlanPhase(state, interactive, force = false) {
 }
 
 // src/orchestrator/phases/qa.ts
-import fs23 from "fs";
+import fs24 from "fs";
 import path22 from "path";
 function resolveQaDocsFreshness(taskIds, activeCwd, deps = { getBaseBranch, getAffectedFiles }) {
   const config3 = requireDocsFreshnessConfig(activeCwd);
@@ -9463,7 +9679,7 @@ async function runQaPhase(state, interactive, resolvedPrTemplate) {
     if (isDoneMdTemplate(donePath)) {
       const salvaged = extractDoneMdFromStdout(result.text) || extractDoneMdFromStdout(result.capturedStdout);
       if (salvaged) {
-        fs23.writeFileSync(donePath, salvaged);
+        fs24.writeFileSync(donePath, salvaged);
         warn(`Salvaged tasks/${taskId}/done.md from captured stdout \u2014 QA sub-agent streamed content instead of using the Write tool.`);
         const phaseStatus = readStatus(taskId).phases.qa?.status ?? "pending";
         if (phaseStatus === "blocked") {
@@ -9523,7 +9739,7 @@ async function runSpecPhase(state, interactive, resumeId) {
 }
 
 // src/orchestrator/phases/spec-review.ts
-import fs24 from "fs";
+import fs25 from "fs";
 import path23 from "path";
 var RESUMED_REVIEW_IS_RE_REVIEW = { mixed: true, claude: false, gemini: true };
 function autoBlockSpecReview(taskIds, iterationCount, reason) {
@@ -9533,7 +9749,7 @@ function recordFastTierSpecApproval(taskId, reviewer) {
   const artifactPath = path23.join(taskDirFor(taskId), "spec-review.md");
   let content;
   try {
-    content = fs24.readFileSync(artifactPath, "utf8");
+    content = fs25.readFileSync(artifactPath, "utf8");
   } catch {
     return;
   }
@@ -9542,7 +9758,7 @@ function recordFastTierSpecApproval(taskId, reviewer) {
   const note = `
 > Fast tier: ${reviewer} spec review skipped \u2014 human conversational spec approval recorded by the orchestrator.
 `;
-  fs24.writeFileSync(
+  fs25.writeFileSync(
     artifactPath,
     (checked !== content ? checked : `${content}
 ## Verdict
@@ -9550,6 +9766,32 @@ function recordFastTierSpecApproval(taskId, reviewer) {
 - [x] **Approved** \u2014 fast tier human approval
 `) + note
   );
+}
+var SPEC_REVIEW_COUNTER_FIELDS = [
+  "verdict",
+  "iterations",
+  "iterations_current_loop",
+  "iterations_total",
+  "changes_requested_total",
+  "preflight_rejections_current_loop"
+];
+function snapshotSpecReviewCounters(taskIds) {
+  return taskIds.map((taskId) => ({ taskId, fields: { ...readStatus(taskId).phases.spec_review } }));
+}
+function restoreSpecReviewCounters(snapshot) {
+  for (const { taskId, fields } of snapshot) {
+    const status = readStatus(taskId);
+    const entry = status.phases.spec_review;
+    if (!entry) continue;
+    for (const key of SPEC_REVIEW_COUNTER_FIELDS) {
+      if (fields[key] === void 0) delete entry[key];
+      else Object.assign(entry, { [key]: fields[key] });
+    }
+    writeStatus(taskId, status);
+  }
+}
+function specReviewPhaseComplete(taskIds) {
+  return taskIds.every((id) => readStatus(id).phases.spec_review?.status === "done");
 }
 async function runSpecReviewPhase(state, interactive, resumeId) {
   const { tasks } = state;
@@ -9599,23 +9841,29 @@ async function runSpecReviewPhase(state, interactive, resumeId) {
     process.exit(2);
   }
   info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? "s" : ""})`);
+  const specReviewEntry = backend.id === "codex" ? snapshotSpecReviewCounters(taskIds) : void 0;
   for (const t of tasks) taskPhase(t.taskId, "spec_review", "in_progress");
-  const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
+  const launchResumeId = backend.id === "codex" ? codexLaunchResumeId(resumeId, interactive) : resumeId;
+  const isReReview = launchResumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
   const specReviewPrompt = isReReview ? `The spec${state.isBundle ? "s have" : " has"} been revised since your last review. Re-read the current spec.md ${state.isBundle ? "files" : "file"} from disk and produce a completely fresh review \u2014 do not replay or summarise your previous output.
 
 ${promptSpecReview(state)}` : promptSpecReview(state);
   const activeCwd = getActiveCwd(taskIds);
-  const result = await backend.run({ role: "spec_reviewer", phase: "spec_review", tasks, prompt: specReviewPrompt, interactive, resumeId, metricsContext: {
+  const result = await backend.run({ role: "spec_reviewer", phase: "spec_review", tasks, prompt: specReviewPrompt, interactive, resumeId: launchResumeId, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "spec_review",
     iteration: specReviewCheck.count,
     activeCwd
   }, cwd: activeCwd });
+  if (result.usageLimit && result.failureMessage && !specReviewPhaseComplete(taskIds)) {
+    if (specReviewEntry) restoreSpecReviewCounters(specReviewEntry);
+    throw usageLimitError("spec_review", result.failureMessage, result.sessionId ?? resumeId);
+  }
   for (const t of tasks) {
     const reviewPath = path23.join(resolveTaskCwd(t.taskId), "tasks", t.taskId, "spec-review.md");
     let reviewContent = null;
     try {
-      reviewContent = fs24.readFileSync(reviewPath, "utf8");
+      reviewContent = fs25.readFileSync(reviewPath, "utf8");
     } catch {
     }
     if (isTemplateUnfilled(reviewContent)) {
@@ -9623,11 +9871,17 @@ ${promptSpecReview(state)}` : promptSpecReview(state);
       taskPhase(t.taskId, "spec_review", "pending");
     }
   }
-  return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+  return {
+    agent: result.backend,
+    sessionId: result.sessionId,
+    exitCode: result.exitCode,
+    ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
+    ...specReviewEntry ? { specReviewEntry } : {}
+  };
 }
 
 // src/orchestrator/forge.ts
-import fs25 from "fs";
+import fs26 from "fs";
 import os from "os";
 import path24 from "path";
 var defaultRunner = (argv) => runCommand("gh", argv);
@@ -9755,10 +10009,10 @@ function readAllowedMergeMethods() {
   return result.ok ? parseAllowedMergeMethods(result.stdout) : { ok: false };
 }
 function createDraftPR(options) {
-  const dir = fs25.mkdtempSync(path24.join(os.tmpdir(), "canon-pr-"));
+  const dir = fs26.mkdtempSync(path24.join(os.tmpdir(), "canon-pr-"));
   const payloadPath = path24.join(dir, "payload.json");
   try {
-    fs25.writeFileSync(payloadPath, JSON.stringify({ ...options, draft: true }), "utf8");
+    fs26.writeFileSync(payloadPath, JSON.stringify({ ...options, draft: true }), "utf8");
     const result = ghApi(["-X", "POST", `${REPO}/pulls`, "--input", payloadPath]);
     if (!result.ok) return { ok: false, stderr: result.stderr };
     try {
@@ -9768,18 +10022,18 @@ function createDraftPR(options) {
       return { ok: true, number: null, url: null };
     }
   } finally {
-    fs25.rmSync(dir, { recursive: true, force: true });
+    fs26.rmSync(dir, { recursive: true, force: true });
   }
 }
 function updatePRBody(prNum, body) {
-  const dir = fs25.mkdtempSync(path24.join(os.tmpdir(), "canon-pr-"));
+  const dir = fs26.mkdtempSync(path24.join(os.tmpdir(), "canon-pr-"));
   const payloadPath = path24.join(dir, "payload.json");
   try {
-    fs25.writeFileSync(payloadPath, JSON.stringify({ body }), "utf8");
+    fs26.writeFileSync(payloadPath, JSON.stringify({ body }), "utf8");
     const result = ghApi(["-X", "PATCH", `${REPO}/pulls/${prNum}`, "--input", payloadPath]);
     return result.ok ? { ok: true } : { ok: false, stderr: result.stderr };
   } finally {
-    fs25.rmSync(dir, { recursive: true, force: true });
+    fs26.rmSync(dir, { recursive: true, force: true });
   }
 }
 function commitSubjectsBody(branch, baseBranch) {
@@ -9798,7 +10052,7 @@ var INSTALL_HINTS = {
 
 // src/orchestrator/detach.ts
 import { spawn as spawn3 } from "child_process";
-import fs26 from "fs";
+import fs27 from "fs";
 import path25 from "path";
 var DETACH_CHILD_FLAG = "CANON_DETACHED";
 var DETACH_DISABLE_FLAG = "CANON_NO_DETACH";
@@ -9835,7 +10089,7 @@ function detachAndExit(options) {
   }
   const primaryDir = options.resolveTaskDir(options.taskIds[0]);
   try {
-    fs26.mkdirSync(primaryDir, { recursive: true });
+    fs27.mkdirSync(primaryDir, { recursive: true });
   } catch (error) {
     stderrWrite(`canon: cannot create task dir for log file: ${error.message}
 `);
@@ -9844,7 +10098,7 @@ function detachAndExit(options) {
   const logPath = path25.join(primaryDir, LOG_FILENAME);
   let logFd;
   try {
-    logFd = fs26.openSync(logPath, "a");
+    logFd = fs27.openSync(logPath, "a");
   } catch (error) {
     stderrWrite(`canon: cannot open ${logPath}: ${error.message}
 `);
@@ -9857,7 +10111,7 @@ function detachAndExit(options) {
     env: { ...process.env, [DETACH_CHILD_FLAG]: "1" }
   });
   try {
-    fs26.closeSync(logFd);
+    fs27.closeSync(logFd);
   } catch {
   }
   if (child.pid == null) {
@@ -9868,8 +10122,8 @@ function detachAndExit(options) {
   for (const taskId of options.taskIds) {
     try {
       const dir = options.resolveTaskDir(taskId);
-      fs26.mkdirSync(dir, { recursive: true });
-      fs26.writeFileSync(path25.join(dir, PID_FILENAME), `${child.pid}
+      fs27.mkdirSync(dir, { recursive: true });
+      fs27.writeFileSync(path25.join(dir, PID_FILENAME), `${child.pid}
 `, "utf8");
     } catch (error) {
       pidWriteFailures.push({
@@ -9925,7 +10179,7 @@ ${rule}
 function readCanonPid(taskDir) {
   const file = path25.join(taskDir, PID_FILENAME);
   try {
-    const raw = fs26.readFileSync(file, "utf8").trim();
+    const raw = fs27.readFileSync(file, "utf8").trim();
     const pid = Number.parseInt(raw, 10);
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
@@ -9934,13 +10188,13 @@ function readCanonPid(taskDir) {
 }
 function removeCanonPid(taskDir) {
   try {
-    fs26.unlinkSync(path25.join(taskDir, PID_FILENAME));
+    fs27.unlinkSync(path25.join(taskDir, PID_FILENAME));
   } catch {
   }
 }
 
 // src/orchestrator/telemetry-fold.ts
-import fs27 from "fs";
+import fs28 from "fs";
 import path26 from "path";
 import { randomUUID } from "crypto";
 var LESSONS_SKELETON = "# Lessons Learned\n\n> Distilled cross-task insights. Task lessons fragments are folded here by `canon run --ship`.\n";
@@ -9976,7 +10230,7 @@ function sharedTelemetryDocsTouched(paths) {
 }
 function readOptional(file) {
   try {
-    return fs27.readFileSync(file, "utf8");
+    return fs28.readFileSync(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -9985,14 +10239,14 @@ function readOptional(file) {
 function readFragmentCopy(file) {
   let stat;
   try {
-    stat = fs27.lstatSync(file);
+    stat = fs28.lstatSync(file);
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
   }
-  const link = stat.isSymbolicLink() ? fs27.readlinkSync(file, { encoding: "buffer" }) : void 0;
+  const link = stat.isSymbolicLink() ? fs28.readlinkSync(file, { encoding: "buffer" }) : void 0;
   try {
-    return { mode: stat.mode, data: fs27.readFileSync(file), link };
+    return { mode: stat.mode, data: fs28.readFileSync(file), link };
   } catch (error) {
     if (link && error.code === "ENOENT") return { mode: stat.mode, data: null, link };
     throw error;
@@ -10049,25 +10303,25 @@ function applyTelemetryFold(plan) {
   const deleted = [];
   try {
     for (const write of plan.writes) {
-      fs27.mkdirSync(path26.dirname(write.target), { recursive: true });
+      fs28.mkdirSync(path26.dirname(write.target), { recursive: true });
       const temp = `${write.target}.${randomUUID()}.canon-fold.tmp`;
-      const fd = fs27.openSync(temp, "wx");
+      const fd = fs28.openSync(temp, "wx");
       temps.push(temp);
       try {
-        fs27.writeFileSync(fd, write.after, "utf8");
+        fs28.writeFileSync(fd, write.after, "utf8");
       } finally {
-        fs27.closeSync(fd);
+        fs28.closeSync(fd);
       }
     }
     for (let index = 0; index < plan.writes.length; index += 1) {
-      fs27.renameSync(temps[index], plan.writes[index].target);
+      fs28.renameSync(temps[index], plan.writes[index].target);
       written.push(plan.writes[index]);
     }
     for (const { path: fragment } of plan.fragments) {
-      const stat = fs27.lstatSync(fragment);
+      const stat = fs28.lstatSync(fragment);
       const symlink = stat.isSymbolicLink();
-      const data = symlink ? fs27.readlinkSync(fragment, { encoding: "buffer" }) : fs27.readFileSync(fragment);
-      fs27.unlinkSync(fragment);
+      const data = symlink ? fs28.readlinkSync(fragment, { encoding: "buffer" }) : fs28.readFileSync(fragment);
+      fs28.unlinkSync(fragment);
       deleted.push({ path: fragment, mode: stat.mode & 4095, data, symlink });
     }
   } catch (error) {
@@ -10081,16 +10335,16 @@ function applyTelemetryFold(plan) {
     };
     for (const write of written.reverse()) {
       restore(() => {
-        if (write.before === null) fs27.unlinkSync(write.target);
-        else fs27.writeFileSync(write.target, write.before, "utf8");
+        if (write.before === null) fs28.unlinkSync(write.target);
+        else fs28.writeFileSync(write.target, write.before, "utf8");
       });
     }
     for (const fragment of deleted) {
       restore(() => {
-        if (fragment.symlink) fs27.symlinkSync(fragment.data, fragment.path);
+        if (fragment.symlink) fs28.symlinkSync(fragment.data, fragment.path);
         else {
-          fs27.writeFileSync(fragment.path, fragment.data);
-          fs27.chmodSync(fragment.path, fragment.mode);
+          fs28.writeFileSync(fragment.path, fragment.data);
+          fs28.chmodSync(fragment.path, fragment.mode);
         }
       });
     }
@@ -10099,7 +10353,7 @@ function applyTelemetryFold(plan) {
   } finally {
     for (const temp of temps) {
       try {
-        fs27.unlinkSync(temp);
+        fs28.unlinkSync(temp);
       } catch {
       }
     }
@@ -10271,21 +10525,21 @@ function backupIndexFile(cwd) {
   const source = indexPath.stdout.trim();
   const backup = `${source}.canon-autocommit-backup`;
   try {
-    fs28.copyFileSync(source, backup);
+    fs29.copyFileSync(source, backup);
   } catch {
     return null;
   }
   return {
     restore() {
       try {
-        fs28.renameSync(backup, source);
+        fs29.renameSync(backup, source);
         return true;
       } catch {
         return false;
       }
     },
     discard() {
-      fs28.rmSync(backup, { force: true });
+      fs29.rmSync(backup, { force: true });
     }
   };
 }
@@ -10400,10 +10654,10 @@ function snapshotOutsideArtifacts(cwd, taskIds) {
       const absolute = path27.join(cwd, filePath);
       let fingerprint;
       try {
-        const stat = fs28.lstatSync(absolute);
-        if (stat.isSymbolicLink()) fingerprint = `symlink:${fs28.readlinkSync(absolute)}`;
+        const stat = fs29.lstatSync(absolute);
+        if (stat.isSymbolicLink()) fingerprint = `symlink:${fs29.readlinkSync(absolute)}`;
         else if (stat.isDirectory()) fingerprint = "dir";
-        else if (stat.isFile()) fingerprint = createHash("sha256").update(fs28.readFileSync(absolute)).digest("hex");
+        else if (stat.isFile()) fingerprint = createHash("sha256").update(fs29.readFileSync(absolute)).digest("hex");
         else fingerprint = `other:${stat.mode}`;
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
@@ -10534,7 +10788,7 @@ async function fixUpReviewArtifactRefs(taskIds, cwd, sessionId) {
     for (const taskId of taskIds) {
       let content = null;
       try {
-        content = fs28.readFileSync(path27.join(taskDirFor2(taskId), "review.md"), "utf8");
+        content = fs29.readFileSync(path27.join(taskDirFor2(taskId), "review.md"), "utf8");
       } catch {
       }
       const checked = content === null ? null : extractCheckedVerdict(content);
@@ -10681,7 +10935,7 @@ function autoCommitCode(taskIds, cwd = REPO_ROOT2) {
     if (dirtyFiles.has(f)) continue;
     if (gitIgnoredHandoffFiles.has(f)) continue;
     if (ownedArtifacts.has(f)) continue;
-    const exists = fs28.existsSync(path27.join(cwd, f));
+    const exists = fs29.existsSync(path27.join(cwd, f));
     if (!exists) {
       const committed = gitSafeAt(cwd, "log", "--format=%H", "--max-count=1", `${baseRefForLog}..HEAD`, "--", f);
       if (committed.ok && committed.stdout.trim()) {
@@ -10847,8 +11101,8 @@ function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
   let cwdReal;
   let repoRootReal;
   try {
-    cwdReal = fs28.realpathSync(cwd);
-    repoRootReal = fs28.realpathSync(REPO_ROOT2);
+    cwdReal = fs29.realpathSync(cwd);
+    repoRootReal = fs29.realpathSync(REPO_ROOT2);
   } catch {
     return null;
   }
@@ -10912,7 +11166,7 @@ function findPullRequestTemplate(repoRoot) {
     path27.join(repoRoot, "PULL_REQUEST_TEMPLATE.md")
   ];
   for (const candidate of candidates) {
-    if (fs28.existsSync(candidate)) return candidate;
+    if (fs29.existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -10932,7 +11186,7 @@ function resolveQaPrBody(taskIds, activeCwd) {
   }
   return {
     kind: "fallback",
-    reason: fs28.existsSync(prBodyPath) ? "pr-body.md is still the stub template" : "pr-body.md not found"
+    reason: fs29.existsSync(prBodyPath) ? "pr-body.md is still the stub template" : "pr-body.md not found"
   };
 }
 function commitQaArtifacts(taskIds, cwd) {
@@ -11013,11 +11267,11 @@ function createDraftPRForTask(taskIds, branchName) {
   if (body === null) {
     const activeCwd = getActiveCwd(taskIds);
     const qaPrBody = resolveQaPrBody(taskIds, activeCwd);
-    if (qaPrBody.kind === "body-file") body = fs28.readFileSync(qaPrBody.path, "utf8");
+    if (qaPrBody.kind === "body-file") body = fs29.readFileSync(qaPrBody.path, "utf8");
     else {
       warn2(`PR body fallback (${qaPrBody.reason}) \u2014 falling back to repo PR template or the branch's commit subjects`);
       const templatePath = findPullRequestTemplate(activeCwd) ?? findPullRequestTemplate(REPO_ROOT2);
-      if (templatePath) body = fs28.readFileSync(templatePath, "utf8");
+      if (templatePath) body = fs29.readFileSync(templatePath, "utf8");
       else {
         const subjects = commitSubjectsBody(branchName, baseBranch);
         if (!subjects.ok) warn2(`Could not list the branch's commit subjects for the PR body (${subjects.reason}); opening the draft PR with an empty body.`);
@@ -11043,8 +11297,8 @@ function recordPinnedPRNumber(taskIds, prNum) {
   if (alreadyPinned) return;
   for (const taskId of taskIds) {
     const sidecarPath = sidecarPathFor(taskId);
-    fs28.mkdirSync(path27.dirname(sidecarPath), { recursive: true });
-    fs28.writeFileSync(sidecarPath, String(prNum), "utf8");
+    fs29.mkdirSync(path27.dirname(sidecarPath), { recursive: true });
+    fs29.writeFileSync(sidecarPath, String(prNum), "utf8");
   }
 }
 function reportOrCreatePR(taskIds, branchName, cwd) {
@@ -11070,7 +11324,7 @@ function reportOrCreatePR(taskIds, branchName, cwd) {
       if (qaBody.kind === "fallback") {
         info2(`Existing PR #${openPR} body left unchanged (${qaBody.reason}).`);
       } else {
-        body = fs28.readFileSync(qaBody.path, "utf8");
+        body = fs29.readFileSync(qaBody.path, "utf8");
         source = qaBody.path;
       }
     }
@@ -11310,7 +11564,7 @@ function commitHumanReviewFiles(taskIds, cwd, createPR) {
   const baseBranch = getBaseBranch(taskIds);
   pushScaffoldBaseCommits(taskIds, cwd, createPR);
   const docsRefsScript = path27.join(REPO_ROOT2, "scripts", "docs-refs-check.mjs");
-  if (fs28.existsSync(docsRefsScript)) {
+  if (fs29.existsSync(docsRefsScript)) {
     const docsRefsResult = spawnSync9("node", [docsRefsScript], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
@@ -11709,7 +11963,7 @@ function readSidecarPRNumber(taskId, taskDir = taskDirFor2(taskId)) {
   const sidecarPath = sidecarPathFor(taskId, taskDir);
   let raw;
   try {
-    raw = fs28.readFileSync(sidecarPath, "utf8").trim();
+    raw = fs29.readFileSync(sidecarPath, "utf8").trim();
   } catch {
     return null;
   }
@@ -11841,7 +12095,7 @@ function mergeOpenPRsAndPull(taskIds, baseBranch, branchByTaskId, openPRByBranch
 }
 function runPostMergeHook() {
   const hookPath = path27.join(REPO_ROOT2, ".canon/hooks/post-merge.sh");
-  if (!fs28.existsSync(hookPath)) return;
+  if (!fs29.existsSync(hookPath)) return;
   info2("Running .canon/hooks/post-merge.sh...");
   const result = runCommand2("bash", [hookPath]);
   if (!result.ok) {
@@ -11869,8 +12123,8 @@ function rewriteArchivedTaskRefs(taskIds) {
     path27.join(REPO_ROOT2, "docs", "task-quality-log.md")
   ];
   for (const filePath of targets) {
-    if (!fs28.existsSync(filePath)) continue;
-    let content = fs28.readFileSync(filePath, "utf8");
+    if (!fs29.existsSync(filePath)) continue;
+    let content = fs29.readFileSync(filePath, "utf8");
     let changed = false;
     for (const taskId of taskIds) {
       const stale = `tasks/${taskId}/`;
@@ -11881,7 +12135,7 @@ function rewriteArchivedTaskRefs(taskIds) {
       }
     }
     if (changed) {
-      fs28.writeFileSync(filePath, content, "utf8");
+      fs29.writeFileSync(filePath, content, "utf8");
       info2(`Updated stale task refs in ${path27.relative(REPO_ROOT2, filePath)}.`);
     }
   }
@@ -11936,7 +12190,7 @@ function classifyAndPreserveSharedDocDirt() {
     if (porcelainCode !== " M") {
       return { relPath, docClass, porcelainCode, headContent: null, workingContent: null, mode };
     }
-    const workingContent = fs28.readFileSync(path27.join(REPO_ROOT2, relPath), "utf8");
+    const workingContent = fs29.readFileSync(path27.join(REPO_ROOT2, relPath), "utf8");
     const headResult = gitSafeAtRaw(REPO_ROOT2, "show", `HEAD:${relPath}`);
     return {
       relPath,
@@ -11954,11 +12208,11 @@ function classifyAndPreserveSharedDocDirt() {
   }
   const preserve = verdict.preserve;
   if (preserve.length === 0) return [];
-  const backupDir = fs28.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-shared-doc-backup-"));
+  const backupDir = fs29.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-shared-doc-backup-"));
   const preserved = [];
   for (const { relPath, suffix } of preserve) {
     const backupPath = path27.join(backupDir, relPath.replace(/[\\/]/g, "__"));
-    fs28.writeFileSync(backupPath, suffix, "utf8");
+    fs29.writeFileSync(backupPath, suffix, "utf8");
     info2(`Preserving uncommitted ${relPath} dirt during --ship; backup: ${backupPath}`);
     const checkoutResult = gitSafe("checkout", "HEAD", "--", relPath);
     if (!checkoutResult.ok) {
@@ -11970,8 +12224,8 @@ function classifyAndPreserveSharedDocDirt() {
 }
 function shipRealDirectory(dir) {
   try {
-    const real = fs28.realpathSync(dir);
-    return fs28.statSync(real).isDirectory() ? real : null;
+    const real = fs29.realpathSync(dir);
+    return fs29.statSync(real).isDirectory() ? real : null;
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -12110,7 +12364,7 @@ function shipWorkingBlob(cwd, rel, stat, oldMode, fileMode) {
         cwd,
         ["hash-object", "--no-filters", "--stdin"],
         void 0,
-        fs28.readlinkSync(path27.join(cwd, rel), { encoding: "buffer" })
+        fs29.readlinkSync(path27.join(cwd, rel), { encoding: "buffer" })
       ).toString().trim()
     };
   }
@@ -12126,7 +12380,7 @@ function isShipFileCopy(stat) {
 }
 function shipPathStat(cwd, rel) {
   try {
-    return fs28.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false });
+    return fs29.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false });
   } catch (error) {
     if (error.code !== "ENOTDIR") throw error;
   }
@@ -12149,7 +12403,7 @@ function shipDirtyPaths(cwd, entries, index, includes, exempt) {
 }
 function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
   const folder = `tasks/${taskId}/`;
-  const dir = fs28.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-index-"));
+  const dir = fs29.mkdtempSync(path27.join(os2.tmpdir(), "canon-ship-index-"));
   const env = { ...process.env, GIT_INDEX_FILE: path27.join(dir, "index") };
   try {
     shipGitBytes(cwd, ["read-tree", "--no-sparse-checkout", head], env);
@@ -12159,7 +12413,7 @@ function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
     }
     const excludes = nodeModulesExclusionArgs(folder, exempt);
     shipGitBytes(cwd, ["-c", "core.sparseCheckout=false", "add", "-A", "--", `:(literal)${folder}`, ...excludes], env);
-    const omitted = index.filter(({ tag, rel }) => tag.toUpperCase() === "S" && rel.startsWith(folder) && !fs28.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false })).map(({ rel }) => rel);
+    const omitted = index.filter(({ tag, rel }) => tag.toUpperCase() === "S" && rel.startsWith(folder) && !fs29.lstatSync(path27.join(cwd, rel), { throwIfNoEntry: false })).map(({ rel }) => rel);
     if (omitted.length) {
       const headEntries = shipGitBytes(cwd, ["--literal-pathspecs", "ls-tree", "-z", head, "--", ...omitted]);
       shipGitBytes(cwd, ["update-index", "-z", "--index-info"], env, headEntries);
@@ -12168,7 +12422,7 @@ function buildShipTaskTree(cwd, taskId, head, index, tracked, exempt) {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree)) throw new Error(`Unparseable git write-tree output in ${cwd}.`);
     return tree;
   } finally {
-    fs28.rmSync(dir, { recursive: true, force: true });
+    fs29.rmSync(dir, { recursive: true, force: true });
   }
 }
 function buildShipPatch(cwd, taskId, index, exempt) {
@@ -12257,14 +12511,14 @@ function restoreShipPatch(changes) {
     if (kind !== "A") continue;
     const absolute = path27.join(REPO_ROOT2, rel);
     try {
-      if (fs28.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory() === false) fs28.unlinkSync(absolute);
+      if (fs29.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory() === false) fs29.unlinkSync(absolute);
     } catch (error) {
       if (error.code !== "ENOTDIR") throw error;
     }
     const taskDir = path27.join(REPO_ROOT2, ...rel.split("/").slice(0, 2));
     for (let parent = path27.dirname(absolute); parent !== taskDir; parent = path27.dirname(parent)) {
       try {
-        fs28.rmdirSync(parent);
+        fs29.rmdirSync(parent);
       } catch {
         break;
       }
@@ -12329,8 +12583,8 @@ function isShipWorktreeEnvLink(entry, cwd) {
   if (!rel || !rel.startsWith(".env") || rel.includes("/")) return false;
   try {
     const link = path27.join(cwd, rel);
-    const target = fs28.realpathSync(path27.join(REPO_ROOT2, rel));
-    return fs28.lstatSync(link).isSymbolicLink() && fs28.statSync(target).isFile() && fs28.realpathSync(link) === target;
+    const target = fs29.realpathSync(path27.join(REPO_ROOT2, rel));
+    return fs29.lstatSync(link).isSymbolicLink() && fs29.statSync(target).isFile() && fs29.realpathSync(link) === target;
   } catch {
     return false;
   }
@@ -12350,7 +12604,7 @@ function shipAdditionObstruction(rel, removals) {
 }
 function shipDirectoryWillBeReplaced(rel, removals) {
   if (![...removals].some((file) => file.startsWith(`${rel}/`))) return false;
-  return fs28.readdirSync(path27.join(REPO_ROOT2, rel), { withFileTypes: true }).every((entry) => {
+  return fs29.readdirSync(path27.join(REPO_ROOT2, rel), { withFileTypes: true }).every((entry) => {
     const child = `${rel}/${entry.name}`;
     return entry.isDirectory() ? shipDirectoryWillBeReplaced(child, removals) : removals.has(child);
   });
@@ -12469,7 +12723,7 @@ function shipTasks(taskIds, mergeMethod) {
       path27.join(taskDirForRepoRoot2(taskId), "status.json")
     ];
     for (const candidate of candidates) {
-      if (fs28.existsSync(candidate)) return readStatusFromPath(candidate, taskId);
+      if (fs29.existsSync(candidate)) return readStatusFromPath(candidate, taskId);
     }
     const snapshot = taskStatuses.get(taskId);
     if (snapshot) return snapshot;
@@ -12483,7 +12737,7 @@ function shipTasks(taskIds, mergeMethod) {
   try {
     for (const taskId of taskIds) {
       const checkout = resolveShipCwd(taskId);
-      if (!fs28.existsSync(path27.join(checkout, "tasks", taskId, "status.json")) && !fs28.existsSync(path27.join(taskDirForRepoRoot2(taskId), "status.json"))) {
+      if (!fs29.existsSync(path27.join(checkout, "tasks", taskId, "status.json")) && !fs29.existsSync(path27.join(taskDirForRepoRoot2(taskId), "status.json"))) {
         die(`No status.json at tasks/${taskId}/status.json \u2014 run canon task new ${taskId} first`);
       }
       const status = readShipStatus(taskId);
@@ -12731,8 +12985,8 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
   let preservedSharedDocDirt = [];
   const restorePreservedSharedDocDirt = () => {
     for (const { relPath, suffix, backupPath } of preservedSharedDocDirt) {
-      fs28.appendFileSync(path27.join(REPO_ROOT2, relPath), suffix, "utf8");
-      fs28.rmSync(backupPath, { force: true });
+      fs29.appendFileSync(path27.join(REPO_ROOT2, relPath), suffix, "utf8");
+      fs29.rmSync(backupPath, { force: true });
       info2(`Re-applied preserved ${relPath} dirt as uncommitted changes; backup removed.`);
     }
     preservedSharedDocDirt = [];
@@ -12741,7 +12995,7 @@ Move any ignored files that block the carry out of the way. Re-run --ship after 
     try {
       restorePreservedSharedDocDirt();
     } catch (error) {
-      const backups = preservedSharedDocDirt.map(({ backupPath }) => backupPath).filter((backupPath) => fs28.existsSync(backupPath)).join(", ") || "none";
+      const backups = preservedSharedDocDirt.map(({ backupPath }) => backupPath).filter((backupPath) => fs29.existsSync(backupPath)).join(", ") || "none";
       warn2(`Could not restore the telemetry notes set aside for this --ship (${shipErrorText(error)}). Backups that may remain: ${backups}`);
     }
     return die(message);
@@ -12986,7 +13240,7 @@ Recovery:
   for (const taskId of taskIds) {
     let parsed;
     try {
-      parsed = parseFollowups(fs28.readFileSync(path27.join(taskDirForRepoRoot2(taskId), "done.md"), "utf8"));
+      parsed = parseFollowups(fs29.readFileSync(path27.join(taskDirForRepoRoot2(taskId), "done.md"), "utf8"));
     } catch (err) {
       const missing = err.code === "ENOENT";
       const detail = missing ? "done.md is missing" : `done.md could not be read (${err instanceof Error ? err.message : String(err)})`;
@@ -13015,7 +13269,7 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
   const flaggedArchiveSources = [];
   try {
     const archiveDir = path27.join(TASKS_DIR2, "_archive");
-    if (!fs28.existsSync(archiveDir)) fs28.mkdirSync(archiveDir, { recursive: true });
+    if (!fs29.existsSync(archiveDir)) fs29.mkdirSync(archiveDir, { recursive: true });
     for (const taskId of taskIds) {
       const { worktree: hasWorktree, branch: branchName } = taskSnapshot(taskId);
       const status = readShipStatus(taskId);
@@ -13033,7 +13287,7 @@ ${retained.map((file) => `    ${file}`).join("\n")}`));
       writeStatusToFile(path27.join(REPO_ROOT2, "tasks", taskId, "status.json"), status);
       const src = taskDirForRepoRoot2(taskId);
       const dest = path27.join(archiveDir, taskId);
-      fs28.renameSync(src, dest);
+      fs29.renameSync(src, dest);
       info2(`\u{1F4E6} ${taskId} \u2192 tasks/_archive/${taskId}`);
       if (branchExistsLocally(branchName)) localBranchesToDelete.push(branchName);
     }
@@ -13132,7 +13386,7 @@ function unnamedBranchMates(entries) {
   const root = process.env.CANON_TASKS_DIR_OVERRIDE ?? TASKS_DIR2;
   let candidates;
   try {
-    candidates = fs28.readdirSync(root).sort();
+    candidates = fs29.readdirSync(root).sort();
   } catch {
     return [];
   }
@@ -13378,7 +13632,7 @@ async function runPhase(phase, state) {
   if (phase === "qa") {
     const activeCwd = getActiveCwd(taskIds);
     const qaTemplatePath = state.isBundle ? null : findPullRequestTemplate(activeCwd) ?? findPullRequestTemplate(REPO_ROOT2);
-    const resolvedPrTemplate = qaTemplatePath ? fs28.readFileSync(qaTemplatePath, "utf8") : null;
+    const resolvedPrTemplate = qaTemplatePath ? fs29.readFileSync(qaTemplatePath, "utf8") : null;
     return runQaPhase(state, cliArgs.interactive, resolvedPrTemplate);
   }
   if (phase === "human_review") {
@@ -13461,70 +13715,10 @@ var extractCheckedVerdict2 = extractCheckedVerdict;
 function readArtifact(taskId, name) {
   const p = path27.join(taskDirFor2(taskId), name);
   try {
-    return fs28.readFileSync(p, "utf8");
+    return fs29.readFileSync(p, "utf8");
   } catch {
     return null;
   }
-}
-function checkImplementEvidence(taskId) {
-  const { files, malformed } = parseHandoffChangesRows(taskId);
-  if (files.length === 0 && malformed.length === 0) {
-    return { advanced: false, note: "handoff.md Changes table is empty" };
-  }
-  if (malformed.length > 0) {
-    const sample = malformed.slice(0, 3).map((m) => `'${m.cell}': ${m.reason}`).join("; ");
-    const tail = malformed.length > 3 ? ` (+${malformed.length - 3} more)` : "";
-    return { advanced: false, note: `handoff.md Changes table has malformed row(s): ${sample}${tail}` };
-  }
-  const issues = validateHandoffAgainstSpec(
-    path27.join(taskDirFor2(taskId), "spec.md"),
-    path27.join(taskDirFor2(taskId), "handoff.md")
-  );
-  if (issues.length > 0) return { advanced: false, note: `handoff.md validation failed: ${issues.join("; ")}` };
-  const checkRoots = [REPO_ROOT2];
-  const sForEvidence = readStatus(taskId);
-  if (sForEvidence.worktree === true) {
-    const wt = worktreePath(taskId);
-    if (fs28.existsSync(wt)) checkRoots.push(wt);
-  }
-  const ignoreCwd = checkRoots[checkRoots.length - 1];
-  const gitIgnored = filterGitIgnoredPaths(files, ignoreCwd);
-  const verifiableFiles = files.filter((f) => !gitIgnored.has(f));
-  if (verifiableFiles.length === 0) {
-    return {
-      advanced: false,
-      note: `handoff.md lists ${files.length} file(s) but all are gitignored \u2014 at least one tracked source file is required as evidence`
-    };
-  }
-  const existingFiles = verifiableFiles.filter(
-    (f) => checkRoots.some((root) => fs28.existsSync(path27.join(root, f)))
-  );
-  if (existingFiles.length === 0) {
-    const evidenceCwd = checkRoots[checkRoots.length - 1];
-    const deletedDiff = gitSafeAt(evidenceCwd, "diff", "HEAD", "--name-only", "--no-renames", "--diff-filter=D");
-    const deletedAgainstHead = new Set(
-      (deletedDiff.ok ? deletedDiff.stdout : "").split("\n").map((l) => l.trim()).filter(Boolean).map(decodePorcelainPath)
-    );
-    const baseBranch = sForEvidence.base_branch || getDefaultBaseBranch();
-    const committedDiff = gitSafeAt(
-      evidenceCwd,
-      "diff",
-      "--name-status",
-      "--no-renames",
-      `${baseBranch}...HEAD`
-    );
-    const deletedInCommits = new Set(
-      committedDiff.stdout.split("\n").filter((l) => l.startsWith("D")).map((l) => l.split("	")[1]?.trim()).filter((p) => Boolean(p)).map(decodePorcelainPath)
-    );
-    const deletedFiles = verifiableFiles.filter(
-      (f) => deletedAgainstHead.has(f) || deletedInCommits.has(f)
-    );
-    if (deletedFiles.length === 0) {
-      return { advanced: false, note: `handoff.md lists ${files.length} file(s) but none exist on disk or are git-tracked deletions` };
-    }
-    return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${deletedFiles.length} verified as git-tracked deletions, ${gitIgnored.size} gitignored), validation clean` };
-  }
-  return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${existingFiles.length} verified on disk, ${gitIgnored.size} gitignored), validation clean` };
 }
 function tryEvidenceAdvance(taskId, phase) {
   switch (phase) {
@@ -13592,7 +13786,7 @@ function tryEvidenceAdvance(taskId, phase) {
       if (!process.env.CANON_SKIP_PHASE_GATE) {
         let content;
         try {
-          content = fs28.readFileSync(donePath, "utf8");
+          content = fs29.readFileSync(donePath, "utf8");
         } catch {
           return { advanced: false, note: "done.md unreadable" };
         }
@@ -13615,17 +13809,17 @@ var RETRY_COMMIT_LINE = {
 function shouldParkCrashedReview(phase, exitStatus) {
   return phase === "spec_review" && exitStatus !== 0;
 }
-async function retryAgentForPhase(taskId, phase, evidenceNote) {
+async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
   const status = readStatus(taskId);
   const role = phasePrimaryRole(phase);
-  if (!role) return "no_session";
+  if (!role) return { outcome: "no_session" };
   const backend = agentBackendFor(role, assignmentForTasks([taskId]));
   const agent = backend.id;
   const slot = phaseSessionSlot(phase);
   const sessionId = slot ? usableSessionId([taskId], slot, assignmentForTasks([taskId])) : null;
   if (!sessionId) {
     warn2(`Cannot retry ${phase} for ${taskId}: no ${agent} session ID stored.`);
-    return "no_session";
+    return { outcome: "no_session" };
   }
   const verdictHint = phase === "spec_review" || phase === "code_review" ? " <verdict>" : "";
   const prompt = [
@@ -13650,37 +13844,62 @@ async function retryAgentForPhase(taskId, phase, evidenceNote) {
     rerouteCount: 0,
     status
   }];
-  await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
-  return getPhaseStatus(readStatus(taskId), phase) === "done" ? "done" : "drift";
+  let result;
+  try {
+    result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+  } catch (error) {
+    const initial = lastAgentExit;
+    if (!isAgentSessionError(error) || error.failureMessage || !initial?.message) throw error;
+    throw new AgentSessionError({
+      agent: error.agent,
+      kind: error.kind,
+      exitCode: error.exitCode,
+      signal: error.signal,
+      sessionId: error.sessionId,
+      implementAttempt: error.implementAttempt,
+      reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`
+    });
+  }
+  if (result.usageLimit && result.failureMessage && (phase === "implement" || phase === "spec_review")) {
+    const complete = phase === "implement" ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
+    if (!complete) {
+      if (phase === "spec_review" && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
+      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
+    }
+  }
+  return {
+    outcome: getPhaseStatus(readStatus(taskId), phase) === "done" ? "done" : "drift",
+    failure: result.failureMessage ? { backend: result.backend, message: result.failureMessage } : void 0
+  };
 }
-async function recoverPhaseForTask(taskId, phase, initialStatus) {
+async function recoverPhaseForTask(taskId, phase, initialStatus, taskIds, context) {
   const evidence = tryEvidenceAdvance(taskId, phase);
   if (evidence.advanced) {
     warn2(`Auto-advanced '${phase}' for '${taskId}' (was ${initialStatus}; ${evidence.note}). Agent skipped canon task bookkeeping.`);
-    return true;
+    return { recovered: true };
   }
   warn2(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
-  const retry = await retryAgentForPhase(taskId, phase, evidence.note);
-  if (retry === "no_session") return false;
-  if (retry === "done") {
+  const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
+  if (outcome === "no_session") return { recovered: false };
+  if (outcome === "done") {
     if (phase === "implement") {
       const postRetryEvidence = checkImplementEvidence(taskId);
       if (!postRetryEvidence.advanced) {
         taskPhase(taskId, "implement", "in_progress");
         warn2(`Retry completed but handoff evidence is still missing/invalid: ${postRetryEvidence.note}`);
-        return false;
+        return { recovered: false, failure };
       }
     }
     warn2(`Retry succeeded \u2014 '${taskId}' ${phase} is now done.`);
-    return true;
+    return { recovered: true };
   }
   const postEvidence = tryEvidenceAdvance(taskId, phase);
   if (postEvidence.advanced) {
     warn2(`Retry produced artifact \u2014 auto-advanced (${postEvidence.note}).`);
-    return true;
+    return { recovered: true };
   }
   warn2(`Retry did not recover '${taskId}' ${phase} (${postEvidence.note}).`);
-  return false;
+  return { recovered: false, failure };
 }
 function phaseIterationCount(taskIds, phase) {
   return taskIds.reduce((max, id) => {
@@ -13695,24 +13914,57 @@ var PARK_CAUSES = {
 };
 var RETAINS_FAILED_SESSION_ON_PARK = { mixed: false, claude: true, gemini: false };
 var RETAINABLE_SESSION = { claude: true, codex: false, agy: false };
+function usageLimitRecovery(taskIds) {
+  const recovery = `Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run \`canon run ${taskIds.join(" ")}\`.`;
+  const delicateFullSend = taskIds.some((id) => {
+    const status = readStatus(id);
+    return status.delicate === true && status.full_send === true;
+  });
+  if (!delicateFullSend) return recovery;
+  return recovery + " A delicate task in this run has full-send on, so startup requires --force. Canon still checks every Affected Files manifest, but --force lets implement continue past manifest problems and skips the change gate for each task with a manifest problem. Fix any Affected Files problem first, or turn full-send off.";
+}
 function parkAgentSessionFailure(phase, taskIds, error) {
-  const rerun = `canon run ${taskIds.join(" ")}`;
-  const recovery = `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`${rerun}\`.`;
-  if (RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && (phase === "implement" || phase === "spec_review") && RETAINABLE_SESSION[error.agent] && error.sessionId) {
-    const slot = phaseSessionSlot(phase);
-    if (slot) storeSessionId(taskIds, slot, error.sessionId, error.agent);
-    recordPhaseAgent(taskIds, phase, error.agent);
+  const usageLimit = error.kind === "usage_limit";
+  const attempt = usageLimit && phase === "implement" ? error.implementAttempt : void 0;
+  let implementResume;
+  if (attempt && error.sessionId) {
+    const { cwd, startHead: start } = attempt;
+    const stop = resolveCommit("HEAD", cwd);
+    const commitRanges = [...attempt.interruptedRanges];
+    if (stop && stop !== start && isAncestorCommit(start, stop, cwd)) {
+      commitRanges.push({ start, stop });
+    }
+    implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
   }
-  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), `${error.reason}. ${recovery}`, error.reason);
+  const recovery = usageLimit ? usageLimitRecovery(taskIds) : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(" ")}\`.`;
+  if (phase === "implement" || phase === "spec_review") {
+    const retainClaudeSession = RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
+    if (usageLimit || retainClaudeSession) {
+      const slot = phaseSessionSlot(phase);
+      if (slot && error.sessionId) {
+        storeSessionId(taskIds, slot, error.sessionId, error.agent);
+      } else if (usageLimit && phase === "implement") {
+        for (const id of taskIds) {
+          const status = readStatus(id);
+          clearSessionPair(status, "implementer");
+          writeStatus(id, status);
+        }
+      }
+      recordPhaseAgent(taskIds, phase, error.agent);
+    }
+  }
+  const reason = `${endSentence(error.reason)} ${recovery}`;
+  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
+  const title = usageLimit ? "CODEX USAGE LIMIT" : "AGENT SESSION FAILED";
   console.log("");
   console.log("\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550");
-  console.log(`  \u270B  AGENT SESSION FAILED \u2014 ${phase} parked as blocked.`);
+  console.log(`  \u270B  ${title} \u2014 ${phase} parked as blocked.`);
   console.log(`  Agent:  ${error.agent}`);
   console.log(`  Reason: ${error.reason}`);
   console.log(`  ${recovery}`);
   console.log("\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550");
   console.log("");
-  setExitReason(error.reason);
+  setExitReason(usageLimit ? reason : error.reason);
   process.exit(2);
 }
 async function withAgentSessionPark(phase, taskIds, run) {
@@ -13745,7 +13997,14 @@ function stopForReviewerBlock(taskIds, blockedIds, statuses) {
   autoBlockPhase(taskIds, "code_review", maxIter, reason);
   process.exit(2);
 }
-async function checkAndRoute(phase, taskIds) {
+function stopIncompletePhase(phase, taskId, retryFailure) {
+  const report = retryFailure ?? lastAgentExit;
+  const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` + (report?.message ? ` ${BACKEND_DISPLAY_NAMES[report.backend]} reported: ${endSentence(report.message)}` : "");
+  warn2(reason);
+  setExitReason(reason);
+  process.exit(2);
+}
+async function checkAndRoute(phase, taskIds, context) {
   const exitStatus = lastAgentExit?.status ?? 0;
   const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
   let statuses = taskIds.map(readStatus);
@@ -13772,11 +14031,8 @@ async function checkAndRoute(phase, taskIds) {
         warn2(`${roleName(taskIds, "implementer")} marked implement done but handoff.md evidence is missing/invalid: ${evidence.note}. Re-run \`canon run ${taskIds[i]}\` to resume the session.`);
         taskPhase(taskIds[i], "implement", "in_progress");
         statuses[i] = readStatus(taskIds[i]);
-        const recovered = await recoverPhaseForTask(taskIds[i], phase, phaseStatus);
-        if (!recovered) {
-          warn2(`Phase '${phase}' did not reach 'done' for '${taskIds[i]}'. Stopping for human review.`);
-          process.exit(2);
-        }
+        const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
+        if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
         continue;
       }
     }
@@ -13786,19 +14042,18 @@ async function checkAndRoute(phase, taskIds) {
       }
       if (exitDetails && shouldParkCrashedReview(phase, exitStatus)) {
         warn2(`${exitDetails.name} spec review exited with status ${exitStatus} and did not complete \u2014 no verdict was recorded this round for '${taskIds[i]}'.`);
+        const report = lastAgentExit?.message ? `${exitDetails.name} reported: ${endSentence(lastAgentExit.message)}` : "";
+        if (report) warn2(report);
         warn2(`This is typically caused by ${exitDetails.crashCauses}.`);
         warn2(`Fix the cause, then re-run \`canon run ${taskIds.join(" ")}\`.`);
-        const reason = `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' \u2014 no verdict was recorded this round. Fix the cause (${exitDetails.crashCauses}), then re-run \`canon run ${taskIds.join(" ")}\`.`;
+        const reason = `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' \u2014 no verdict was recorded this round. ${report ? report + " " : ""}Fix the cause (${exitDetails.crashCauses}), then re-run \`canon run ${taskIds.join(" ")}\`.`;
         autoBlockPhase(taskIds, "spec_review", phaseIterationCount(taskIds, "spec_review"), reason);
         setExitReason(reason);
         process.exit(2);
       }
-      const recovered = await recoverPhaseForTask(taskIds[i], phase, phaseStatus);
+      const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
       if (phase === "code_review" && recovered) recoveredReview = true;
-      if (!recovered) {
-        warn2(`Phase '${phase}' did not reach 'done' for '${taskIds[i]}'. Stopping for human review.`);
-        process.exit(2);
-      }
+      if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
     }
   }
   statuses = taskIds.map(readStatus);
@@ -14035,8 +14290,8 @@ function checkDeps(taskIds, skipAgentDeps = false) {
   for (const taskId of taskIds) {
     validateTaskId(taskId);
     const repoRootStatusFile = path27.join(REPO_ROOT2, "tasks", taskId, "status.json");
-    const statusFile = cliArgs.ship && fs28.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(taskId);
-    if (!fs28.existsSync(statusFile)) {
+    const statusFile = cliArgs.ship && fs29.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(taskId);
+    if (!fs29.existsSync(statusFile)) {
       die(`No status.json at tasks/${taskId}/status.json \u2014 run canon task new ${taskId} first`);
     }
   }
@@ -14081,8 +14336,8 @@ async function main() {
       const statuses = cliArgs.taskIds.map((id) => {
         validateTaskId(id);
         const mainFile = path27.join(REPO_ROOT2, "tasks", id, "status.json");
-        const statusFile = cliArgs.ship && fs28.existsSync(mainFile) ? mainFile : statusFileFor(id);
-        if (!fs28.existsSync(statusFile)) die2(`No status.json at tasks/${id}/status.json \u2014 run canon task new ${id} first`);
+        const statusFile = cliArgs.ship && fs29.existsSync(mainFile) ? mainFile : statusFileFor(id);
+        if (!fs29.existsSync(statusFile)) die2(`No status.json at tasks/${id}/status.json \u2014 run canon task new ${id} first`);
         return readStatusFromPath(statusFile, id);
       });
       runProvider = resolveBundleProvider(statuses);
@@ -14107,7 +14362,7 @@ async function main() {
   let heartbeatStarted = false;
   const earlyHeartbeatResolver = (id) => {
     const repoRootStatusFile = path27.join(REPO_ROOT2, "tasks", id, "status.json");
-    return path27.dirname(cliArgs.ship && fs28.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(id));
+    return path27.dirname(cliArgs.ship && fs29.existsSync(repoRootStatusFile) ? repoRootStatusFile : statusFileFor(id));
   };
   if (!cliArgs.ship && !cliArgs.dryRun) {
     guardConcurrentRun(cliArgs.taskIds, earlyHeartbeatResolver);
@@ -14176,7 +14431,7 @@ async function main() {
     await withAgentSessionPark(currentPhase, taskIds, async () => {
       const phaseResult = await runPhase(currentPhase, state);
       lastSessionId = phaseResult?.sessionId ?? null;
-      lastAgentExit = phaseResult?.agent && phaseResult.exitCode && EXIT_STATUS_TRACKING[phaseResult.agent] ? { backend: phaseResult.agent, status: phaseResult.exitCode } : null;
+      lastAgentExit = phaseResult?.agent && phaseResult.exitCode && EXIT_STATUS_TRACKING[phaseResult.agent] ? { backend: phaseResult.agent, status: phaseResult.exitCode, message: phaseResult.failureMessage ?? null } : null;
       if (currentPhase !== "complete" && currentPhase !== "human_review") {
         if (phaseResult?.agent) {
           recordPhaseAgent(taskIds, currentPhase, phaseResult.agent);
@@ -14192,7 +14447,7 @@ async function main() {
           const sessionId = cliArgs.interactive || !lastSessionId ? null : usableSessionId(taskIds, "reviewer", assignmentForTasks(taskIds));
           await fixUpReviewArtifactRefs(taskIds, getActiveCwd(taskIds), sessionId);
         }
-        await checkAndRoute(currentPhase, taskIds);
+        await checkAndRoute(currentPhase, taskIds, phaseResult ?? void 0);
       }
     });
     if (cliArgs.step) {

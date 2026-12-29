@@ -1,3 +1,7 @@
+import {
+    PLAN_LIMIT, codexLimitEvents, combinedOutput, prepareReviewEntryMainFixture, readAgentInvocations,
+    runMainInline, setupInvocationLoggingCliTools, withTempDir,
+} from './run-task-safety-helpers.js';
 import { MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
 import type { AgentBackend } from '../src/orchestrator/agents/backend.js';
 import assert from 'node:assert/strict';
@@ -994,6 +998,7 @@ void test('runColdCodexReview captures agent_message findings and uses codex rev
         const fakeCodex = writeFakeCodexScript(dir, [
             `import fs from 'node:fs';`,
             `fs.writeFileSync(${JSON.stringify(argsFile)}, process.argv.slice(2).join('\\n'));`,
+            `console.log(JSON.stringify({ type: 'error', message: ${JSON.stringify(PLAN_LIMIT)} }));`,
             `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '[P2] src/foo.ts:10 - null deref' } }));`,
             `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'second paragraph' } }));`,
             `console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));`,
@@ -1003,6 +1008,8 @@ void test('runColdCodexReview captures agent_message findings and uses codex rev
 
         assert.equal(result.success, true);
         assert.equal(result.findings, '[P2] src/foo.ts:10 - null deref\n\nsecond paragraph');
+        assert.equal(result.failureMessage, undefined);
+        assert.equal(result.usageLimit, undefined);
         assert.ok(logs.some(line => line.endsWith('Model: gpt-mini | Effort: high')), logs.join('\n'));
         assert.ok(result.durationMs >= 0);
         assert.deepEqual(fs.readFileSync(argsFile, 'utf8').split('\n'), [
@@ -1511,7 +1518,7 @@ void test('runCodeReviewPhase stops the whole bundle before foreman when cold-Co
         });
         await assert.rejects(
             () => runCodeReviewPhase(makeState(['task-a', 'task-b']), false, null, deps),
-            (error: unknown) => error instanceof AgentSessionError && error.agent === 'codex' && /cold-Codex review could not be obtained/.test(error.reason),
+            (error: unknown) => error instanceof AgentSessionError && error.agent === 'codex' && /cold-Codex review could not be obtained.*no findings output \/ spawn error \/ stall \/ signal/.test(error.reason),
         );
 
         assert.deepEqual(events, ['verifyBranch', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`]);
@@ -2200,3 +2207,56 @@ void test('Gemini delta reuses the previous mixed scope record without resolving
         assert.equal(fs.readFileSync(path.join(dir, 'review-cold-agy-run-3.md'), 'utf8'), 'unparsed prior agy output');
     });
 });
+
+for (const scenario of ['ordinary failure', 'usage limit', 'long usage limit message', 'delicate full-send usage limit'] as const) {
+    void test(`cold Codex review parks with its failure reason: ${scenario}`, () => {
+        withTempDir('cold-review-failure-', dir => {
+            const id = 'review-limit';
+            const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+            setupInvocationLoggingCliTools(fixture.fakeBins);
+            const saved = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            const delicate = scenario === 'delicate full-send usage limit';
+            saved.delicate = delicate;
+            saved.full_send = delicate;
+            writeStatusToFile(fixture.statusPath, saved);
+            const message = scenario === 'ordinary failure' ? 'Codex authentication expired'
+                : scenario === 'long usage limit message' ? `${'x'.repeat(520)} ${PLAN_LIMIT}` : PLAN_LIMIT;
+            const displayed = scenario === 'long usage limit message' ? 'x'.repeat(499) + '…' : message;
+            const usageLimit = scenario !== 'ordinary failure';
+            const env = {
+                ...process.env, CANON_PROVIDER: undefined, CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
+                CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon', 'worktrees'),
+                PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
+                FAKE_AGENT_LOG: path.join(dir, 'agents.log'),
+                FAKE_CODEX_RESULTS: JSON.stringify([{ events: codexLimitEvents(message), exit: 1 }]),
+            };
+            const run = runMainInline(id, delicate ? ['--force'] : [], env, fixture.localDir);
+            assert.equal(run.status, 2, combinedOutput(run));
+            const blocked = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            assert.equal(blocked.phases.code_review?.status, 'blocked');
+            const escalation = blocked.escalations?.[0];
+            assert.ok(escalation, combinedOutput(run));
+            assert.ok(escalation.reason.includes(displayed), escalation.reason);
+            assert.doesNotMatch(escalation.reason, /x{500}/);
+            assert.equal(escalation.usage_limit, usageLimit ? true : undefined);
+            assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['codex']);
+            assert.match(escalation.reason, /cold-Codex review could not be obtained/);
+            assert.match(escalation.reason, /the code_review phase has not advanced/i);
+            if (!usageLimit) {
+                assert.doesNotMatch(escalation.reason, /no findings output/);
+                return;
+            }
+            assert.match(escalation.reason, /it resets, or you add credits or raise the cap or quota/);
+            assert.doesNotMatch(escalation.reason, /Fix the cause/);
+            assert.equal(escalation.reason.includes('startup requires --force'), delicate);
+            const command = escalation.reason.match(/\x60(canon run [^\x60]+)\x60/)?.[1].split(' ');
+            assert.deepEqual(command, ['canon', 'run', id]);
+            if (delicate) {
+                const next = runMainInline(command[2], command.slice(3), env, fixture.localDir);
+                assert.equal(next.status, 1, combinedOutput(next));
+                assert.match(combinedOutput(next), /requires --force/);
+                assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['codex']);
+            }
+        });
+    });
+}

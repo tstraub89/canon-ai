@@ -1,4 +1,5 @@
-import { AgentSessionError, isAgentSessionError } from './agents/errors.js';
+import { AgentSessionError, endSentence, isAgentSessionError, usageLimitError } from './agents/errors.js';
+import { BACKEND_DISPLAY_NAMES } from '../lib/pipeline-policy.js';
 import { loadDocsFreshnessConfig, requireDocsFreshnessConfig, resolveDocsFreshness, formatUnknownKeysWarning, SHIP_MERGE_METHODS } from './docs-freshness.js';
 import type { ShipMergeMethod } from './docs-freshness.js';
 import { spawnSync } from 'node:child_process';
@@ -7,13 +8,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findUnjudgedFullSendFilesFromData, fullSendScopeBlockReason, isFullSendScopeCheckExempt, scopeUnverifiedReason, runCodeReviewPhase } from './phases/code-review.js';
-import { runImplementPhase } from './phases/implement.js';
+import { checkImplementEvidence, implementPhaseComplete, runImplementPhase } from './phases/implement.js';
 import { runPlanPhase } from './phases/plan.js';
 import { runQaPhase } from './phases/qa.js';
 import { runSpecPhase } from './phases/spec.js';
-import { runSpecReviewPhase } from './phases/spec-review.js';
+import { restoreSpecReviewCounters, runSpecReviewPhase, specReviewPhaseComplete } from './phases/spec-review.js';
 import * as splitTypes from './types.js';
-import type { PhaseEntry, PhaseRunResult } from './types.js';
+import type { ImplementResume, PhaseEntry, PhaseRunResult } from './types.js';
 import * as splitCli from './cli.js';
 import * as splitEnv from './env.js';
 import * as splitState from './state.js';
@@ -23,7 +24,7 @@ import * as splitWorktree from './worktree.js';
 import * as splitPolicy from './policy.js';
 import * as splitValidation from './validation.js';
 import { INSTALL_HINTS } from '../cli/deps.js';
-import { agentBackendFor } from './agents/backend.js';
+import { agentBackendFor, type AgentRunResult } from './agents/backend.js';
 import { promptArtifactFixup } from './prompts/index.js';
 import { refreshCanonSnapshotsAtPaths } from './canon-snapshot.js';
 import { detachAndExit, readCanonPid, removeCanonPid, shouldAutoDetach } from './detach.js';
@@ -100,14 +101,14 @@ const EXIT_STATUS_TRACKING: Record<splitPolicy.AgentBackendId, { name: string; c
     codex: { name: 'Codex', crashCauses: 'out-of-credits, auth, network, or an MCP crash', completedNote: ' (likely MCP warnings)' },
     agy: { name: 'agy', crashCauses: 'agy sign-in (run one interactive `agy` session), model availability (check `agy models`), or network', completedNote: '' },
 };
-let lastAgentExit: { backend: splitPolicy.AgentBackendId; status: number } | null = null;
+let lastAgentExit: { backend: splitPolicy.AgentBackendId; status: number; message: string | null } | null = null;
 
 export function setCliArgsForTest(next: Partial<CliArgs>): void {
     cliArgs = { ...cliArgs, ...next };
 }
 
 export function setLastCodexExitStatusForTest(status: number, backend: splitPolicy.AgentBackendId = 'codex'): void {
-    lastAgentExit = status === 0 ? null : { backend, status };
+    lastAgentExit = status === 0 ? null : { backend, status, message: null };
 }
 
 export function classifyMergeOutcome(opts: { exitOk: boolean; mergeConfirmed: boolean }): 'tolerate' | 'fail' {
@@ -4306,100 +4307,6 @@ function readArtifact(taskId: string, name: string): string | null {
     try { return fs.readFileSync(p, 'utf8'); } catch { return null; }
 }
 
-function checkImplementEvidence(taskId: string): EvidenceResult {
-    // Four gates before auto-advancing (each rules out a different false-positive):
-    //  1. handoff.md Changes table is non-empty (basic sanity)
-    //  2. no malformed rows — wildcards, combined paths, unfilled placeholders
-    //     each fail downstream in autoCommitCode anyway, but failing here lets
-    //     the one-shot retry surface the cell-level error to Codex instead of
-    //     letting the phase auto-advance and then die at auto-commit.
-    //  3. validateHandoffAgainstSpec passes — the spec's required validation
-    //     checks have acceptable outcomes in the handoff's latest Validation Outcomes rows.
-    //     Catches "Codex wrote a draft handoff before required checks passed".
-    //  4. at least one listed file exists on disk — catches phantom/hallucinated
-    //     filenames in the Changes table.
-    const { files, malformed } = splitValidation.parseHandoffChangesRows(taskId);
-    if (files.length === 0 && malformed.length === 0) {
-        return { advanced: false, note: 'handoff.md Changes table is empty' };
-    }
-    if (malformed.length > 0) {
-        const sample = malformed.slice(0, 3).map(m => `'${m.cell}': ${m.reason}`).join('; ');
-        const tail = malformed.length > 3 ? ` (+${malformed.length - 3} more)` : '';
-        return { advanced: false, note: `handoff.md Changes table has malformed row(s): ${sample}${tail}` };
-    }
-    const issues = splitValidation.validateHandoffAgainstSpec(
-        path.join(taskDirFor(taskId), 'spec.md'),
-        path.join(taskDirFor(taskId), 'handoff.md'),
-    );
-    if (issues.length > 0) return { advanced: false, note: `handoff.md validation failed: ${issues.join('; ')}` };
-    const checkRoots = [REPO_ROOT];
-    const sForEvidence = splitState.readStatus(taskId);
-    if (sForEvidence.worktree === true) {
-        const wt = splitWorktree.worktreePath(taskId);
-        if (fs.existsSync(wt)) checkRoots.push(wt);
-    }
-    // Gitignored handoff entries (build-generated artifacts) are exempt
-    // from the "exists on disk" check — they may not have been built yet
-    // and don't represent real source changes anyway. Pre-filter so a
-    // handoff of `[src/generator.ts, public/sitemap.xml]` advances on
-    // the strength of the script existing, ignoring the artifact.
-    // But a handoff containing ONLY gitignored entries has no real
-    // source evidence — refuse to advance, same as zero-existing.
-    //
-    // Resolve gitignore from the active worktree (last-pushed checkRoot)
-    // when present; branch-local `.gitignore` rules don't exist in the
-    // supervising checkout. Falls back to REPO_ROOT for non-worktree tasks.
-    const ignoreCwd = checkRoots[checkRoots.length - 1];
-    const gitIgnored = splitGit.filterGitIgnoredPaths(files, ignoreCwd);
-    const verifiableFiles = files.filter(f => !gitIgnored.has(f));
-    if (verifiableFiles.length === 0) {
-        return {
-            advanced: false,
-            note: `handoff.md lists ${files.length} file(s) but all are gitignored — at least one tracked source file is required as evidence`,
-        };
-    }
-    const existingFiles = verifiableFiles.filter(f =>
-        checkRoots.some(root => fs.existsSync(path.join(root, f)))
-    );
-    if (existingFiles.length === 0) {
-        // Deletion-only implements are legitimate: a listed file that is
-        // absent from disk but known to git as a deletion (staged or unstaged
-        // removal, or already deleted by a commit on the task
-        // branch) is real evidence, same as an existing file. Without this,
-        // a deletion-only handoff can never pass the gate — the retry
-        // re-deletes nothing and the phase wedges (autoCommitCode already
-        // handles deletions; this pre-check must not be stricter).
-        const evidenceCwd = checkRoots[checkRoots.length - 1];
-        // A diff from HEAD includes removals staged by `git rm` as well as
-        // working-tree-only deletions. `ls-files --deleted` misses the former;
-        // --no-renames keeps a deleted path visible beside a similar added path.
-        const deletedDiff = splitGit.gitSafeAt(evidenceCwd, 'diff', 'HEAD', '--name-only', '--no-renames', '--diff-filter=D');
-        const deletedAgainstHead = new Set(
-            (deletedDiff.ok ? deletedDiff.stdout : '')
-                .split('\n').map(l => l.trim()).filter(Boolean).map(splitGit.decodePorcelainPath),
-        );
-        const baseBranch = sForEvidence.base_branch || splitGit.getDefaultBaseBranch();
-        const committedDiff = splitGit.gitSafeAt(
-            evidenceCwd, 'diff', '--name-status', '--no-renames', `${baseBranch}...HEAD`,
-        );
-        const deletedInCommits = new Set(
-            committedDiff.stdout.split('\n')
-                .filter(l => l.startsWith('D'))
-                .map(l => l.split('\t')[1]?.trim())
-                .filter((p): p is string => Boolean(p))
-                .map(splitGit.decodePorcelainPath),
-        );
-        const deletedFiles = verifiableFiles.filter(f =>
-            deletedAgainstHead.has(f) || deletedInCommits.has(f),
-        );
-        if (deletedFiles.length === 0) {
-            return { advanced: false, note: `handoff.md lists ${files.length} file(s) but none exist on disk or are git-tracked deletions` };
-        }
-        return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${deletedFiles.length} verified as git-tracked deletions, ${gitIgnored.size} gitignored), validation clean` };
-    }
-    return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${existingFiles.length} verified on disk, ${gitIgnored.size} gitignored), validation clean` };
-}
-
 export function tryEvidenceAdvance(taskId: string, phase: Phase): EvidenceResult {
     switch (phase) {
         case 'implement': {
@@ -4499,16 +4406,29 @@ export function shouldParkCrashedReview(phase: Phase, exitStatus: number): boole
 // Resume the last agent session for this phase and prompt them to complete.
 // Single turn, terse — the agent has full conversational context already.
 export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceNote: string): Promise<'done' | 'drift' | 'no_session'> {
+    return (await runRetryForPhase(taskId, phase, evidenceNote, [taskId])).outcome;
+}
+
+type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementAttempt'>;
+type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
+
+async function runRetryForPhase(
+    taskId: string,
+    phase: Phase,
+    evidenceNote: string,
+    taskIds: string[],
+    context?: PhaseRecoveryContext,
+): Promise<{ outcome: 'done' | 'drift' | 'no_session'; failure?: AgentFailure }> {
     const status = splitState.readStatus(taskId);
     const role = splitPolicy.phasePrimaryRole(phase);
-    if (!role) return 'no_session';
+    if (!role) return { outcome: 'no_session' };
     const backend = agentBackendFor(role, assignmentForTasks([taskId]));
     const agent = backend.id;
     const slot = splitPolicy.phaseSessionSlot(phase);
     const sessionId = slot ? splitState.usableSessionId([taskId], slot, assignmentForTasks([taskId])) : null;
     if (!sessionId) {
         warn(`Cannot retry ${phase} for ${taskId}: no ${agent} session ID stored.`);
-        return 'no_session';
+        return { outcome: 'no_session' };
     }
 
     const verdictHint = (phase === 'spec_review' || phase === 'code_review') ? ' <verdict>' : '';
@@ -4536,34 +4456,66 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
         taskId, title: status.title ?? taskId, specReviewVerdict: '',
         iterations: 0, iterations_current_loop: 0, iterations_total: 0, rerouteCount: 0, status,
     }];
-    await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+    let result: AgentRunResult;
+    try {
+        result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+    } catch (error) {
+        const initial = lastAgentExit;
+        if (!isAgentSessionError(error) || error.failureMessage || !initial?.message) throw error;
+        throw new AgentSessionError({
+            agent: error.agent,
+            kind: error.kind,
+            exitCode: error.exitCode,
+            signal: error.signal,
+            sessionId: error.sessionId,
+            implementAttempt: error.implementAttempt,
+            reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`,
+        });
+    }
 
-    return getPhaseStatus(splitState.readStatus(taskId), phase) === 'done' ? 'done' : 'drift';
+    if (result.usageLimit && result.failureMessage && (phase === 'implement' || phase === 'spec_review')) {
+        const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
+        if (!complete) {
+            if (phase === 'spec_review' && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
+            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
+        }
+    }
+
+    return {
+        outcome: getPhaseStatus(splitState.readStatus(taskId), phase) === 'done' ? 'done' : 'drift',
+        failure: result.failureMessage ? { backend: result.backend, message: result.failureMessage } : undefined,
+    };
 }
 
 // Wraps evidence-advance + retry + post-retry-evidence in a single recovery
-// attempt for one task. Returns true if the phase is now 'done' (by any path).
-async function recoverPhaseForTask(taskId: string, phase: Phase, initialStatus: PhaseStatus): Promise<boolean> {
+// attempt for one task.
+async function recoverPhaseForTask(
+    taskId: string,
+    phase: Phase,
+    initialStatus: PhaseStatus,
+    taskIds: string[],
+    context?: PhaseRecoveryContext,
+): Promise<{ recovered: boolean; failure?: AgentFailure }> {
     const evidence = tryEvidenceAdvance(taskId, phase);
     if (evidence.advanced) {
         warn(`Auto-advanced '${phase}' for '${taskId}' (was ${initialStatus}; ${evidence.note}). Agent skipped canon task bookkeeping.`);
-        return true;
+        return { recovered: true };
     }
 
     warn(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
-    const retry = await retryAgentForPhase(taskId, phase, evidence.note);
-    if (retry === 'no_session') return false;
-    if (retry === 'done') {
+    const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
+    if (outcome === 'no_session') return { recovered: false };
+    if (outcome === 'done') {
         if (phase === 'implement') {
             const postRetryEvidence = checkImplementEvidence(taskId);
             if (!postRetryEvidence.advanced) {
                 taskPhase(taskId, 'implement', 'in_progress');
                 warn(`Retry completed but handoff evidence is still missing/invalid: ${postRetryEvidence.note}`);
-                return false;
+                return { recovered: false, failure };
             }
         }
         warn(`Retry succeeded — '${taskId}' ${phase} is now done.`);
-        return true;
+        return { recovered: true };
     }
 
     // Retry ran but status still isn't done. Check evidence once more — maybe
@@ -4571,10 +4523,10 @@ async function recoverPhaseForTask(taskId: string, phase: Phase, initialStatus: 
     const postEvidence = tryEvidenceAdvance(taskId, phase);
     if (postEvidence.advanced) {
         warn(`Retry produced artifact — auto-advanced (${postEvidence.note}).`);
-        return true;
+        return { recovered: true };
     }
     warn(`Retry did not recover '${taskId}' ${phase} (${postEvidence.note}).`);
-    return false;
+    return { recovered: false, failure };
 }
 
 // ── checkAndRoute ──────────────────────────────────────────────────────────
@@ -4594,26 +4546,64 @@ const PARK_CAUSES: Record<splitPolicy.AgentBackendId, string> = {
 const RETAINS_FAILED_SESSION_ON_PARK: Record<splitPolicy.Provider, boolean> = { mixed: false, claude: true, gemini: false };
 const RETAINABLE_SESSION: Record<splitPolicy.AgentBackendId, boolean> = { claude: true, codex: false, agy: false };
 
+function usageLimitRecovery(taskIds: string[]): string {
+    const recovery = `Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run \`canon run ${taskIds.join(' ')}\`.`;
+    const delicateFullSend = taskIds.some(id => {
+        const status = splitState.readStatus(id);
+        return status.delicate === true && status.full_send === true;
+    });
+    if (!delicateFullSend) return recovery;
+    return recovery + ' A delicate task in this run has full-send on, so startup requires --force. ' +
+        'Canon still checks every Affected Files manifest, but --force lets implement continue past manifest problems ' +
+        'and skips the change gate for each task with a manifest problem. Fix any Affected Files problem first, or turn full-send off.';
+}
+
 function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSessionError): never {
-    const rerun = `canon run ${taskIds.join(' ')}`;
-    const recovery = `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`${rerun}\`.`;
-    if (RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && (phase === 'implement' || phase === 'spec_review') && RETAINABLE_SESSION[error.agent] && error.sessionId) {
-        const slot = splitPolicy.phaseSessionSlot(phase);
-        if (slot) splitState.storeSessionId(taskIds, slot, error.sessionId, error.agent);
-        splitState.recordPhaseAgent(taskIds, phase, error.agent);
+    const usageLimit = error.kind === 'usage_limit';
+    const attempt = usageLimit && phase === 'implement' ? error.implementAttempt : undefined;
+    let implementResume: ImplementResume | undefined;
+    if (attempt && error.sessionId) {
+        const { cwd, startHead: start } = attempt;
+        const stop = splitGit.resolveCommit('HEAD', cwd);
+        const commitRanges = [...attempt.interruptedRanges];
+        if (stop && stop !== start && splitGit.isAncestorCommit(start, stop, cwd)) {
+            commitRanges.push({ start, stop });
+        }
+        implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
+    }
+    const recovery = usageLimit ? usageLimitRecovery(taskIds)
+        : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`;
+    if (phase === 'implement' || phase === 'spec_review') {
+        const retainClaudeSession = RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] &&
+            RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
+        if (usageLimit || retainClaudeSession) {
+            const slot = splitPolicy.phaseSessionSlot(phase);
+            if (slot && error.sessionId) {
+                splitState.storeSessionId(taskIds, slot, error.sessionId, error.agent);
+            } else if (usageLimit && phase === 'implement') {
+                for (const id of taskIds) {
+                    const status = splitState.readStatus(id);
+                    splitState.clearSessionPair(status, 'implementer');
+                    splitState.writeStatus(id, status);
+                }
+            }
+            splitState.recordPhaseAgent(taskIds, phase, error.agent);
+        }
     }
     // Reopen even completed members so the whole bundle re-enters this phase.
     // This is safe only while no agent session runs after routing writes.
-    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), `${error.reason}. ${recovery}`, error.reason);
+    const reason = `${endSentence(error.reason)} ${recovery}`;
+    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
+    const title = usageLimit ? 'CODEX USAGE LIMIT' : 'AGENT SESSION FAILED';
     console.log('');
     console.log('════════════════════════════════════════════════════════');
-    console.log(`  ✋  AGENT SESSION FAILED — ${phase} parked as blocked.`);
+    console.log(`  ✋  ${title} — ${phase} parked as blocked.`);
     console.log(`  Agent:  ${error.agent}`);
     console.log(`  Reason: ${error.reason}`);
     console.log(`  ${recovery}`);
     console.log('════════════════════════════════════════════════════════');
     console.log('');
-    splitCli.setExitReason(error.reason);
+    splitCli.setExitReason(usageLimit ? reason : error.reason);
     process.exit(2);
 }
 
@@ -4655,7 +4645,16 @@ function stopForReviewerBlock(taskIds: string[], blockedIds: string[], statuses:
     process.exit(2);
 }
 
-export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<void> {
+function stopIncompletePhase(phase: Phase, taskId: string, retryFailure?: AgentFailure): never {
+    const report = retryFailure ?? lastAgentExit;
+    const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` +
+        (report?.message ? ` ${BACKEND_DISPLAY_NAMES[report.backend]} reported: ${endSentence(report.message)}` : '');
+    warn(reason);
+    splitCli.setExitReason(reason);
+    process.exit(2);
+}
+
+export async function checkAndRoute(phase: Phase, taskIds: string[], context?: PhaseRecoveryContext): Promise<void> {
     const exitStatus = lastAgentExit?.status ?? 0;
     const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
     let statuses = taskIds.map(splitState.readStatus);
@@ -4690,11 +4689,8 @@ export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<vo
                 warn(`${roleName(taskIds, 'implementer')} marked implement done but handoff.md evidence is missing/invalid: ${evidence.note}. Re-run \`canon run ${taskIds[i]}\` to resume the session.`);
                 taskPhase(taskIds[i], 'implement', 'in_progress');
                 statuses[i] = splitState.readStatus(taskIds[i]);
-                const recovered = await recoverPhaseForTask(taskIds[i], phase, phaseStatus);
-                if (!recovered) {
-                    warn(`Phase '${phase}' did not reach 'done' for '${taskIds[i]}'. Stopping for human review.`);
-                    process.exit(2);
-                }
+                const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
+                if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
                 continue;
             }
         }
@@ -4704,22 +4700,21 @@ export async function checkAndRoute(phase: Phase, taskIds: string[]): Promise<vo
             }
             if (exitDetails && shouldParkCrashedReview(phase, exitStatus)) {
                 warn(`${exitDetails.name} spec review exited with status ${exitStatus} and did not complete — no verdict was recorded this round for '${taskIds[i]}'.`);
+                const report = lastAgentExit?.message ? `${exitDetails.name} reported: ${endSentence(lastAgentExit.message)}` : '';
+                if (report) warn(report);
                 warn(`This is typically caused by ${exitDetails.crashCauses}.`);
                 warn(`Fix the cause, then re-run \`canon run ${taskIds.join(' ')}\`.`);
                 const reason =
                     `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' — ` +
-                    `no verdict was recorded this round. Fix the cause (${exitDetails.crashCauses}), ` +
+                    `no verdict was recorded this round. ${report ? report + ' ' : ''}Fix the cause (${exitDetails.crashCauses}), ` +
                     `then re-run \`canon run ${taskIds.join(' ')}\`.`;
                 splitState.autoBlockPhase(taskIds, 'spec_review', phaseIterationCount(taskIds, 'spec_review'), reason);
                 splitCli.setExitReason(reason);
                 process.exit(2);
             }
-            const recovered = await recoverPhaseForTask(taskIds[i], phase, phaseStatus);
+            const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
             if (phase === 'code_review' && recovered) recoveredReview = true;
-            if (!recovered) {
-                warn(`Phase '${phase}' did not reach 'done' for '${taskIds[i]}'. Stopping for human review.`);
-                process.exit(2);
-            }
+            if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
         }
     }
 
@@ -5262,7 +5257,7 @@ export async function main(): Promise<void> {
             const phaseResult = await runPhase(currentPhase, state);
             lastSessionId = phaseResult?.sessionId ?? null;
             lastAgentExit = phaseResult?.agent && phaseResult.exitCode && EXIT_STATUS_TRACKING[phaseResult.agent]
-                ? { backend: phaseResult.agent, status: phaseResult.exitCode } : null;
+                ? { backend: phaseResult.agent, status: phaseResult.exitCode, message: phaseResult.failureMessage ?? null } : null;
 
             // Only spec, spec_review, implement and code_review persist continuity.
             // plan and qa are one-offs even when they share a role with a stored phase.
@@ -5283,7 +5278,7 @@ export async function main(): Promise<void> {
                         : splitState.usableSessionId(taskIds, 'reviewer', assignmentForTasks(taskIds));
                     await fixUpReviewArtifactRefs(taskIds, splitWorktree.getActiveCwd(taskIds), sessionId);
                 }
-                await checkAndRoute(currentPhase, taskIds);
+                await checkAndRoute(currentPhase, taskIds, phaseResult ?? undefined);
             }
         });
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { REPO_ROOT } from '../src/orchestrator/env.js';
+import { deriveTopLevelStatus, readStatusFromPath } from '../src/orchestrator/state.js';
 import type { StatusJson, TaskContext } from '../src/orchestrator/types.js';
 
 
@@ -293,6 +294,19 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
         'if [ -n "${FAKE_AGENT_COMPLETE_PHASE:-}${FAKE_AGENT_COMPLETE_SEQUENCE:-}" ] && { [ "${FAKE_AGENT_SKIP_COMPLETE_ON_RESUME:-0}" != "1" ] || [ "$is_resume" != "1" ]; }; then node "$FAKE_AGENT_COMPLETER"; fi',
         'if [ "' + agent + '" = "codex" ] && [ -n "${FAKE_CODEX_THREAD_ID:-}" ]; then printf \'{"type":"thread.started","thread_id":"%s"}\\n\' "$FAKE_CODEX_THREAD_ID"; fi',
         'if [ "' + agent + '" = "claude" ] && [ -n "${FAKE_CLAUDE_SESSION_ID:-}" ]; then printf \'{"type":"result","result":"ok","session_id":"%s"}\\n\' "$FAKE_CLAUDE_SESSION_ID"; fi',
+            ...(agent === 'codex' ? [
+                'if [ -n "${FAKE_CODEX_RESULTS:-}" ]; then',
+                `exec node - <<'NODE'`,
+                'const fs = require("node:fs");',
+                'const count = fs.readFileSync(process.env.FAKE_AGENT_LOG, "utf8").split("\\n").filter(line => line === "codex").length;',
+                'const result = JSON.parse(process.env.FAKE_CODEX_RESULTS)[count - 1];',
+                'for (const event of result?.events ?? []) console.log(JSON.stringify(event));',
+                'if (result?.stderr) console.error(result.stderr);',
+                'if (result?.signal) process.stdout.write("", () => process.kill(process.pid, result.signal));',
+                'else process.exitCode = result?.exit ?? 0;',
+                'NODE',
+                'fi',
+            ] : []),
             ...(agent === 'agy' ? [
                 `node - <<'NODE'`,
                 'const env = process.env;',
@@ -1763,4 +1777,108 @@ export function writeFreshnessConfig(root: string, value: unknown): void {
 export function parityTask(status: StatusJson): TaskContext {
     return { taskId: status.id ?? 'parity', title: status.title ?? 'parity', status,
         specReviewVerdict: 'approved', iterations: 0, iterations_current_loop: 0, iterations_total: 0, rerouteCount: 0 };
+}
+
+export const implementGateSeedFile = 'initial-fixture.txt';
+export const implementGateBranch = 'task/change-gate';
+
+export const PLAN_LIMIT = 'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 2:29 AM.';
+export const OUT_OF_CREDITS = 'Your workspace is out of credits. Add credits to continue.';
+export const SPEND_CAP = 'You hit your spend cap set in your workspace. Increase your spend cap to continue.';
+export const QUOTA = 'Quota exceeded. Check your plan and billing details.';
+export const API_SPEND = 'Your API project has reached its spend limit.';
+
+export function codexLimitEvents(message = PLAN_LIMIT): object[] {
+    return [{ type: 'error', message }, { type: 'turn.failed', error: { message } }];
+}
+
+export function makeImplementGateFixture(dir: string, ids = ['change-gate'], mode: boolean | 'bootstrap' = false) {
+    const { localDir } = makeGitFixture(dir);
+    const worktree = mode !== false;
+    const worktreesRoot = path.join(dir, 'worktrees');
+    const activeCwd = worktree ? path.join(worktreesRoot, ids[0]) : localDir;
+    const rootTasks = path.join(localDir, 'tasks');
+    const tasksRoot = mode === 'bootstrap' ? rootTasks : path.join(activeCwd, 'tasks');
+    const bins = path.join(dir, 'bin');
+    const agentLog = path.join(dir, 'agents.log');
+    const argvLog = path.join(dir, 'argv.log');
+    const editScript = path.join(dir, 'edit.cjs');
+    fs.mkdirSync(bins);
+    setupInvocationLoggingCliTools(bins);
+    if (!worktree) gitIn(localDir, 'checkout', '-b', implementGateBranch);
+    for (const id of ids) {
+        const status = makeReviewLoopStatus(id, 'code_review', 0);
+        writeTaskStatus(rootTasks, id, { ...status, branch: mode === 'bootstrap' ? undefined : implementGateBranch, delicate: false, worktree });
+        writeAffectedFilesSpec(rootTasks, id, ['`' + implementGateSeedFile + '`']);
+        fs.appendFileSync(path.join(rootTasks, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
+    }
+    if (worktree) {
+        gitIn(localDir, 'add', 'tasks');
+        gitIn(localDir, 'commit', '-m', 'add scaffold');
+        if (mode === true) gitIn(localDir, 'worktree', 'add', '-b', implementGateBranch, activeCwd);
+    }
+    const env = {
+        ...process.env,
+        CANON_PROVIDER: undefined,
+        CANON_TASKS_DIR_OVERRIDE: worktree ? undefined : tasksRoot,
+        CANON_WORKTREES_ROOT: worktreesRoot,
+        PATH: bins + path.delimiter + (process.env.PATH ?? ''),
+        FAKE_AGENT_LOG: agentLog,
+        FAKE_AGENT_ARGV_LOG: argvLog,
+        FAKE_AGENT_COMPLETER: path.join(bins, 'complete-agent-phase.mjs'),
+        FAKE_CODEX_THREAD_ID: 'test-thread',
+        FAKE_AGENT_TASK_ID: ids[0],
+    };
+    const status = (id = ids[0]) => readStatusFromPath(path.join(tasksRoot, id, 'status.json'), id);
+    const main = (args: readonly string[] = [], extra: NodeJS.ProcessEnv = {}) =>
+        runMainInline(ids[0], [...ids.slice(1), ...args], { ...env, ...extra }, localDir);
+    const script = (content: string) => {
+        fs.writeFileSync(editScript, "const fs = require('node:fs');\nconst { execFileSync } = require('node:child_process');\n" + content);
+        return { FAKE_AGENT_EDIT_SCRIPT: editScript };
+    };
+    const phase = (options: { interactive?: boolean; resumeId?: string; force?: boolean; env?: NodeJS.ProcessEnv } = {}) => {
+        for (const id of ids) {
+            const current = status(id);
+            assert.equal(deriveTopLevelStatus(current), 'implement', id);
+            if (options.resumeId && !(current.sessions?.implementer ?? current.sessions?.codex)) {
+                save(id, state => {
+                    state.sessions = { ...state.sessions, implementer: options.resumeId };
+                    state.session_backends = { ...state.session_backends, implementer: 'codex' };
+                });
+            }
+        }
+        return runNodeInline(`
+            import { buildPipelineState } from ${fixtureSourceUrl('src/orchestrator/main.ts')};
+            import { runImplementPhase } from ${fixtureSourceUrl('src/orchestrator/phases/implement.ts')};
+            await runImplementPhase(buildPipelineState(${JSON.stringify(ids)}), ${options.interactive ?? false},
+                ${JSON.stringify(options.resumeId ?? null)}, ${options.force ?? false});
+        `, { ...env, ...options.env }, localDir);
+    };
+    const edit = (file = implementGateSeedFile, contents = 'changed\n') => {
+        const target = path.join(activeCwd, file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.appendFileSync(target, contents);
+    };
+    const save = (id: string, update: (state: ReturnType<typeof status>) => void) => {
+        const state = status(id);
+        update(state);
+        writeTaskStatus(tasksRoot, id, state);
+    };
+    const reroute = (...exempt: string[]) => {
+        for (const id of ids) {
+            save(id, state => Object.assign(state.phases.implement!, {
+                rerouted: true, reroute_count: 1, reroute_exempt: exempt.includes(id),
+            }));
+            fs.appendFileSync(path.join(tasksRoot, id, 'spec.md'), '\n## Amendment\n\nFixture amendment.\n');
+        }
+    };
+    const spec = (id: string, ...paths: string[]) =>
+        writeAffectedFilesSpec(tasksRoot, id, paths.map(file => '`' + file + '`'));
+    const argv = () => readAgentInvocations(argvLog)
+        .map(line => JSON.parse(line) as { agent: string; argv: string[] });
+    return { ids, localDir, activeCwd, tasksRoot, rootTasks, env, status, main, script, agentLog, phase, edit, save, reroute, spec, argv };
+}
+
+function fixtureSourceUrl(file: string): string {
+    return JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, file)).href);
 }

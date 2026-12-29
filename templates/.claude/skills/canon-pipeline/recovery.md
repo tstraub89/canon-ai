@@ -6,6 +6,7 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 
 ## Contents
 
+- Codex usage limit (auto-block)
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
 - Code review halted on `spec_gap`
 - Code review stopped without a verdict (reviewer-set `blocked`)
@@ -21,6 +22,12 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 - Agent auth 401 mid-pipeline
 
 ---
+
+## Codex usage limit (auto-block)
+
+Canon blocks the interrupted phase for every task in the run. The escalation and exit reason include Codex's message and a `canon run` command listing all task IDs. Run it after the limit resets or after you add credits or raise the cap or quota. The command leaves the startup guard and Affected Files pre-flight in effect. For a delicate full-send task, the stop explains that startup requires `--force` and that the flag lets implementation proceed past manifest problems and skips the change gate for tasks with those problems. Fix any manifest problems before adding the flag, or turn full-send off.
+
+Headless implement and spec review re-runs resume the stored Codex session when available. An interactive re-run opens a fresh Codex session in the same checkout. Implement continues from partial work, using the usual revision or reroute prompt when applicable. On a reroute or revision re-run, Canon counts changes committed during interrupted attempts in the same implement round when their stop commits are still in the checkout’s history. It measures each attempt separately so commits made during the pauses do not count. Interactive re-runs use the same rule and include the full startup instructions. Spec review repeats the interrupted round with its phase-entry counters. A cold code review starts a fresh session.
 
 ## Auto-block on `spec_review` or `code_review` (loop cap hit)
 

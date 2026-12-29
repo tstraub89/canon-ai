@@ -73,6 +73,16 @@ export type PhaseEntry = {
     operator_accepted_sha?: string;
 };
 
+export type ImplementCommitRange = { start: string; stop: string };
+export type ImplementAttempt = { cwd: string; startHead: string; interruptedRanges: readonly ImplementCommitRange[] };
+export type ImplementResume = { commit_ranges: readonly ImplementCommitRange[]; session_id: string };
+
+export type ImplementResumeRound = {
+    reroute_count: number;
+    code_review_iterations: number;
+    code_review_preflight_rejections: number;
+};
+
 export type Escalation = {
     date: string;
     phase: Phase;
@@ -80,6 +90,10 @@ export type Escalation = {
     reason: string;
     /** The failure cause without operator recovery text; set when an agent session is parked. */
     cause?: string;
+    /** Set when a Codex usage limit stopped the phase. */
+    usage_limit?: boolean;
+    /** Committed changes from interrupted implement attempts for the same session and round. */
+    implement_resume?: ImplementResumeRound & ImplementResume;
 };
 
 export type CanonStamp = {
@@ -212,12 +226,21 @@ export type CodexRunResult = {
     capturedStderr: string;
     sessionId: string | null;
     health?: SessionHealth;
+    failureMessage?: string | null;
+    usageLimit?: boolean;
 };
+
+export type SpecReviewCounterFields = Pick<PhaseEntry,
+    'verdict' | 'iterations' | 'iterations_current_loop' | 'iterations_total' | 'changes_requested_total' | 'preflight_rejections_current_loop'>;
+export type SpecReviewCounterSnapshot = ReadonlyArray<{ taskId: string; fields: SpecReviewCounterFields }>;
 
 export type PhaseRunResult = {
     agent: import('../lib/pipeline-policy.js').AgentBackendId | null;
     sessionId: string | null;
     exitCode: number | null;
+    failureMessage?: string | null;
+    specReviewEntry?: SpecReviewCounterSnapshot;
+    implementAttempt?: ImplementAttempt;
 } | null;
 
 export type StreamResult = {

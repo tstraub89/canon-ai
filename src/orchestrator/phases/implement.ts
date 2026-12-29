@@ -1,19 +1,23 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import {
     evaluateImplementChangeGate, isChangeGateIgnoredPath, lintSpecManifestForTasks,
-    manifestPreflightMessage, readSpecManifestSnapshots, type ChangeGateTask, type TaskManifestLint,
+    parseHandoffChangesRows, validateHandoffAgainstSpec, manifestPreflightMessage, readSpecManifestSnapshots, type ChangeGateTask, type TaskManifestLint,
 } from '../validation.js';
 import { detectTier, roleAssignmentFor, type AgentBackendId, type Provider } from '../policy.js';
 import { info, setExitReason, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
+import { codexLaunchResumeId } from '../agents/codex.js';
 import { agentBackendFor, type AgentRunResult } from '../agents/backend.js';
 import { promptImplement, promptImplementResume, promptImplementParkResume, promptImplementReroute, promptImplementRevisions } from '../prompts/index.js';
-import { collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, resolveCommit } from '../git.js';
+import { decodePorcelainPath, filterGitIgnoredPaths, getDefaultBaseBranch, gitSafeAt, collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, getPathsInRange, isAncestorCommit, resolveCommit } from '../git.js';
+import { endSentence, usageLimitError } from '../agents/errors.js';
+import { REPO_ROOT } from '../env.js';
 import { formatHealthCell } from '../metrics.js';
-import { getActiveCwd, TASK_ARTIFACT_FILES } from '../worktree.js';
-import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, readStatus, storedSessionBackend, writeStatus } from '../state.js';
+import { getActiveCwd, worktreePath, TASK_ARTIFACT_FILES } from '../worktree.js';
+import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, implementResumeRound, readStatus, storedSessionBackend, taskDirFor, writeStatus } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
-import { isVerdict, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
+import { isVerdict, type Escalation, type ImplementCommitRange, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
 import { taskPhase } from '../../task/index.js';
 
 const RESUMES_PARKED_IMPLEMENT: Record<Provider, boolean> = { mixed: false, claude: true, gemini: false };
@@ -29,6 +33,104 @@ export function scaffoldCommitHint(baseBranch: string, unpushedScaffold: boolean
     if (unpushedScaffold === false) return null;
     return `Scaffold committed to local ${baseBranch}; --pr, --push and full-send push it to origin/${baseBranch} ` +
         `when every unpushed ${baseBranch} commit carries only task artifacts and pipeline telemetry.`;
+}
+
+export function checkImplementEvidence(taskId: string): { advanced: boolean; note: string } {
+    // Four gates before auto-advancing (each rules out a different false-positive):
+    //  1. handoff.md Changes table is non-empty (basic sanity)
+    //  2. no malformed rows — wildcards, combined paths, unfilled placeholders
+    //     each fail downstream in autoCommitCode anyway, but failing here lets
+    //     the one-shot retry surface the cell-level error to Codex instead of
+    //     letting the phase auto-advance and then die at auto-commit.
+    //  3. validateHandoffAgainstSpec passes — the spec's required validation
+    //     checks have acceptable outcomes in the handoff's latest Validation Outcomes rows.
+    //     Catches "Codex wrote a draft handoff before required checks passed".
+    //  4. at least one listed file exists on disk — catches phantom/hallucinated
+    //     filenames in the Changes table.
+    const { files, malformed } = parseHandoffChangesRows(taskId);
+    if (files.length === 0 && malformed.length === 0) {
+        return { advanced: false, note: 'handoff.md Changes table is empty' };
+    }
+    if (malformed.length > 0) {
+        const sample = malformed.slice(0, 3).map(m => `'${m.cell}': ${m.reason}`).join('; ');
+        const tail = malformed.length > 3 ? ` (+${malformed.length - 3} more)` : '';
+        return { advanced: false, note: `handoff.md Changes table has malformed row(s): ${sample}${tail}` };
+    }
+    const issues = validateHandoffAgainstSpec(
+        path.join(taskDirFor(taskId), 'spec.md'),
+        path.join(taskDirFor(taskId), 'handoff.md'),
+    );
+    if (issues.length > 0) return { advanced: false, note: `handoff.md validation failed: ${issues.join('; ')}` };
+    const checkRoots = [REPO_ROOT];
+    const sForEvidence = readStatus(taskId);
+    if (sForEvidence.worktree === true) {
+        const wt = worktreePath(taskId);
+        if (fs.existsSync(wt)) checkRoots.push(wt);
+    }
+    // Gitignored handoff entries (build-generated artifacts) are exempt
+    // from the "exists on disk" check — they may not have been built yet
+    // and don't represent real source changes anyway. Pre-filter so a
+    // handoff of `[src/generator.ts, public/sitemap.xml]` advances on
+    // the strength of the script existing, ignoring the artifact.
+    // But a handoff containing ONLY gitignored entries has no real
+    // source evidence — refuse to advance, same as zero-existing.
+    //
+    // Resolve gitignore from the active worktree (last-pushed checkRoot)
+    // when present; branch-local `.gitignore` rules don't exist in the
+    // supervising checkout. Falls back to REPO_ROOT for non-worktree tasks.
+    const ignoreCwd = checkRoots[checkRoots.length - 1];
+    const gitIgnored = filterGitIgnoredPaths(files, ignoreCwd);
+    const verifiableFiles = files.filter(f => !gitIgnored.has(f));
+    if (verifiableFiles.length === 0) {
+        return {
+            advanced: false,
+            note: `handoff.md lists ${files.length} file(s) but all are gitignored — at least one tracked source file is required as evidence`,
+        };
+    }
+    const existingFiles = verifiableFiles.filter(f =>
+        checkRoots.some(root => fs.existsSync(path.join(root, f)))
+    );
+    if (existingFiles.length === 0) {
+        // Deletion-only implements are legitimate: a listed file that is
+        // absent from disk but known to git as a deletion (staged or unstaged
+        // removal, or already deleted by a commit on the task
+        // branch) is real evidence, same as an existing file. Without this,
+        // a deletion-only handoff can never pass the gate — the retry
+        // re-deletes nothing and the phase wedges (autoCommitCode already
+        // handles deletions; this pre-check must not be stricter).
+        const evidenceCwd = checkRoots[checkRoots.length - 1];
+        // A diff from HEAD includes removals staged by `git rm` as well as
+        // working-tree-only deletions. `ls-files --deleted` misses the former;
+        // --no-renames keeps a deleted path visible beside a similar added path.
+        const deletedDiff = gitSafeAt(evidenceCwd, 'diff', 'HEAD', '--name-only', '--no-renames', '--diff-filter=D');
+        const deletedAgainstHead = new Set(
+            (deletedDiff.ok ? deletedDiff.stdout : '')
+                .split('\n').map(l => l.trim()).filter(Boolean).map(decodePorcelainPath),
+        );
+        const baseBranch = sForEvidence.base_branch || getDefaultBaseBranch();
+        const committedDiff = gitSafeAt(
+            evidenceCwd, 'diff', '--name-status', '--no-renames', `${baseBranch}...HEAD`,
+        );
+        const deletedInCommits = new Set(
+            committedDiff.stdout.split('\n')
+                .filter(l => l.startsWith('D'))
+                .map(l => l.split('\t')[1]?.trim())
+                .filter((p): p is string => Boolean(p))
+                .map(decodePorcelainPath),
+        );
+        const deletedFiles = verifiableFiles.filter(f =>
+            deletedAgainstHead.has(f) || deletedInCommits.has(f),
+        );
+        if (deletedFiles.length === 0) {
+            return { advanced: false, note: `handoff.md lists ${files.length} file(s) but none exist on disk or are git-tracked deletions` };
+        }
+        return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${deletedFiles.length} verified as git-tracked deletions, ${gitIgnored.size} gitignored), validation clean` };
+    }
+    return { advanced: true, note: `handoff.md lists ${files.length} file(s) (${existingFiles.length} verified on disk, ${gitIgnored.size} gitignored), validation clean` };
+}
+
+export function implementPhaseComplete(taskIds: readonly string[]): boolean {
+    return taskIds.every(id => readStatus(id).phases.implement?.status === 'done' && checkImplementEvidence(id).advanced);
 }
 
 export function shouldUseImplementRevision(
@@ -68,6 +170,7 @@ function buildChangeGateReason(input: {
     const listFiles = (files: string[]) => files.slice(0, 20).map(file => JSON.stringify(file)).join(', ') +
         (files.length > 20 ? ` (+${files.length - 20} more)` : '');
     if (result.exitCode !== 0) sentences.push(`${backendName} exited with status ${exitCode}. The session failed.`);
+    if (result.failureMessage) sentences.push(`${backendName} reported: ${endSentence(result.failureMessage)}`);
     sentences.push(pass === 'first'
         ? `No Affected Files changed for: ${unchangedTaskIds.join(', ')}.`
         : `This reroute changed no Affected Files for any gated task: ${unchangedTaskIds.join(', ')}.`);
@@ -109,16 +212,17 @@ function enforceImplementChangeGate(input: {
     activeCwd: string;
     baseBranch: string;
     preSessionHead: string | null;
+    interruptedRanges: readonly ImplementCommitRange[];
     backendName: string;
     result: AgentRunResult;
 }): void {
-    const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+    const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, interruptedRanges, backendName, result } = input;
     if (gated.length === 0) return;
 
     const changed = pass === 'first'
         ? collectImplementChangeSet(activeCwd, { kind: 'branch', baseRef: baseBranch })
         : preSessionHead
-            ? collectImplementChangeSet(activeCwd, { kind: 'session', fromSha: preSessionHead })
+            ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges)
             : { ok: false as const, detail: 'could not resolve HEAD before the session' };
     if (!changed.ok) {
         warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
@@ -174,6 +278,55 @@ function implementSessionFromSnapshot(tasks: readonly TaskContext[], backend: Ag
         writeStatus(taskId, status);
     }
     return null;
+}
+
+function isCommitRangeList(value: unknown): value is readonly ImplementCommitRange[] {
+    const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+    return Array.isArray(value) && value.every((range: unknown) =>
+        typeof range === 'object' && range !== null &&
+        'start' in range && typeof range.start === 'string' && commitId.test(range.start) &&
+        'stop' in range && typeof range.stop === 'string' && commitId.test(range.stop),
+    );
+}
+
+function usageLimitContinuationRanges(
+    tasks: readonly TaskContext[],
+    blocks: readonly (Escalation | undefined)[],
+    sessionId: string,
+    activeCwd: string,
+    currentHead: string,
+): readonly ImplementCommitRange[] | null {
+    const ranges = blocks[0]?.implement_resume?.commit_ranges;
+    if (!isCommitRangeList(ranges)) return null;
+    const sameRound = tasks.every(({ status }, index) => {
+        const saved = blocks[index]?.implement_resume;
+        const round = implementResumeRound(status);
+        return saved?.session_id === sessionId &&
+            saved.reroute_count === round.reroute_count &&
+            saved.code_review_iterations === round.code_review_iterations &&
+            saved.code_review_preflight_rejections === round.code_review_preflight_rejections &&
+            isCommitRangeList(saved.commit_ranges) && saved.commit_ranges.length === ranges.length &&
+            saved.commit_ranges.every((range, i) => range.start === ranges[i].start && range.stop === ranges[i].stop);
+    });
+    if (!sameRound) return null;
+    return ranges.filter(({ start, stop }) =>
+        isAncestorCommit(start, stop, activeCwd) && isAncestorCommit(stop, currentHead, activeCwd),
+    );
+}
+
+function collectContinuedImplementChanges(
+    cwd: string, startHead: string, interruptedRanges: readonly ImplementCommitRange[],
+): ReturnType<typeof collectImplementChangeSet> {
+    const current = collectImplementChangeSet(cwd, { kind: 'session', fromSha: startHead });
+    if (!current.ok || interruptedRanges.length === 0) return current;
+
+    // The gaps between ranges are operator time. Diff each attempt separately.
+    const interruptedPaths = interruptedRanges.flatMap(({ start, stop }) => getPathsInRange(`${start}..${stop}`, cwd) ?? []);
+    return { ...current, paths: [...new Set([...current.paths, ...interruptedPaths])].sort() };
+}
+
+function isMeaningfulRevisionChange(file: string): boolean {
+    return !file.startsWith('tasks/') || file.endsWith('/handoff.md') || file.endsWith('/notes.md');
 }
 
 export async function runImplementPhase(
@@ -259,22 +412,36 @@ export async function runImplementPhase(
     info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? ' bundle' : ''}${phaseLabel})`);
     for (const t of tasks) taskPhase(t.taskId, 'implement', 'in_progress');
 
-    const isParkResume = RESUMES_PARKED_IMPLEMENT[snapshot.provider] && resumeId !== null && !isRevision && !isRerouted && tasks.some(t => t.status.phases.implement?.status === 'blocked');
+    const latestImplementBlocks = tasks.map(({ status }) =>
+        status.escalations?.filter(entry => entry.phase === 'implement').at(-1),
+    );
+    const resumesUsageLimit = backend.id === 'codex' && tasks.every(({ status }, index) => {
+        const phaseStatus = status.phases.implement?.status;
+        return latestImplementBlocks[index]?.usage_limit === true && (phaseStatus === 'blocked' || phaseStatus === 'in_progress');
+    });
+    const isParkResume = resumeId !== null && !isRevision && !isRerouted &&
+        (resumesUsageLimit || (RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some(t => t.status.phases.implement?.status === 'blocked')));
     const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
     // Only pass a resumeId when we're deliberately continuing an implement session.
     // A stored codex session from spec_review (full-tier tasks) must not bleed into
     // implement: that session's project root is REPO_ROOT, not the worktree, so Codex
     // file ops would land in the wrong tree.
     const shouldResume = isRevision || isRerouted || isResume || isParkResume;
-    const implementPrompt = isRevision
+    const storedResumeId = shouldResume ? resumeId : null;
+    const launchResumeId = backend.id === 'codex' ? codexLaunchResumeId(storedResumeId, interactive) : storedResumeId;
+    const isInteractiveContinuation = interactive && resumesUsageLimit && resumeId !== null;
+    let implementPrompt = isRevision
         ? promptImplementRevisions(snapshot, affectedFiles, baseBranch)
         : isRerouted
-            ? promptImplementReroute(snapshot, resumeId !== null, affectedFiles, baseBranch)
+            ? promptImplementReroute(snapshot, launchResumeId !== null, affectedFiles, baseBranch, isInteractiveContinuation)
             : isParkResume
                 ? promptImplementParkResume(snapshot, affectedFiles, baseBranch)
                 : isResume
                     ? promptImplementResume(snapshot)
                     : promptImplement(snapshot, 'fresh', affectedFiles, baseBranch);
+    if (isInteractiveContinuation && (isRevision || isRerouted)) {
+        implementPrompt = promptImplementParkResume(snapshot, affectedFiles, baseBranch, implementPrompt);
+    }
     const gated: ChangeGateTask[] = [];
     if (!isRevision) {
         for (const { taskId, status } of tasks) {
@@ -290,32 +457,40 @@ export async function runImplementPhase(
             if (affected.length > 0) gated.push({ taskId, affected });
         }
     }
-    const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit('HEAD', activeCwd) : null;
-    const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
+    const preSessionHead = backend.id === 'codex' || (isRerouted && gated.length > 0)
+        ? resolveCommit('HEAD', activeCwd) : null;
+    const interruptedRanges = (isRevision || isRerouted) && resumesUsageLimit && resumeId && preSessionHead
+        ? usageLimitContinuationRanges(tasks, latestImplementBlocks, resumeId, activeCwd, preSessionHead)
+        : null;
+    const implementAttempt = backend.id === 'codex' && preSessionHead
+        ? { cwd: activeCwd, startHead: preSessionHead, interruptedRanges: interruptedRanges ?? [] }
+        : undefined;
+    const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: launchResumeId, metricsContext: {
             taskId: taskIds.join('+'),
             phase: 'implement',
             iteration: tasks[0].iterations_current_loop,
             activeCwd,
         }, cwd: activeCwd, wrapForResume: !isRerouted });
 
+    if (result.usageLimit && result.failureMessage && !implementPhaseComplete(taskIds)) {
+        throw usageLimitError('implement', result.failureMessage, result.sessionId ?? launchResumeId, implementAttempt);
+    }
+
     if (!isRevision) {
         enforceImplementChangeGate({
             tasks, taskIds, gated, pass: isRerouted ? 'reroute' : 'first', activeCwd, baseBranch,
-            preSessionHead, backendName: backend.displayName, result,
+            preSessionHead, interruptedRanges: interruptedRanges ?? [], backendName: backend.displayName, result,
         });
     }
 
     if (isRevision) {
-        const dirtyResult = gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');
-        const meaningfulChanges = dirtyResult.ok
-            ? [...parsePorcelain(dirtyResult.stdout)].filter(f => {
-                if (!f.startsWith('tasks/')) return true;
-                if (f.endsWith('/handoff.md')) return true;
-                if (f.endsWith('/notes.md')) return true;
-                return false;
-            })
-            : ['<git-status-failed>'];
-        if (dirtyResult.ok && meaningfulChanges.length === 0) {
+        const continued = interruptedRanges && preSessionHead
+            ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges)
+            : null;
+        const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');
+        const changedPaths = continued?.ok ? continued.paths
+            : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+        if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
             warn('');
             warn(`⚠️  ${backend.displayName} revision iteration produced no source-file changes.`);
             warn(`    This is the resumed-session hallucination signature: ${backend.displayName} believed`);
@@ -329,11 +504,19 @@ export async function runImplementPhase(
                     writeStatus(taskId, s);
                 }
             }
+            const report = result.failureMessage
+                ? ` ${backend.displayName} reported: ${endSentence(result.failureMessage)}`
+                : '';
+            if (report) warn(report.trim());
             autoBlockPhase(taskIds, 'implement', tasks[0].iterations_current_loop + 1,
-                `Revision iteration produced no source-file diff — ${backend.displayName} resumed-session hallucination signature. Stored session cleared. Re-run pipeline for a fresh attempt, or apply the fix inline.`);
+                `Revision iteration produced no source-file diff — ${backend.displayName} resumed-session hallucination signature. Stored session cleared. Re-run pipeline for a fresh attempt, or apply the fix inline.${report}`);
             process.exit(2);
         }
     }
 
-    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+    return {
+        agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
+        ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+        ...(implementAttempt ? { implementAttempt } : {}),
+    };
 }
