@@ -6,7 +6,7 @@
 
 Code review is synthesized by a foreman from its lenses: an anchored Claude lens that applies the Stage 1 / Stage 2 charter below and a cold-Claude lens that reads only the diff. In mixed and Gemini modes a third lens (cold-Codex or cold-Gemini), pre-obtained by the orchestrator as an unanchored diff review from a different model family, joins them; Claude mode has the anchored and cold-Claude lenses only. The foreman writes this single consolidated artifact and verdict.
 
-The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change.
+The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change. Only when the reviewer's instructions allow carrying test gaps, Stage 2 still runs and a round with only test gaps marks Stage 1 Pass.
 
 **Scope:** Full — base `<baseBranch>` — reason: Round 1 (initial review)
 
@@ -20,7 +20,7 @@ Did the implementer's `handoff.md` pass all applicable checks?
 - [ ] All checks required by the spec's "Validation Required" section were run
 - [ ] No required checks were skipped without justification
 - [ ] Red-first evidence recorded for each red-first AC (Red-First Evidence row against pre-fix code, a [wrong-premise] Blocker, or the environment-bound escape's outcome)
-- [ ] Self-Check evidence in the effective record is not contradicted by the diff
+- [ ] Self-Check evidence in the effective record is not contradicted by the diff. Only when the reviewer's instructions allow carrying test gaps, a contradicted Test integrity row carried as a test gap does not fail this check; contradicted Restatement sweep and Sibling parity rows still do.
 
 ### Acceptance Criteria Check
 
@@ -42,7 +42,7 @@ Cross-reference **every** AC from the spec. Missing an AC from this table is its
 - [ ] **Pass** — proceed to Stage 2
 - [ ] **Fail** — skip Stage 2, final verdict below is `Changes requested`
 
-> If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch.
+> If Stage 1 fails: summarize the gaps above, mark Stage 2 as "Not run — Stage 1 failed," and stop. The implementer will re-implement; re-review runs both stages from scratch. Only when the reviewer's instructions allow carrying test gaps, Stage 2 still runs, and a round with only test gaps marks Stage 1 Pass.
 
 ## Stage 2 — Code Quality (only if Stage 1 passed)
 
@@ -130,5 +130,5 @@ Re-fill this table with every AC from spec.md against the latest code. Earlier A
 - [ ] Changes requested
 - [ ] Spec gap
 
-> Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring.
+> Round 3+: findings must be `correctness bug` or `spec gap` only — no `optional cleanup/nit` and no wording-only changes. We are tightening, not exploring. Only when the reviewer's instructions allow carrying test gaps, carried test gaps stay listed, and other test problems still count as correctness bugs.
 -->

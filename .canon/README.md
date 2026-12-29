@@ -63,6 +63,16 @@ Codex resolution. Plain `--ship` and Gemini runs skip it. See "Codex settings" i
 
 Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-helium` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
 
+The optional `code_review.test_findings` setting accepts `"block"` (default) or
+`"carry"`. Carry applies only when no task in the run is delicate; one delicate
+bundle member keeps the whole bundle strict. The main checkout's copy is read at
+startup and each code review round in all providers; task worktree copies have
+no effect. Plain `--ship` skips it. Failed or skipped required checks, uncertain
+or incorrect product behavior, missing required red-first evidence, weakened
+existing tests, test-only deliverables and out-of-scope edits still block. See
+the canon-ai README's code review settings section for the full rules. Malformed
+main-checkout config JSON stops startup in every provider.
+
 ```json
 {
   "docs_freshness": {
@@ -72,6 +82,7 @@ Gemini validates the optional `agy` section in the main checkout. Defaults are `
   },
   "ship": { "merge_method": "rebase" },
   "codex": { "implement_effort": { "S": "medium" } },
-  "agy": { "models": { "strong": "gemini-helium" } }
+  "agy": { "models": { "strong": "gemini-helium" } },
+  "code_review": { "test_findings": "block" }
 }
 ```

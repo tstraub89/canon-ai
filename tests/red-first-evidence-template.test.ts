@@ -34,6 +34,18 @@ void test('anchored charter checks red-first evidence and review template gates 
     assert.match(review, /^- \[ \].*red-first evidence/im);
 });
 
+void test('anchored charter and review template qualify failed Stage 1 carrying behavior', () => {
+    const charter = read('.claude/agents/code-review-anchored.md');
+    assert.match(charter, /If Stage 1 fails, list the gaps and do not run Stage 2, unless the foreman's instructions for this round ask you to run Stage 2 anyway/);
+    assert.match(charter, /## When the foreman asks for Stage 2 after a failed Stage 1/);
+    assert.match(charter, /for each test problem in either stage say whether the product behavior is correct with a product-code `file:line`/);
+    assert.match(charter, /When asked, include `STAGE_2_FINDINGS` \(or `\(none\)`\)/);
+    const review = read('.canon/templates/review.md');
+    assert.match(review, /Only when the reviewer's instructions allow carrying test gaps/);
+    assert.match(review, /contradicted Test integrity row carried as a test gap does not fail this check/);
+    assert.match(review, /carried test gaps stay listed, and other test problems still count as correctness bugs/);
+});
+
 
 void test('handoff Self-Check template defines all baseline rows and whole-branch iteration supersession', () => {
     const handoff = read('.canon/templates/handoff.md');

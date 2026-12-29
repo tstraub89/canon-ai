@@ -191,7 +191,7 @@ canon task new my-first-feature "Short description"
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your environment — it checks Node (24.x or 26.x; warns on other majors >= 24), git, and Claude Code versions, allowlist coverage, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local Claude settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon (see Discovery nudge below) alongside the installed templates, skills and `.canon/version`, plus the agy binary, the `agy` config section and the model catalog in Gemini mode, or Codex CLI presence, codex project trust, and the Linux Codex sandbox network check when `CANON_PROVIDER` is `mixed`, empty, or unset. Doctor checks that environment setting, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
+Run `canon doctor` after install to verify your environment — it checks Node (24.x or 26.x; warns on other majors >= 24), git, and Claude Code versions, allowlist coverage, the `.canon/config.json` docs-freshness and code-review sections, and outside Gemini mode its Codex config section, that any local Claude settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon (see Discovery nudge below) alongside the installed templates, skills and `.canon/version`, plus the agy binary, the `agy` config section and the model catalog in Gemini mode, or Codex CLI presence, codex project trust, and the Linux Codex sandbox network check when `CANON_PROVIDER` is `mixed`, empty, or unset. Doctor checks that environment setting, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
 
 ### Discovery nudge (recommended)
 
@@ -347,7 +347,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | Command | What it does |
 |---|---|
 | `canon init` | Install canon into the current repo. Refuses symlinks at destination files or parent directories; replace them with regular files/directories first. |
-| `canon doctor` | Verify environment and canon setup — Node (24.x or 26.x; warns on other majors >= 24), git, Claude Code (≥ 2.1.72), Codex CLI presence, codex project trust, and the Linux Codex sandbox network check (when `CANON_PROVIDER` is `mixed`, empty, or unset), agy, the `agy` config section and the model catalog (Gemini provider), recommended-permission coverage, guard-hook registration, the `.canon/config.json` docs-freshness section and, outside Gemini mode, its Codex config section, that any local settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon alongside the installed templates, skills and `.canon/version`. |
+| `canon doctor` | Verify environment and canon setup — Node (24.x or 26.x; warns on other majors >= 24), git, Claude Code (≥ 2.1.72), Codex CLI presence, codex project trust, and the Linux Codex sandbox network check (when `CANON_PROVIDER` is `mixed`, empty, or unset), agy, the `agy` config section and the model catalog (Gemini provider), recommended-permission coverage, guard-hook registration, the `.canon/config.json` docs-freshness and code-review sections and, outside Gemini mode, its Codex config section, that any local settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon alongside the installed templates, skills and `.canon/version`. |
 | `canon completion <shell>` | Print a completion script for bash, zsh, fish, or tcsh; see Shell completion. |
 | `canon task new <id> "Title" [--base <branch>]` | Scaffold a new task from templates |
 | `canon task status <id>` | Show full `status.json` detail for a task. |
@@ -428,7 +428,7 @@ listed in the spec's Affected Files.
 
 `canon init` does not create this file and `canon upgrade` leaves it alone.
 Commit the config before starting worktree-isolated tasks: each worktree reads its
-branch's docs-freshness/ship settings, so uncommitted main-checkout changes are not available there. Canon reads the `codex` and `agy` sections from the main checkout.
+branch's docs-freshness/ship settings, so uncommitted main-checkout changes are not available there. Canon reads the `codex`, `agy` and `code_review` sections from the main checkout.
 Invalid docs-freshness/ship settings stop their consumers, including reroute and ship,
 and fail the docs-freshness check in `canon doctor`. Invalid Codex settings fail the
 separate Codex config check and stop mixed and `claude`-mode runs except plain `--ship`;
@@ -438,6 +438,9 @@ checkout's file, malformed main-checkout JSON also stops mixed worktree-task and
 `claude`-mode runs at startup (Gemini runs through the `agy` section), and in-flight mixed tasks at their next Codex
 resolution. Unknown keys warn. Telemetry files and task-artifact paths cannot be
 configured. Without a config, the default protected set applies.
+Invalid `code_review` settings stop startup (including `--dry-run`) for every
+provider; malformed main-checkout JSON does too. Plain `--ship` skips the
+setting, and `canon doctor` always reports a separate Code review config check.
 
 ### Configuring Gemini models
 
@@ -483,6 +486,28 @@ All keys are optional. Models use env → deprecated env fallback → config →
 Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Main-checkout edits reach the next invocation of an in-flight task. Worktree copies are neither validated nor applied; a non-worktree task's own edits do apply. Invalid values stop startup (including dry-run) or the next Codex lookup after an edit; unknown keys warn once per process. Claude, size and loop-cap lookups do not read this section. Plain `--ship` skips it because it spawns no agent. Claude mode validates it at startup but does not apply it. Gemini runs neither validate nor apply it. Outside Gemini mode, `canon doctor` checks it separately from docs freshness.
 
 Telemetry rows record resolved Effort and end with Health, which reports shell command, empty command and reasoning token counts for non-interactive main sessions. Upgrade refreshes the header and preserves historical rows. See `docs/pipeline-orchestrator.md` §"Codex settings" for details.
+
+### Configuring code review test findings
+
+Set code_review.test_findings in `.canon/config.json` to `"block"` (default)
+or `"carry"`:
+
+```json
+{
+  "code_review": { "test_findings": "carry" }
+}
+```
+
+With `carry`, the foreman may send confirmed test-only gaps to QA follow-ups.
+The main checkout's setting is validated at startup and read again at each code
+review round in mixed, Claude and Gemini providers; worktree copies have no
+effect. Plain `--ship` skips it. If any task in a run is delicate, including one
+member of a bundle, the effective mode is `block`. Failed, skipped or
+unpassable required checks; incorrect or unconfirmed product behavior; missing
+required red-first evidence; removed, skipped or loosened existing tests;
+test-only deliverables; and out-of-scope edits that need reverting still block.
+If any task has a code bug or spec gap, no test gap is carried in the run.
+`canon doctor` reports this section separately in every provider.
 
 ## Architecture: two layers
 

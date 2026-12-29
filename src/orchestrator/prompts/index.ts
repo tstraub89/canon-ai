@@ -698,6 +698,7 @@ export function promptCodeReview(
     scopeInfo: CodeReviewScopeForPrompt | null = null,
     outOfScopeFiles: readonly string[] = [],
     pin: PinnedReviewRound | null = null,
+    carryTestGaps = false,
 ): string {
     if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error('gemini code_review prompts need the pinned head SHA');
     const { tasks } = state;
@@ -731,7 +732,7 @@ export function promptCodeReview(
             `- \`${t.taskId}\` -> read the Iteration ${priorIteration} section of \`tasks/${t.taskId}/handoff.md\` that addresses review round ${priorIteration}`
         ).join('\n');
     const tightenLine = roundN >= 3
-        ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses — they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.`
+        ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses — they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.${carryTestGaps ? ' Test gaps are not nits: keep every `test-gap` finding and record it under "Test Gaps Carried to QA". A test problem that is not a test gap is a `code-bug` and still drives the verdict.' : ''}`
         : '';
 
     return render('code-review-foreman.md', {
@@ -751,6 +752,7 @@ export function promptCodeReview(
         priorIteration,
         maxIter,
         tightenLine,
+        carryTestGaps,
         ...diffView,
         isDeltaScope,
         scopeWord: isDeltaScope ? 'Delta' : 'Full',

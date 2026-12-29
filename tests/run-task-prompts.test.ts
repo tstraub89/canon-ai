@@ -832,6 +832,37 @@ void test('promptCodeReview_round1', () => {
     recordOrAssert('promptCodeReview_round1', actual);
 });
 
+void test('carrying code-review test gaps is opt-in and has provider and round goldens', () => {
+    const gemini = (state: PipelineState): PipelineState => ({ ...state, provider: 'gemini' });
+    const claude = (state: PipelineState): PipelineState => ({ ...state, provider: 'claude' });
+    const carryRounds = {
+        promptCodeReview_carry_round1: promptCodeReview(baseState, 'main', null, null, null, [], null, true),
+        promptCodeReview_carry_round3: promptCodeReview(codeReviewRoundNState, 'main', null, null, null, [], null, true),
+        claude_code_review_carry_round1: promptCodeReview(claude(baseState), 'main', null, null, null, [], null, true),
+        gemini_code_review_carry_round1: promptCodeReview(gemini(baseState), 'main', null, 'No findings.', null, [], AGY_PIN, true),
+    };
+    for (const [key, prompt] of Object.entries(carryRounds)) {
+        recordOrAssert(key, normalize(prompt));
+        assert.match(prompt, /`test-gap`/);
+        assert.match(prompt, /A required check failed, was not run, or can't pass/);
+        assert.match(prompt, /Fixing it needs changes only in test code/);
+        assert.match(prompt, /confirmed from the product code.*file:line/);
+        assert.match(prompt, /covered product behavior is wrong or can't be confirmed/);
+        assert.match(prompt, /mock or fixture that differs from the real dependency/);
+        assert.match(prompt, /Red-first evidence.*missing or invalid/);
+        assert.match(prompt, /change removed, skipped or loosened an existing test or assertion/);
+        assert.match(prompt, /deliverable is the tests themselves/);
+        assert.match(prompt, /outside the spec's scope was changed and has to be reverted/);
+        assert.match(prompt, /A test problem that isn't a test gap is a `code-bug` in every round/);
+        assert.match(prompt, /Only `test-gap` findings, with or without nits/);
+        assert.match(prompt, /Stage 2.*even if Stage 1 fails/);
+        assert.match(prompt, /Test Gaps Carried to QA/);
+        assert.doesNotMatch(prompt, /Test-integrity findings are always code-bugs\./);
+        assert.doesNotMatch(prompt, /or test integrity is compromised/);
+    }
+    assert.doesNotMatch(promptCodeReview(baseState), /`test-gap`|Test Gaps Carried to QA/);
+});
+
 void test('rendered code-review foreman requires quoted citations to match exact headings', () => {
     const output = promptCodeReview(baseState);
     assert.match(output, /When you cite a section of a Markdown doc with the quoted form `§"…"`, the quoted text must be an exact heading in that file\./);
@@ -1146,6 +1177,17 @@ void test('promptQa names the Follow-ups section and its post-ship and nit value
     assert.match(prompt, /## Follow-ups/);
     assert.match(prompt, /`post-ship`/);
     assert.match(prompt, /`nit`/);
+});
+
+void test('promptQa maps carried test gaps to risk follow-ups without counting their ACs as dropped', () => {
+    const prompt = promptQa(baseState);
+    assert.match(prompt, /final review round.*last `## Round N` section.*Test Gaps Carried to QA/);
+    assert.match(prompt, /one `risk` row per gap, Tracked `untracked`, with text starting `Test gap:`/);
+    assert.match(prompt, /Do not also list its Partial acceptance criterion as `scope`/);
+    assert.match(prompt, /Do not write or edit tests for these rows/);
+    assert.match(prompt, /If the heading is absent, skip this/);
+    assert.match(prompt, /except one that is Partial only because of a carried test gap/);
+    assert.match(prompt, /does not count as dropped/);
 });
 
 void test('promptQa renders each task’s own lessons fragment and combined buffer count', () => {
