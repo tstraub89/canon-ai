@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseCodexSection, loadCodexSection, DEFAULT_PROTECTED_DOCS, loadDocsFreshnessConfig, matchesDocsGlob, parseDocsFreshnessConfig, resolveDocsFreshness, type DocsFreshnessConfig } from '../src/orchestrator/docs-freshness.js';
+import { parseCodexSection, loadCodexSection, parseCodeReviewSection, loadCodeReviewSection, DEFAULT_PROTECTED_DOCS, loadDocsFreshnessConfig, matchesDocsGlob, parseDocsFreshnessConfig, resolveDocsFreshness, type DocsFreshnessConfig } from '../src/orchestrator/docs-freshness.js';
 
 void test('defaults and replacement protected sets', () => {
     const defaults = resolveDocsFreshness(null, []);
@@ -15,6 +15,52 @@ void test('defaults and replacement protected sets', () => {
     assert.deepEqual(defaults.promptFlagged, []);
     assert.deepEqual(resolveDocsFreshness({ protected: [] }, []).configured, []);
     assert.deepEqual(resolveDocsFreshness({ protected: ['custom.md'] }, []).protected, ['custom.md']);
+});
+
+void test('code review findings config defaults, validates values, and stays known to docs freshness', () => {
+    for (const input of ['{}', '{"code_review":{}}', '{"code_review":{"typo":true}}']) {
+        const loaded = parseCodeReviewSection(input);
+        assert.equal(loaded.ok, true);
+        if (loaded.ok) assert.equal(loaded.section.testFindings, undefined);
+    }
+    for (const mode of ['block', 'carry']) {
+        const loaded = parseCodeReviewSection(JSON.stringify({ code_review: { test_findings: mode } }));
+        assert.equal(loaded.ok, true);
+        if (loaded.ok) assert.equal(loaded.section.testFindings, mode);
+    }
+    for (const section of [null, [], 'x']) {
+        const loaded = parseCodeReviewSection(JSON.stringify({ code_review: section }));
+        assert.equal(loaded.ok, false);
+        if (!loaded.ok) assert.match(loaded.message, /code_review.*block.*carry.*received/);
+    }
+    for (const mode of [null, true, '', 'Carry', 7]) {
+        const loaded = parseCodeReviewSection(JSON.stringify({ code_review: { test_findings: mode } }));
+        assert.equal(loaded.ok, false);
+        if (!loaded.ok) {
+            assert.match(loaded.message, /code_review\.test_findings/);
+            assert.ok(loaded.message.includes(JSON.stringify(mode)));
+            assert.match(loaded.message, /"block" or "carry"/);
+        }
+    }
+    const unknown = parseCodeReviewSection('{"code_review":{"typo":true}}');
+    assert.equal(unknown.ok && unknown.unknownKeys[0], 'code_review.typo');
+    const docs = parseDocsFreshnessConfig('{"code_review":{"test_findings":"invalid"}}');
+    assert.equal(docs.ok, true);
+    if (docs.ok) assert.deepEqual(docs.unknownKeys, []);
+    assert.equal(parseCodeReviewSection('{').ok, false);
+});
+
+void test('code review config loader distinguishes missing file and unreadable path', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-code-review-config-'));
+    try {
+        const absent = loadCodeReviewSection(dir);
+        assert.equal(absent.ok && absent.source, 'defaults');
+        fs.mkdirSync(path.join(dir, '.canon'));
+        fs.mkdirSync(path.join(dir, '.canon/config.json'));
+        const unreadable = loadCodeReviewSection(dir);
+        assert.equal(unreadable.ok, false);
+        if (!unreadable.ok) assert.match(unreadable.message, /could not be read/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 const mappedConfig: DocsFreshnessConfig = {

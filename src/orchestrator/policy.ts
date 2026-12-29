@@ -18,7 +18,7 @@ import {
 
 import type { StatusJson, TaskContext } from './types.js';
 import { envModel, parseMaxReviewLoops, REPO_ROOT } from './env.js';
-import { loadAgySection, loadCodexSection, formatUnknownKeysWarning, type CodexSectionConfig } from './docs-freshness.js';
+import { loadAgySection, loadCodexSection, loadCodeReviewSection, formatUnknownKeysWarning, type CodexSectionConfig, type CodeReviewSectionConfig, type TestFindingsMode } from './docs-freshness.js';
 import { die, warn } from './cli.js';
 
 const config = {
@@ -74,6 +74,20 @@ export function requireCodexSection(root = REPO_ROOT): CodexSectionConfig {
         warnedCodexKeys = true;
     }
     return loaded.section;
+}
+let warnedCodeReviewKeys = false;
+export function requireCodeReviewSection(root = REPO_ROOT): CodeReviewSectionConfig {
+    const loaded = loadCodeReviewSection(root);
+    if (!loaded.ok) die(loaded.message);
+    if (loaded.unknownKeys.length && !warnedCodeReviewKeys) {
+        warn(formatUnknownKeysWarning(loaded.unknownKeys));
+        warnedCodeReviewKeys = true;
+    }
+    return loaded.section;
+}
+export function effectiveTestFindings(configured: TestFindingsMode | undefined, delicate: boolean): { mode: TestFindingsMode; delicateOverride: boolean } {
+    const delicateOverride = configured === 'carry' && delicate;
+    return { mode: delicateOverride ? 'block' : configured ?? 'block', delicateOverride };
 }
 export function getCodexConfig(phase: CodexPhase, tasks: readonly TaskContext[], root = REPO_ROOT): CodexModelConfig {
     const section = requireCodexSection(root);

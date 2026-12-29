@@ -69,7 +69,7 @@ If this project registers canon's guard hook, Claude Code also refuses a piped `
 
 ### `canon doctor`
 
-Point-in-time health check. Reports environment and setup checks, config checks (including docs freshness, Codex config for mixed and Claude, and agy config and model catalog for Gemini), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. On Linux, when Codex is required, it also warns if `network_access = true` is missing under `[sandbox_workspace_write]` in `~/.codex/config.toml`; without it, headless Codex implement runs can fail with EPERM when validation spawns Node subprocesses. The setting also enables network access for those runs. Does not block.
+Point-in-time health check. Reports environment and setup checks, config checks (including docs freshness and Code review config in every provider, Codex config for mixed and Claude, and agy config and model catalog for Gemini), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. On Linux, when Codex is required, it also warns if `network_access = true` is missing under `[sandbox_workspace_write]` in `~/.codex/config.toml`; without it, headless Codex implement runs can fail with EPERM when validation spawns Node subprocesses. The setting also enables network access for those runs. Does not block.
 
 Every orchestrator exit writes a final `■ orchestrator exit code=<N> [reason=<reason>] at <timestamp>` line to `.canon-run.log`. A log that ends without this line means the process was killed un-catchably (SIGKILL/OOM) — its absence is itself a diagnostic signal.
 
@@ -268,7 +268,7 @@ canon widens a task's `metrics.md` header the next time it records a row, and `c
 
 `CANON_PROVIDER=mixed|claude|gemini` selects the default for new tasks, `canon init`, and `canon doctor`. Unset or empty means `mixed`; other values are refused, and Codex-only mode is not supported yet. Doctor reports the environment setting it checks, rather than inspecting providers pinned on existing tasks. Claude mode requires Claude Code and git; Codex, its project-trust check, and its Linux sandbox network check are not required.
 
-`canon task new` stamps `status.json.provider`. Existing tasks without the field stay mixed. `canon run` resolves each task's pin once at startup and uses that assignment throughout the process, regardless of later metadata edits. A bundle must have one provider; a mismatch is refused before any phase starts. `canon run --ship` (without `--dry-run`) spawns no agent and does not resolve provider pins, so an invalid pin or mismatched bundle still ships; `--dry-run`, with or without `--ship`, keeps the refusal. `canon doctor` with an invalid `CANON_PROVIDER` reports the failing provider check and skips the Codex dependency, project-trust, and Linux sandbox network checks (Claude Code and Codex config checks still run). Mixed keeps author/reviewer/QA on Claude and spec_reviewer/implementer/cold_reviewer on Codex. Gemini keeps the same Claude roles and assigns the other three to `agy`. Claude assigns every role to Claude.
+`canon task new` stamps `status.json.provider`. Existing tasks without the field stay mixed. `canon run` resolves each task's pin once at startup and uses that assignment throughout the process, regardless of later metadata edits. A bundle must have one provider; a mismatch is refused before any phase starts. `canon run --ship` (without `--dry-run`) spawns no agent and does not resolve provider pins, so an invalid pin or mismatched bundle still ships; `--dry-run`, with or without `--ship`, keeps the refusal. `canon doctor` with an invalid `CANON_PROVIDER` reports the failing provider check and skips the Codex dependency, project-trust, and Linux sandbox network checks (the Claude Code, Codex config and Code review config checks still run). Mixed keeps author/reviewer/QA on Claude and spec_reviewer/implementer/cold_reviewer on Codex. Gemini keeps the same Claude roles and assigns the other three to `agy`. Claude assigns every role to Claude.
 
 Switch an existing task with `canon task set <id> provider <mixed|claude|gemini>`. This clears and reports stored role/legacy session pairs whose backend differs from the new assignment, retaining compatible sessions. It takes effect on the next run and may start fresh over partial work left by the previous backend.
 
@@ -288,6 +288,34 @@ Headless runs, including retries and the cold lens, pin the model and pass `--da
 
 Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode settings. Check that the model shown by agy matches the model canon requested because agy can fall back to another model. A headless run needs a `SUCCESS` result and exit status 0. Fix sign-in or model availability before retrying a failed run. Neon availability and reliability can vary by account. The strong family can be set to `gemini-helium` if needed.
 
+### Code review settings
+
+In the optional `code_review` section of the main checkout's
+.canon/config.json, set `test_findings` to `"block"` (default) or `"carry"`. Canon validates it at
+startup and reads it again at each code review round in mixed, Claude and Gemini
+providers. Task worktree copies have no effect; plain `--ship` neither reads nor
+validates this setting. `canon doctor` always shows a separate **Code review
+config** check.
+
+`carry` applies only when no task in the run is delicate. A bundle with any
+delicate member stays strict. The foreman may carry only test gaps: test-only
+changes needed, with the intended product behavior confirmed from product code
+and cited. These cases still block, even if the fix is test-only:
+
+- A required check failed, was not run, or cannot pass, including a failing,
+  flaky or non-type-checking new test.
+- Product behavior is wrong or cannot be confirmed from code, including a mock
+  or fixture mismatch that could hide a broken feature.
+- Required red-first evidence for a bug fix is missing or invalid.
+- An existing test or assertion was removed, skipped or loosened without
+  authorization in the spec.
+- The handoff's Restatement sweep or Sibling parity row is contradicted by the diff.
+- The deliverable is tests or test tooling alone.
+- An out-of-scope file changed and needs reverting.
+
+If any task in a run has a code bug or spec gap, no test gaps are carried in
+that run. After a later `--reroute`, carried gaps stay out of the implementer's scope
+unless the amendment names them.
 
 ## Claude Model/Effort Matrix
 
@@ -390,7 +418,7 @@ With `"worktree": true` in `status.json` — the scaffolded default from `canon 
 
 **Shared dependency links**: Worktree creation links the root `node_modules` and each eligible npm workspace's installed `node_modules` from the main checkout into the task worktree. Eligible workspaces come from non-negated `workspaces` patterns in the main checkout's `package.json` and must resolve inside both checkouts. A missing or hoisted workspace install is skipped silently; an absent worktree workspace is skipped with an info message; and an unsafe destination is skipped with a warning. A real file or directory at the workspace `node_modules` path is left untouched, while a wrong-target symlink or an uninspectable entry aborts initial setup. On later implement entries, canon repairs only missing workspace links in its registered task worktree; it leaves existing root, workspace, and `.env*` entries untouched.
 
-**Project-level resources**: Task phases run with the active worktree as the agent's working directory, so in-flight source edits live there. Cross-worktree coordination is separate from task-state resolution. Managed docs and docs-freshness/ship settings are read from the active checkout: the worktree for task phases, QA-end and human-review commits, and the main checkout only for `--ship`. Make docs-freshness/ship config or managed-doc edits for an in-flight task in its worktree. Canon reads the `codex` and `agy` sections only from the main checkout at startup and when resolving models for the corresponding backend. The `agy` section applies on Gemini runs, which do not read the `codex` section. Plain `--ship` skips both sections.
+**Project-level resources**: Task phases run with the active worktree as the agent's working directory, so in-flight source edits live there. Cross-worktree coordination is separate from task-state resolution. Managed docs and docs-freshness/ship settings are read from the active checkout: the worktree for task phases, QA-end and human-review commits, and the main checkout only for `--ship`. Make docs-freshness/ship config or managed-doc edits for an in-flight task in its worktree. Canon reads the `codex`, `agy` and `code_review` sections only from the main checkout at startup and when resolving models or beginning a review round. The `agy` section applies on Gemini runs, which do not read the `codex` section. The code-review setting applies in every provider. Plain `--ship` skips all three sections.
 
 **Teardown**: `--ship` calls `git worktree remove --force` *before* archiving the task directory — teardown comes first so the archive write targets the main checkout.
 
@@ -429,7 +457,7 @@ At `human_review` with `--push` or `--pr`, the orchestrator auto-commits a scope
 
 - **`tasks/<id>/`** — task artifacts (spec, plan, handoff, review, done, pr-body, notes).
 - **Telemetry files** (`docs/lessons-learned.md`, `docs/task-quality-log.md`, `docs/pipeline-invocations.md`) — legacy edits remain auto-committed. New task runs write `metrics.md`, `quality-log.md`, and `lessons.md` fragments in each task directory; `--ship` folds them into the shared logs (see the `--ship` sequence under Shipping & Post-Merge Reconciliation). Runtime writes are fail-soft. Missing fragments are a no-op; fold failures abort before archive-state changes. `--pr` warns on shared-log edits because parallel tasks will conflict there. A non-interactive Claude session that spawns sub-agents also writes one `claude:<agent type>` row per top-level sub-agent; duration comes from the harness and tokens from that sub-agent's own transcript (or `-` when unavailable), separate from the session row.
-- **Admitted docs** — `(protected ∪ mapped) − flag_only`, resolved from the project's docs-freshness config (config.json in the .canon directory). The protected set defaults to architecture, codebase-map, patterns, product-context, and decisions; `protected` replaces it. All docs in `paths` values are mapped docs. Admission depends only on config, never on the diff. Affected Files admits protected, mapped, or flag-only docs explicitly assigned to the implementer. **QA-done widening** adds all admitted docs once any task's `qa.status === 'done'`. QA's prompt set is the protected set plus docs mapped from globs matching the task's rename-aware three-dot diff, excluding task artifacts and telemetry. Flag-only docs in that prompt set are reported in done.md's "Docs drift" section instead of edited. QA only corrects stale references; it does not promote lessons into permanent docs. Malformed JSON or invalid docs-freshness/ship settings stop every consumer without falling back to defaults. Run-start validation precedes heartbeat, status changes, reroute, and ship actions; unknown keys warn. Docs freshness and ship settings read the active checkout except `--ship`, which reads the main checkout. Canon validates the `codex` section for mixed and Claude runs and the `agy` section for Gemini runs, both from the main checkout, at startup and when resolving the corresponding backend. Plain `--ship` skips these checks.
+- **Admitted docs** — `(protected ∪ mapped) − flag_only`, resolved from the project's docs-freshness config (config.json in the .canon directory). The protected set defaults to architecture, codebase-map, patterns, product-context, and decisions; `protected` replaces it. All docs in `paths` values are mapped docs. Admission depends only on config, never on the diff. Affected Files admits protected, mapped, or flag-only docs explicitly assigned to the implementer. **QA-done widening** adds all admitted docs once any task's `qa.status === 'done'`. QA's prompt set is the protected set plus docs mapped from globs matching the task's rename-aware three-dot diff, excluding task artifacts and telemetry. Flag-only docs in that prompt set are reported in done.md's "Docs drift" section instead of edited. QA only corrects stale references; it does not promote lessons into permanent docs. Malformed JSON or invalid docs-freshness/ship settings stop every consumer without falling back to defaults. Run-start validation precedes heartbeat, status changes, reroute, and ship actions; unknown keys warn. Docs freshness and ship settings read the active checkout except `--ship`, which reads the main checkout. Canon validates the `codex` section for mixed and Claude runs and the `agy` section for Gemini runs, both from the main checkout, at startup and when resolving the corresponding backend. It validates the `code_review` section from the main checkout at startup and each review round in every provider. Plain `--ship` skips these checks.
 
 The `--pr` creation body resolution order is `CANON_PR_BODY` → populated `tasks/<id>/pr-body.md` (single task only) → repo PR template file → the branch commit-subject list. When an open PR already exists, re-running `--pr` refreshes only its body from non-empty `CANON_PR_BODY` or a populated single-task `tasks/<id>/pr-body.md`, replacing any edits made on GitHub. If neither authoritative source resolves, including bundles, canon leaves the existing body unchanged and reports why; a failed update pins `.pr-number` before the command fails.
 
@@ -585,7 +613,7 @@ The append-don't-rewrite convention is enforced both in the prompts and via a co
 
 The Stage 1 AC table is redone on round 2+. Earlier AC tables were snapshots of earlier code states; a revision can fix a cited finding while regressing an unrelated AC. Every AC appears every round. ACs whose relevant code paths did not change may be marked `Met (unchanged from round N-1)` with a one-line evidence pointer rather than re-derived evidence. Implement-revision prompts are composable: after a code-review loop they point at the new `## Round N-1` of `review.md`.
 
-**Round-3+ tightening.** When the round number reaches 3, the foreman prompt tightens synthesis only: lenses still report everything, but `optional cleanup/nit` and wording-only findings are dropped from the verdict, so only `correctness bug` and `spec gap` drive it. The review template carries the same "tightening, not exploring" note. Without this, round-by-round wording-quibble creep eats the loop budget.
+**Round-3+ tightening.** When the round number reaches 3, the foreman prompt tightens synthesis only: lenses still report everything, but `optional cleanup/nit` and wording-only findings are dropped from the verdict, so only `correctness bug` and `spec gap` drive it. The review template carries the same "tightening, not exploring" note. Without this, round-by-round wording-quibble creep eats the loop budget. Only when the reviewer's instructions allow carrying test gaps, carried test gaps stay listed, and other test problems still count as correctness bugs.
 
 ## Human Reroute
 
