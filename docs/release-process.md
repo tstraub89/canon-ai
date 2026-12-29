@@ -29,7 +29,7 @@ canon task new <id> "Title"
 canon run <id>
 ```
 
-As each task ships (`--ship` squash-merges it to `main`), add its bullet to the **`## [Unreleased]`** block in `CHANGELOG.md` with `/canon-changelog <task-id>` — **single-task append, which works from any branch including `main`** (the skill's `| Any | single task ID |` mode). Do it while the task is fresh, before its `tasks/<id>/done.md` is archived. The in-flight block stays **version-less** (`## [Unreleased]`, Keep-a-Changelog form) — the version isn't decided until you cut, so don't pin it early.
+As each task ships (`--ship` squash-merges it to `main`), add its bullet to the **`## [Unreleased]`** block in `CHANGELOG.md` with `/canon-changelog <task-id>` — **single-task append, which works from any branch including `main`** (the skill's `| Any | single task ID |` mode). Do it while the task is fresh; the skill reads the archived copy in `tasks/_archive/<id>/` after `--ship`. The in-flight block stays **version-less** (`## [Unreleased]`, Keep-a-Changelog form) — the version isn't decided until you cut, so don't pin it early.
 
 > The skill's *empty-sweep* in-progress-append auto-detection is scoped to a release/working branch, not the default branch — so during accumulation on `main` use the per-task `/canon-changelog <task-id>` form above (single-task append, supported on any branch). Finalization happens later on the short-lived release branch (see "Cutting a release"), where the skill's finalize mode applies normally. Closing that gap is not currently tracked.
 
@@ -37,7 +37,7 @@ The version in `package.json` / `.canon/version` / `canon --version` reflects th
 
 ## Cutting a release
 
-When there's enough on `main` to ship, decide the tier (patch / minor / major) per [`decisions.md`](decisions.md) §"Versioning and release policy" — confirm with the product owner for anything but a patch. Before a minor or major, run `/docs-audit` (a canon-ai-local skill) on `main` and land its fixes first. Then make the release commit on a short-lived branch off `main` and PR it:
+When there's enough on `main` to ship, decide the bump tier (patch / minor / major) per [`decisions.md`](decisions.md) §"Versioning and release policy" — confirm with the product owner for anything but a patch. Before a minor or major, run `/docs-audit` (a canon-ai-local skill) on `main` and land its fixes first. Then make the release commit on a short-lived branch off `main` and PR it:
 
 ```bash
 git checkout main && git pull origin main && git status --porcelain

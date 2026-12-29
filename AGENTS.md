@@ -16,7 +16,7 @@ npm run docs-refs-check
 
 `dist/` is committed and CI fails if it differs from `npm run build`; rebuild and commit `dist/` with any `src/` change. `npm run hooks` installs the pre-commit template sync.
 
-`docs/architecture.md` holds the canonical validation and CI commands; run that section before checks. `canon run <id> --pr` opens a draft PR at `human_review`; `canon run <id> --ship` merges the approved PR (or reconciles one merged by hand), then archives the task and cleans up its worktree and branch. Other CLI subcommands: `canon --help`.
+`docs/architecture.md` holds the canonical validation and CI commands; run that section before checks. `canon run <id> --pr` opens a draft PR at `human_review`, or reuses the open one and replaces its body from `CANON_PR_BODY` or a filled-in single-task `pr-body.md`; `canon run <id> --ship` merges the approved PR (or reconciles one merged by hand), then archives the task and cleans up its worktree and branch. Other CLI subcommands: `canon --help`.
 
 ## Adopter Scope
 

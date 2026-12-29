@@ -202,6 +202,7 @@ Spec quality checklist before presenting:
    ```bash
    canon run TASK-ID
    ```
+   Without full-send, the run stops at the human spec gate once the spec reviewer approves. Ask the human to read `spec.md` and `spec-review.md`, including the `Author` rows in *Judgment Calls*, and wait for explicit approval. Then run `canon run TASK-ID` again; the stop has already cleared the gate, so that run goes straight to planning.
 
 **Full-send tasks:** if the task was detected as full-send, invoke the pipeline with `--full-send` instead of the plain run. If the task is delicate, canon refuses `--full-send` without `--force`, so stop and ask before launching: "Delicate + full-send needs your confirmation before I launch with `--force`: canon's review chains still run with the upgraded model, but no human checkpoint exists before the PR opens. Reply 'go'." Launch with `--force` only after an explicit "go". A non-delicate full-send launches without this stop. Launch:
 ```bash

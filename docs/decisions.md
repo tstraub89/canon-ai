@@ -536,15 +536,15 @@ Provider selection and session safety are extended by "Per-task provider pins an
 
 ## Provider-scoped orchestrator cold lens (2026-10)
 
-**What**: The orchestrator's cold-Codex lens and hard-fail rule apply only to `mixed`. In `claude`, the foreman runs its two Claude lenses without an orchestrator cold lens. Every completed review invocation still writes the numbered round record with reviewed SHA, round, scope, base, and reason.
+**What**: The orchestrator's cold lens and hard-fail rule apply to `mixed` (cold-Codex) and `gemini` (cold-Gemini, see "Gemini provider via Antigravity CLI (2026-12)"), not to `claude`. In `claude`, the foreman runs its two Claude lenses without an orchestrator cold lens. Every completed review invocation still writes the numbered round record with reviewed SHA, round, scope, base, and reason.
 
 **Why**: Adding an orchestrator cold-Claude lens would duplicate the foreman's existing cold-Claude lens. Retaining the numbered record supports delta scope on the next round; the neutral record reuses the archive's header format under a lens-neutral filename.
 
-**Rule**: Mixed mode retains its mandatory cold lens and three-input synthesis. Claude mode writes a numbered `review-round-N.md` record with the scope header and no lens findings, removes stale unnumbered `review-cold-codex.md` findings, and synthesizes both Claude lenses under the same adjudication rules. The delta-scope lookup reads both record families so a provider switch between rounds retains delta scope. Each family supplies its newest matching header round; different reviewed SHAs across families force a full review. This narrows the earlier cold-independent-review and cold-Codex decisions to mixed mode.
+**Rule**: Mixed mode retains its mandatory cold lens and three-input synthesis. Claude mode writes a numbered `review-round-N.md` record with the scope header and no lens findings, removes stale unnumbered `review-cold-codex.md` findings, and synthesizes both Claude lenses under the same adjudication rules. The delta-scope lookup reads both record families so a provider switch between rounds retains delta scope. Each family supplies its newest matching header round; different reviewed SHAs across families force a full review. This narrows the earlier cold-independent-review and cold-Codex decisions: cold-Codex runs only in mixed mode.
 
 ## Per-task provider pins and backend-tagged sessions (2026-10)
 
-**What**: `CANON_PROVIDER` selects `mixed` (default) or `claude` when creating tasks and checking environment dependencies. Task creation stamps `status.json.provider`; absent pins mean mixed. A run resolves its bundle's pin once before phases start and refuses different providers in one bundle; `--ship` without `--dry-run` spawns no agent and skips this resolution. `canon task set <id> provider <mixed|claude>` changes the next run's assignment and reports cleared incompatible sessions.
+**What**: `CANON_PROVIDER` selects `mixed` (default), `claude` or `gemini` when creating tasks and checking environment dependencies. Task creation stamps `status.json.provider`; absent pins mean mixed. A run resolves its bundle's pin once before phases start and refuses different providers in one bundle; `--ship` without `--dry-run` spawns no agent and skips this resolution. `canon task set <id> provider <mixed|claude|gemini>` changes the next run's assignment and reports cleared incompatible sessions.
 
 **Why**: A session id belongs to the backend that created it. A provider switch must not resume a Codex id through Claude, and an environment change must not silently reroute an existing task. This replaced the routing foundation's earlier precondition that provider pinning land before role assignments changed.
 
