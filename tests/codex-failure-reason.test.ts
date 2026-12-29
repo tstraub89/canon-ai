@@ -863,3 +863,41 @@ for (const pause of ['unrelated base merge', 'operator commit', 'operator commit
         });
     });
 }
+
+for (const committedEdit of [false, true]) {
+    void test(`continued revision with a visible canon link and ${committedEdit ? 'an interrupted commit proceeds' : 'no edits blocks'}`, () => {
+        withTempDir('revision-visible-link-limit-', dir => {
+            const f = makeImplementGateFixture(dir, undefined, true, { nodeModules: { workspaces: [] } });
+            const id = f.ids[0];
+            setImplementRevision(f);
+            writeValidHandoff(f);
+            f.edit(`tasks/${id}/notes.md`, 'Previous revision notes\n');
+            f.edit(seed, '\nPreviously committed implementation\n');
+            gitIn(f.activeCwd, 'add', 'tasks', seed);
+            gitIn(f.activeCwd, 'commit', '-m', 'prior revision artifacts');
+            const first = f.main([], {
+                ...results(limitResult),
+                ...(committedEdit ? f.script(commitImplementEdit) : {}),
+            });
+            const reason = assertLimitBlock(f, first, 'implement', 1);
+            assert.equal(f.status().escalations?.[0]?.implement_resume?.commit_ranges.length, committedEdit ? 1 : 0);
+            const [, , taskId, ...args] = printedCommand(reason);
+            const next = runMainInline(taskId, [...args, '--step'], {
+                ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
+            }, f.localDir);
+            assert.deepEqual(f.argv()[1]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread'], combinedOutput(next));
+            if (committedEdit) {
+                assert.equal(next.status, 0, combinedOutput(next));
+                assert.match(next.stdout, /Next phase: code_review/);
+                assert.equal(f.status().escalations?.length, 1);
+            } else {
+                assert.equal(next.status, 2, combinedOutput(next));
+                assert.match(next.stderr, /produced no source-file changes/);
+                assert.match(f.status().escalations?.at(-1)?.reason ?? '', /resumed-session hallucination signature/);
+                assert.equal(f.status().phases.implement?.status, 'blocked');
+                assert.equal(f.status().sessions?.implementer, undefined);
+                assert.equal(f.status().sessions?.codex, undefined);
+            }
+        });
+    });
+}

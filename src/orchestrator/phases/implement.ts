@@ -10,11 +10,11 @@ import { getMaxReviewLoops } from '../policy.js';
 import { codexLaunchResumeId } from '../agents/codex.js';
 import { agentBackendFor, type AgentRunResult } from '../agents/backend.js';
 import { promptImplement, promptImplementResume, promptImplementParkResume, promptImplementReroute, promptImplementRevisions } from '../prompts/index.js';
-import { decodePorcelainPath, filterGitIgnoredPaths, getDefaultBaseBranch, gitSafeAt, collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelain, ensureBranch, getPathsInRange, isAncestorCommit, resolveCommit } from '../git.js';
+import { decodePorcelainPath, filterGitIgnoredPaths, getDefaultBaseBranch, gitSafeAt, collectImplementChangeSet, commitTaskArtifactsToBase, getAffectedFiles, getBaseBranch, gitSafeAtRaw, hasUnpushedScaffoldCommits, parsePorcelainEntries, ensureBranch, getPathsInRange, isAncestorCommit, resolveCommit } from '../git.js';
 import { endSentence, usageLimitError } from '../agents/errors.js';
 import { REPO_ROOT } from '../env.js';
 import { formatHealthCell } from '../metrics.js';
-import { getActiveCwd, worktreePath, TASK_ARTIFACT_FILES } from '../worktree.js';
+import { getActiveCwd, worktreePath, TASK_ARTIFACT_FILES, withoutCanonNodeModulesLinks } from '../worktree.js';
 import { autoBlockPhase, clearSessionPair, currentLoopReviewRounds, implementResumeRound, readStatus, storedSessionBackend, taskDirFor, writeStatus } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
 import { isVerdict, type Escalation, type ImplementCommitRange, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
@@ -489,7 +489,9 @@ export async function runImplementPhase(
             : null;
         const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, 'status', '--porcelain=v1', '-uall');
         const changedPaths = continued?.ok ? continued.paths
-            : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+            : dirtyResult?.ok
+                ? withoutCanonNodeModulesLinks(parsePorcelainEntries(dirtyResult.stdout), activeCwd).flatMap(entry => entry.paths)
+                : null;
         if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
             warn('');
             warn(`⚠️  ${backend.displayName} revision iteration produced no source-file changes.`);

@@ -11,6 +11,9 @@ import { parseTable } from '../src/orchestrator/markdown-table.js';
 import type { StatusJson } from '../src/orchestrator/types.js';
 import { extractDoneMdFromStdout, isDoneMdTemplate } from '../src/orchestrator/validation.js';
 import { renderTaskTemplate, resolveTaskTemplateSource } from '../src/task/templates.js';
+import {
+    assertPorcelainShows, gitIn, implementGateSeedFile, makeImplementGateFixture, writeImplementEvidenceFixture,
+} from './run-task-safety-helpers.js';
 
 const WORKSPACE_ROOT = process.cwd();
 const TSX_LOADER = path.join(WORKSPACE_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
@@ -2714,7 +2717,7 @@ void test('task post-merge-sync allows untracked files when in sync with origin'
     });
 });
 
-function runTaskCmd(cwd: string, args: string[], env: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string } {
+function runTaskCmd(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): { status: number | null; stdout: string; stderr: string } {
     const code = [
         `import(${JSON.stringify(path.join(WORKSPACE_ROOT, 'src/task/index.ts'))})`,
         `.then(m => m.taskCmd(${JSON.stringify(args)}))`,
@@ -3297,3 +3300,73 @@ void test('switching mixed to Gemini clears Codex implementation and keeps Claud
         assert.deepEqual(status.session_backends, { reviewer: 'claude' });
     });
 });
+
+function makeAcceptLinkFixture(dir: string, workspaces: readonly string[], committed: boolean) {
+    const f = makeImplementGateFixture(dir, undefined, true, { nodeModules: { workspaces } });
+    const id = f.ids[0];
+    writeImplementEvidenceFixture(f.tasksRoot, id, ['`' + implementGateSeedFile + '`']);
+    if (committed) {
+        f.edit();
+        gitIn(f.activeCwd, 'add', implementGateSeedFile);
+        gitIn(f.activeCwd, 'commit', '-m', 'implement work');
+    }
+    return {
+        ...f,
+        accept: () => runTaskCmd(f.localDir, ['accept', id, 'implement'], {
+            CANON_TASKS_DIR_OVERRIDE: undefined,
+            CANON_WORKTREES_ROOT: f.env.CANON_WORKTREES_ROOT,
+            CANON_SKIP_PHASE_GATE: '1',
+        }),
+    };
+}
+
+for (const scenario of ['root', 'workspace', 'dirty source', 'empty diff']) {
+    void test(`implement accept with a visible canon link and ${scenario}`, () => {
+        withTempDir('task-accept-link-', dir => {
+            const f = makeAcceptLinkFixture(dir, scenario === 'workspace' ? ['packages/x'] : [], scenario !== 'empty diff');
+            if (scenario === 'dirty source') f.edit('src2.txt');
+            const result = f.accept();
+            if (scenario === 'root' || scenario === 'workspace') {
+                assert.equal(result.status, 0, result.stderr);
+                assert.equal(f.status().phases.implement?.operator_accepted, true);
+            } else if (scenario === 'dirty source') {
+                assert.notEqual(result.status, 0);
+                assert.match(result.stderr, /working tree is not clean[\s\S]*\?\? src2\.txt/);
+                assert.doesNotMatch(result.stderr, /node_modules/);
+            } else {
+                assert.notEqual(result.status, 0);
+                assert.match(result.stderr, /is empty — no work has landed/);
+                assert.doesNotMatch(result.stderr, /working tree is not clean|node_modules/);
+            }
+        });
+    });
+}
+
+for (const link of ['node_modules', 'packages/x/node_modules']) {
+    for (const variant of ['wrong-target symlink', 'regular file', 'staged symlink']) {
+        void test(`implement accept refuses a ${variant} at ${link}`, () => {
+            withTempDir('task-accept-altered-link-', dir => {
+                const f = makeAcceptLinkFixture(dir, ['packages/x'], true);
+                const dest = path.join(f.activeCwd, link);
+                const statusLine = `${variant === 'staged symlink' ? 'A ' : '??'} ${link}`;
+                if (variant === 'staged symlink') {
+                    gitIn(f.activeCwd, 'add', '-f', '--', link);
+                } else {
+                    fs.unlinkSync(dest);
+                    if (variant === 'regular file') {
+                        fs.writeFileSync(dest, 'real change');
+                    } else {
+                        const target = path.join(dir, 'other-dependencies');
+                        fs.mkdirSync(target);
+                        fs.symlinkSync(target, dest, 'dir');
+                    }
+                }
+                assertPorcelainShows(f.activeCwd, statusLine);
+                const result = f.accept();
+                assert.notEqual(result.status, 0);
+                assert.match(result.stderr, /working tree is not clean/);
+                assert.ok(result.stderr.split('\n').includes(`    ${statusLine}`), result.stderr);
+            });
+        });
+    }
+}

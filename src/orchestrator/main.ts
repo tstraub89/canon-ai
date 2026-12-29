@@ -448,7 +448,7 @@ function implementAcceptedAtHead(taskIds: readonly string[], cwd: string): boole
     return true;
 }
 
-function operatorAcceptedImplement(taskIds: readonly string[], cwd: string): boolean {
+export function operatorAcceptedImplement(taskIds: readonly string[], cwd: string): boolean {
     if (!implementAcceptedAtHead(taskIds, cwd)) return false;
 
     // Source-tree must be clean (pipeline-owned paths are fine). Skipping
@@ -457,9 +457,8 @@ function operatorAcceptedImplement(taskIds: readonly string[], cwd: string): boo
     const dirty = splitGit.gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-uall');
     if (!dirty.ok) return false;
     if (dirty.stdout.trim() === '') return true;
-    const dirtyPaths = [...splitGit.parsePorcelain(dirty.stdout)];
-    const sourceDirty = dirtyPaths.filter(p => !isPipelineOwnedPath(p, taskIds));
-    return sourceDirty.length === 0;
+    const entries = splitWorktree.withoutCanonNodeModulesLinks(splitGit.parsePorcelainEntries(dirty.stdout), cwd);
+    return entries.every(entry => entry.paths.every(file => isPipelineOwnedPath(file, taskIds)));
 }
 
 type ScopeSnapshot = Map<string, string>;
@@ -666,8 +665,8 @@ export async function retryImplementAutoCommitAtReviewEntry(taskIds: string[], c
 
     const status = splitGit.gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-uall');
     if (!status.ok) return false;
-    const dirty = splitGit.parsePorcelain(status.stdout);
-    if (![...dirty].some(file => handoffFiles.has(file))) return false;
+    const entries = splitWorktree.withoutCanonNodeModulesLinks(splitGit.parsePorcelainEntries(status.stdout), cwd);
+    if (!entries.some(entry => entry.paths.some(file => handoffFiles.has(file)))) return false;
 
     splitCli.info('Retrying the implement auto-commit that did not complete…');
     await fixUpImplementArtifactRefs(taskIds, cwd);
@@ -685,10 +684,14 @@ export function autoCommitCode(taskIds: string[], cwd = REPO_ROOT): void {
     }
 
     const allHandoffFiles = new Set<string>();
+    const listedPaths: Array<{ taskId: string; file: string }> = [];
     const allMalformed: Array<{ taskId: string; cell: string; reason: string }> = [];
     for (const taskId of taskIds) {
         const { files, malformed } = splitValidation.parseHandoffChangesRows(taskId);
-        for (const file of files) allHandoffFiles.add(file);
+        for (const file of files) {
+            allHandoffFiles.add(file);
+            listedPaths.push({ taskId, file });
+        }
         for (const entry of malformed) {
             allMalformed.push({ taskId, cell: entry.cell, reason: entry.reason });
         }
@@ -723,8 +726,9 @@ export function autoCommitCode(taskIds: string[], cwd = REPO_ROOT): void {
         if (!dirtyCheck.ok) {
             splitCli.die(`Auto-commit aborted: handoff.md Changes table empty AND failed to inspect dirty files: ${dirtyCheck.stderr || 'unknown error'}`);
         }
-        const allDirty = [...splitGit.parsePorcelain(dirtyCheck.stdout)];
-        const sourceDirty = allDirty.filter(f => !isPipelineOwnedPath(f, taskIds));
+        const entries = splitWorktree.withoutCanonNodeModulesLinks(splitGit.parsePorcelainEntries(dirtyCheck.stdout), cwd);
+        const allDirty = new Set(entries.flatMap(entry => entry.paths));
+        const sourceDirty = [...allDirty].filter(f => !isPipelineOwnedPath(f, taskIds));
         if (sourceDirty.length > 0) {
             splitCli.die(
                 `Auto-commit aborted: handoff.md Changes table is empty but the working tree has\n` +
@@ -756,7 +760,25 @@ export function autoCommitCode(taskIds: string[], cwd = REPO_ROOT): void {
         return;
     }
 
-    const dirtyFiles = splitGit.parsePorcelain(dirtyResult.stdout);
+    const entries = splitGit.parsePorcelainEntries(dirtyResult.stdout);
+    const workspaceDirs = splitWorktree.workspaceDirsForNodeModulesEntries(entries, { emitWarnings: false });
+    const verifiedLinks = new Set<string>();
+    for (const entry of entries) {
+        const link = splitWorktree.exemptNodeModulesPath(entry, cwd, workspaceDirs);
+        if (link !== null) verifiedLinks.add(splitWorktree.normalizeGitPath(link));
+    }
+
+    const listedLinks = listedPaths.filter(({ file }) => verifiedLinks.has(splitWorktree.normalizeGitPath(file)));
+    if (listedLinks.length > 0) {
+        const lines = listedLinks.map(({ taskId, file }) => `    [${taskId}] ${file}`);
+        splitCli.die(
+            `Auto-commit aborted: handoff.md Changes table lists canon's own node_modules link, which canon never commits.\n` +
+            lines.join('\n') +
+            `\n  Remove each listed link row from the Changes table, or remove the link from a row that lists other files. Then run again.`,
+        );
+    }
+
+    const dirtyFiles = new Set(entries.flatMap(entry => entry.paths));
     const toStage = handoffFiles.filter(f => dirtyFiles.has(f));
     // Gitignored handoff entries — typically build-generated artifacts like
     // `public/sitemap.xml` that Codex legitimately references in the Changes
@@ -920,29 +942,9 @@ function humanReviewAllowedPath(
     return classifyHumanReviewPath(taskIds, affectedManagedDocs, affectedPrefixes, filePath).allowed;
 }
 
-// Porcelain paths arrive decoded from parsePorcelainEntries; only Unicode
-// normalization remains so NFD and NFC spellings compare equal.
-function normalizeGitPath(filePath: string): string {
-    return filePath.normalize('NFC');
-}
-
-function matchesPorcelainPath(actual: string, expected: string): boolean {
-    return normalizeGitPath(actual) === expected.normalize('NFC');
-}
-
-function untrackedPorcelainPath(entry: PorcelainEntry): string | null {
-    if (entry.indexStatus !== '?' || entry.worktreeStatus !== '?') return null;
-    return entry.paths.length === 1 ? entry.paths[0] : null;
-}
-
 function porcelainEntryPaths(entry: PorcelainEntry): string[] {
-    const untrackedPath = untrackedPorcelainPath(entry);
+    const untrackedPath = splitWorktree.untrackedPorcelainPath(entry);
     return untrackedPath === null ? entry.paths : [untrackedPath];
-}
-
-function isNodeModulesEntryPath(filePath: string): boolean {
-    const segments = normalizeGitPath(filePath).split('/');
-    return segments[segments.length - 1] === 'node_modules';
 }
 
 type HumanReviewPathDecision = {
@@ -956,9 +958,9 @@ function classifyHumanReviewPath(
     affectedPrefixes: ReadonlySet<string>,
     filePath: string,
 ): HumanReviewPathDecision {
-    if (isNodeModulesEntryPath(filePath)) return { allowed: false, stagePath: null };
+    if (splitWorktree.isNodeModulesEntryPath(filePath)) return { allowed: false, stagePath: null };
 
-    const normalizedPath = normalizeGitPath(filePath);
+    const normalizedPath = splitWorktree.normalizeGitPath(filePath);
     for (const taskId of taskIds) {
         const taskPath = `tasks/${taskId}`;
         if (normalizedPath === taskPath || normalizedPath.startsWith(`${taskPath}/`)) {
@@ -981,66 +983,6 @@ function classifyHumanReviewPath(
         }
     }
     return { allowed: false, stagePath: null };
-}
-
-function workspaceDirsForNodeModulesEntries(entries: readonly PorcelainEntry[]): string[] {
-    const hasWorkspaceCandidate = entries.some(entry => {
-        const entryPath = untrackedPorcelainPath(entry);
-        return entryPath !== null && !matchesPorcelainPath(entryPath, 'node_modules') &&
-            isNodeModulesEntryPath(entryPath);
-    });
-    return hasWorkspaceCandidate ? splitWorktree.resolveWorkspaceDirs(REPO_ROOT) : [];
-}
-
-function exemptNodeModulesPath(
-    entry: PorcelainEntry,
-    cwd: string,
-    resolvedWorkspaceDirs?: readonly string[],
-): string | null {
-    // Untracked-only: a staged node_modules (e.g. `git add -f`) is a deliberate
-    // departure from canon's own untracked worktree symlink and must still hit
-    // the normal staged-files safety checks, not be waved through as clean.
-    const entryPath = untrackedPorcelainPath(entry);
-    if (entryPath === null) return null;
-    if (matchesPorcelainPath(entryPath, 'node_modules')) {
-        return splitWorktree.probeNodeModulesEntry(
-            path.join(cwd, entryPath),
-            path.join(REPO_ROOT, entryPath),
-        ).verdict === 'verified-symlink' ? 'node_modules' : null;
-    }
-    if (!isNodeModulesEntryPath(entryPath)) return null;
-
-    let cwdReal: string;
-    let repoRootReal: string;
-    try {
-        cwdReal = fs.realpathSync(cwd);
-        repoRootReal = fs.realpathSync(REPO_ROOT);
-    } catch {
-        return null;
-    }
-    if (cwdReal === repoRootReal) return null;
-
-    const workspaceDirs = resolvedWorkspaceDirs ?? splitWorktree.resolveWorkspaceDirs(REPO_ROOT);
-    for (const workspace of workspaceDirs) {
-        const resolvedDestination = splitWorktree.resolveContainedPath(path.join(cwd, workspace), cwd);
-        if (resolvedDestination === null) continue;
-        const relativeDestination = path.relative(cwdReal, resolvedDestination).split(path.sep).join('/');
-        const expectedEntryPath = `${relativeDestination}/node_modules`;
-        if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
-        return splitWorktree.probeNodeModulesEntry(
-            path.join(resolvedDestination, 'node_modules'),
-            path.join(REPO_ROOT, workspace, 'node_modules'),
-        ).verdict === 'verified-symlink' ? expectedEntryPath : null;
-    }
-    return null;
-}
-
-export function isExemptNodeModulesEntry(
-    entry: PorcelainEntry,
-    cwd: string,
-    resolvedWorkspaceDirs?: readonly string[],
-): boolean {
-    return exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) !== null;
 }
 
 /**
@@ -1173,12 +1115,12 @@ export function commitQaArtifacts(taskIds: string[], cwd: string): void {
 
     const dirtyEntries = splitGit.parsePorcelainEntries(dirtyResult.stdout);
     if (dirtyEntries.length === 0) return;
-    const workspaceDirs = workspaceDirsForNodeModulesEntries(dirtyEntries);
+    const workspaceDirs = splitWorktree.workspaceDirsForNodeModulesEntries(dirtyEntries);
 
     const exemptNodeModulesPaths = new Set<string>();
     const unexpected: PorcelainEntry[] = [];
     for (const entry of dirtyEntries) {
-        const exemptPath = exemptNodeModulesPath(entry, cwd, workspaceDirs);
+        const exemptPath = splitWorktree.exemptNodeModulesPath(entry, cwd, workspaceDirs);
         if (exemptPath !== null) {
             exemptNodeModulesPaths.add(exemptPath);
             continue;
@@ -1657,11 +1599,11 @@ export function commitHumanReviewFiles(taskIds: string[], cwd: string, createPR:
     }
 
     const allDirtyEntries = splitGit.parsePorcelainEntries(dirtyResult.stdout);
-    const workspaceDirs = workspaceDirsForNodeModulesEntries(allDirtyEntries);
+    const workspaceDirs = splitWorktree.workspaceDirsForNodeModulesEntries(allDirtyEntries);
     const exemptNodeModulesPaths = new Set<string>();
     const dirtyEntries: PorcelainEntry[] = [];
     for (const entry of allDirtyEntries) {
-        const exemptPath = exemptNodeModulesPath(entry, cwd, workspaceDirs);
+        const exemptPath = splitWorktree.exemptNodeModulesPath(entry, cwd, workspaceDirs);
         if (exemptPath === null) {
             dirtyEntries.push(entry);
         } else {
@@ -2484,7 +2426,7 @@ export function classifyAndPreserveSharedDocDirt(): PreservedTelemetryEntry[] {
     for (const entry of splitGit.parsePorcelainEntries(statusResult.stdout)) {
         const code = entry.indexStatus + entry.worktreeStatus;
         for (const entryPath of entry.paths) {
-            porcelainByPath.set(normalizeGitPath(entryPath), code);
+            porcelainByPath.set(splitWorktree.normalizeGitPath(entryPath), code);
         }
     }
 
@@ -2503,7 +2445,7 @@ export function classifyAndPreserveSharedDocDirt(): PreservedTelemetryEntry[] {
             const relPath = records[index + 1];
             const match = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z][0-9]*$/.exec(header);
             if (!match || !relPath) { modeProbeValid = false; break; }
-            if (match[1] !== match[2]) modeByPath.set(normalizeGitPath(relPath), 'changed');
+            if (match[1] !== match[2]) modeByPath.set(splitWorktree.normalizeGitPath(relPath), 'changed');
         }
     }
 
@@ -2917,7 +2859,7 @@ function checkUnarchivedShipEdits(taskId: string, cwd: string, exempt: ReadonlyS
 }
 
 function isShipWorktreeEnvLink(entry: PorcelainEntry, cwd: string): boolean {
-    const rel = untrackedPorcelainPath(entry);
+    const rel = splitWorktree.untrackedPorcelainPath(entry);
     if (!rel || !rel.startsWith('.env') || rel.includes('/')) return false;
     try {
         const link = path.join(cwd, rel);
@@ -2929,9 +2871,9 @@ function isShipWorktreeEnvLink(entry: PorcelainEntry, cwd: string): boolean {
 }
 
 function exemptShipPaths(entries: readonly PorcelainEntry[], cwd: string): Set<string> {
-    const workspaceDirs = workspaceDirsForNodeModulesEntries(entries);
+    const workspaceDirs = splitWorktree.workspaceDirsForNodeModulesEntries(entries);
     return new Set(entries.filter(entry =>
-        exemptNodeModulesPath(entry, cwd, workspaceDirs) || isShipWorktreeEnvLink(entry, cwd)).flatMap(entry => entry.paths));
+        splitWorktree.exemptNodeModulesPath(entry, cwd, workspaceDirs) || isShipWorktreeEnvLink(entry, cwd)).flatMap(entry => entry.paths));
 }
 
 function shipAdditionObstruction(rel: string, removals: ReadonlySet<string>): string | null | undefined {

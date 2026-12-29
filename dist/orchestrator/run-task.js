@@ -1946,7 +1946,8 @@ function collectImplementChangeSet(cwd, source) {
   const status = gitSafeAtRaw(cwd, "status", "--porcelain=v1", "-uall");
   if (!status.ok) return { ok: false, detail: status.stderr || "git status failed" };
   try {
-    const uncommitted = [...parsePorcelain(status.stdout)].sort();
+    const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(status.stdout), cwd);
+    const uncommitted = [...new Set(entries.flatMap((entry) => entry.paths))].sort();
     const paths = [.../* @__PURE__ */ new Set([...diff.files, ...uncommitted])].sort();
     return { ok: true, paths, uncommitted, committed: diff.files };
   } catch (error) {
@@ -2194,6 +2195,67 @@ function probeNodeModulesEntry(candidatePath, expectedTargetPath) {
   const expectedTarget = realpathOrNull(expectedTargetPath);
   const verdict = classifyNodeModulesLinkFromData({ lstatKind, resolvedTarget, expectedTarget });
   return { verdict, lstatKind, resolvedTarget };
+}
+function normalizeGitPath(filePath) {
+  return filePath.normalize("NFC");
+}
+function matchesPorcelainPath(actual, expected) {
+  return normalizeGitPath(actual) === expected.normalize("NFC");
+}
+function untrackedPorcelainPath(entry) {
+  if (entry.indexStatus !== "?" || entry.worktreeStatus !== "?") return null;
+  return entry.paths.length === 1 ? entry.paths[0] : null;
+}
+function isNodeModulesEntryPath(filePath) {
+  const segments = normalizeGitPath(filePath).split("/");
+  return segments[segments.length - 1] === "node_modules";
+}
+function workspaceDirsForNodeModulesEntries(entries, options = {}) {
+  const hasWorkspaceCandidate = entries.some((entry) => {
+    const entryPath = untrackedPorcelainPath(entry);
+    return entryPath !== null && !matchesPorcelainPath(entryPath, "node_modules") && isNodeModulesEntryPath(entryPath);
+  });
+  return hasWorkspaceCandidate ? resolveWorkspaceDirs(REPO_ROOT, options) : [];
+}
+function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
+  const entryPath = untrackedPorcelainPath(entry);
+  if (entryPath === null) return null;
+  if (matchesPorcelainPath(entryPath, "node_modules")) {
+    return probeNodeModulesEntry(
+      path6.join(cwd, entryPath),
+      path6.join(REPO_ROOT, entryPath)
+    ).verdict === "verified-symlink" ? "node_modules" : null;
+  }
+  if (!isNodeModulesEntryPath(entryPath)) return null;
+  let cwdReal;
+  let repoRootReal;
+  try {
+    cwdReal = fs7.realpathSync(cwd);
+    repoRootReal = fs7.realpathSync(REPO_ROOT);
+  } catch {
+    return null;
+  }
+  if (cwdReal === repoRootReal) return null;
+  const workspaceDirs = resolvedWorkspaceDirs ?? resolveWorkspaceDirs(REPO_ROOT);
+  for (const workspace of workspaceDirs) {
+    const resolvedDestination = resolveContainedPath(path6.join(cwd, workspace), cwd);
+    if (resolvedDestination === null) continue;
+    const relativeDestination = path6.relative(cwdReal, resolvedDestination).split(path6.sep).join("/");
+    const expectedEntryPath = `${relativeDestination}/node_modules`;
+    if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
+    return probeNodeModulesEntry(
+      path6.join(resolvedDestination, "node_modules"),
+      path6.join(REPO_ROOT, workspace, "node_modules")
+    ).verdict === "verified-symlink" ? expectedEntryPath : null;
+  }
+  return null;
+}
+function isExemptNodeModulesEntry(entry, cwd, resolvedWorkspaceDirs) {
+  return exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) !== null;
+}
+function withoutCanonNodeModulesLinks(entries, cwd) {
+  const workspaceDirs = workspaceDirsForNodeModulesEntries(entries, { emitWarnings: false });
+  return entries.filter((entry) => !isExemptNodeModulesEntry(entry, cwd, workspaceDirs));
 }
 function ensureWorktree(taskId, branch, startPoint) {
   const pruneResult = gitSafe("worktree", "prune");
@@ -9573,7 +9635,7 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
   if (isRevision) {
     const continued = interruptedRanges && preSessionHead ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges) : null;
     const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
-    const changedPaths = continued?.ok ? continued.paths : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
+    const changedPaths = continued?.ok ? continued.paths : dirtyResult?.ok ? withoutCanonNodeModulesLinks(parsePorcelainEntries(dirtyResult.stdout), activeCwd).flatMap((entry) => entry.paths) : null;
     if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
       warn("");
       warn(`\u26A0\uFE0F  ${backend.displayName} revision iteration produced no source-file changes.`);
@@ -10625,9 +10687,8 @@ function operatorAcceptedImplement(taskIds, cwd) {
   const dirty = gitSafeAtRaw(cwd, "status", "--porcelain=v1", "-uall");
   if (!dirty.ok) return false;
   if (dirty.stdout.trim() === "") return true;
-  const dirtyPaths = [...parsePorcelain(dirty.stdout)];
-  const sourceDirty = dirtyPaths.filter((p) => !isPipelineOwnedPath(p, taskIds));
-  return sourceDirty.length === 0;
+  const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(dirty.stdout), cwd);
+  return entries.every((entry) => entry.paths.every((file) => isPipelineOwnedPath(file, taskIds)));
 }
 function diffScopeSnapshots(before, after, exempt) {
   const paths = /* @__PURE__ */ new Set([...before.keys(), ...after.keys()]);
@@ -10862,8 +10923,8 @@ async function retryImplementAutoCommitAtReviewEntry(taskIds, cwd) {
   if (handoffFiles.size === 0) return false;
   const status = gitSafeAtRaw(cwd, "status", "--porcelain=v1", "-uall");
   if (!status.ok) return false;
-  const dirty = parsePorcelain(status.stdout);
-  if (![...dirty].some((file) => handoffFiles.has(file))) return false;
+  const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(status.stdout), cwd);
+  if (!entries.some((entry) => entry.paths.some((file) => handoffFiles.has(file)))) return false;
   info("Retrying the implement auto-commit that did not complete\u2026");
   await fixUpImplementArtifactRefs(taskIds, cwd);
   autoCommitCode(taskIds, cwd);
@@ -10877,10 +10938,14 @@ function autoCommitCode(taskIds, cwd = REPO_ROOT2) {
     return;
   }
   const allHandoffFiles = /* @__PURE__ */ new Set();
+  const listedPaths = [];
   const allMalformed = [];
   for (const taskId of taskIds) {
     const { files, malformed } = parseHandoffChangesRows(taskId);
-    for (const file of files) allHandoffFiles.add(file);
+    for (const file of files) {
+      allHandoffFiles.add(file);
+      listedPaths.push({ taskId, file });
+    }
     for (const entry of malformed) {
       allMalformed.push({ taskId, cell: entry.cell, reason: entry.reason });
     }
@@ -10899,8 +10964,9 @@ function autoCommitCode(taskIds, cwd = REPO_ROOT2) {
     if (!dirtyCheck.ok) {
       die(`Auto-commit aborted: handoff.md Changes table empty AND failed to inspect dirty files: ${dirtyCheck.stderr || "unknown error"}`);
     }
-    const allDirty = [...parsePorcelain(dirtyCheck.stdout)];
-    const sourceDirty = allDirty.filter((f) => !isPipelineOwnedPath(f, taskIds));
+    const entries2 = withoutCanonNodeModulesLinks(parsePorcelainEntries(dirtyCheck.stdout), cwd);
+    const allDirty = new Set(entries2.flatMap((entry) => entry.paths));
+    const sourceDirty = [...allDirty].filter((f) => !isPipelineOwnedPath(f, taskIds));
     if (sourceDirty.length > 0) {
       die(
         `Auto-commit aborted: handoff.md Changes table is empty but the working tree has
@@ -10925,7 +10991,23 @@ function autoCommitCode(taskIds, cwd = REPO_ROOT2) {
     info("No uncommitted changes to auto-commit.");
     return;
   }
-  const dirtyFiles = parsePorcelain(dirtyResult.stdout);
+  const entries = parsePorcelainEntries(dirtyResult.stdout);
+  const workspaceDirs = workspaceDirsForNodeModulesEntries(entries, { emitWarnings: false });
+  const verifiedLinks = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    const link = exemptNodeModulesPath(entry, cwd, workspaceDirs);
+    if (link !== null) verifiedLinks.add(normalizeGitPath(link));
+  }
+  const listedLinks = listedPaths.filter(({ file }) => verifiedLinks.has(normalizeGitPath(file)));
+  if (listedLinks.length > 0) {
+    const lines = listedLinks.map(({ taskId, file }) => `    [${taskId}] ${file}`);
+    die(
+      `Auto-commit aborted: handoff.md Changes table lists canon's own node_modules link, which canon never commits.
+` + lines.join("\n") + `
+  Remove each listed link row from the Changes table, or remove the link from a row that lists other files. Then run again.`
+    );
+  }
+  const dirtyFiles = new Set(entries.flatMap((entry) => entry.paths));
   const toStage = handoffFiles.filter((f) => dirtyFiles.has(f));
   const gitIgnoredHandoffFiles = filterGitIgnoredPaths(handoffFiles, cwd);
   const missing = [];
@@ -11037,23 +11119,9 @@ ${stagedAfterUnexpected.map((f) => `    ${f}`).join("\n")}
 function humanReviewAllowedPath(taskIds, affectedManagedDocs, filePath, affectedPrefixes = /* @__PURE__ */ new Set()) {
   return classifyHumanReviewPath(taskIds, affectedManagedDocs, affectedPrefixes, filePath).allowed;
 }
-function normalizeGitPath(filePath) {
-  return filePath.normalize("NFC");
-}
-function matchesPorcelainPath(actual, expected) {
-  return normalizeGitPath(actual) === expected.normalize("NFC");
-}
-function untrackedPorcelainPath(entry) {
-  if (entry.indexStatus !== "?" || entry.worktreeStatus !== "?") return null;
-  return entry.paths.length === 1 ? entry.paths[0] : null;
-}
 function porcelainEntryPaths(entry) {
   const untrackedPath = untrackedPorcelainPath(entry);
   return untrackedPath === null ? entry.paths : [untrackedPath];
-}
-function isNodeModulesEntryPath(filePath) {
-  const segments = normalizeGitPath(filePath).split("/");
-  return segments[segments.length - 1] === "node_modules";
 }
 function classifyHumanReviewPath(taskIds, affectedManagedDocs, affectedPrefixes, filePath) {
   if (isNodeModulesEntryPath(filePath)) return { allowed: false, stagePath: null };
@@ -11080,46 +11148,6 @@ function classifyHumanReviewPath(taskIds, affectedManagedDocs, affectedPrefixes,
     }
   }
   return { allowed: false, stagePath: null };
-}
-function workspaceDirsForNodeModulesEntries(entries) {
-  const hasWorkspaceCandidate = entries.some((entry) => {
-    const entryPath = untrackedPorcelainPath(entry);
-    return entryPath !== null && !matchesPorcelainPath(entryPath, "node_modules") && isNodeModulesEntryPath(entryPath);
-  });
-  return hasWorkspaceCandidate ? resolveWorkspaceDirs(REPO_ROOT2) : [];
-}
-function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
-  const entryPath = untrackedPorcelainPath(entry);
-  if (entryPath === null) return null;
-  if (matchesPorcelainPath(entryPath, "node_modules")) {
-    return probeNodeModulesEntry(
-      path27.join(cwd, entryPath),
-      path27.join(REPO_ROOT2, entryPath)
-    ).verdict === "verified-symlink" ? "node_modules" : null;
-  }
-  if (!isNodeModulesEntryPath(entryPath)) return null;
-  let cwdReal;
-  let repoRootReal;
-  try {
-    cwdReal = fs29.realpathSync(cwd);
-    repoRootReal = fs29.realpathSync(REPO_ROOT2);
-  } catch {
-    return null;
-  }
-  if (cwdReal === repoRootReal) return null;
-  const workspaceDirs = resolvedWorkspaceDirs ?? resolveWorkspaceDirs(REPO_ROOT2);
-  for (const workspace of workspaceDirs) {
-    const resolvedDestination = resolveContainedPath(path27.join(cwd, workspace), cwd);
-    if (resolvedDestination === null) continue;
-    const relativeDestination = path27.relative(cwdReal, resolvedDestination).split(path27.sep).join("/");
-    const expectedEntryPath = `${relativeDestination}/node_modules`;
-    if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
-    return probeNodeModulesEntry(
-      path27.join(resolvedDestination, "node_modules"),
-      path27.join(REPO_ROOT2, workspace, "node_modules")
-    ).verdict === "verified-symlink" ? expectedEntryPath : null;
-  }
-  return null;
 }
 function nodeModulesExclusionArgs(relPath, exemptNodeModulesPaths) {
   const prefix = (relPath.endsWith("/") ? relPath : `${relPath}/`).normalize("NFC");
