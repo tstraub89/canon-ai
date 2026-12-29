@@ -1,4 +1,5 @@
 import type { AgentBackendId } from '../../lib/pipeline-policy.js';
+import type { ImplementAttempt } from '../types.js';
 
 // Non-interactive session failures propagate to main's durable park boundary.
 // Phase runners must not catch these: partial output is not a completed phase.
@@ -10,11 +11,11 @@ export class AgentSessionError extends Error {
     readonly reason: string;
     readonly failureMessage: string | null;
     readonly sessionId: string | null;
-    readonly implementHead: string | null;
+    readonly implementAttempt: ImplementAttempt | undefined;
 
     constructor(options: {
         sessionId?: string | null;
-        implementHead?: string | null;
+        implementAttempt?: ImplementAttempt;
         agent: AgentSessionError['agent'];
         kind: AgentSessionError['kind'];
         reason: string;
@@ -29,7 +30,7 @@ export class AgentSessionError extends Error {
         this.reason = options.reason;
         this.failureMessage = options.failureMessage ?? null;
         this.sessionId = options.sessionId ?? null;
-        this.implementHead = options.implementHead ?? null;
+        this.implementAttempt = options.implementAttempt;
         this.exitCode = options.exitCode ?? null;
         this.signal = options.signal ?? null;
     }
@@ -44,13 +45,13 @@ export function endSentence(text: string): string {
 }
 
 export function usageLimitError(
-    phase: 'implement' | 'spec_review', message: string, sessionId: string | null, implementHead?: string | null,
+    phase: 'implement' | 'spec_review', message: string, sessionId: string | null, implementAttempt?: ImplementAttempt,
 ): AgentSessionError {
     return new AgentSessionError({
         agent: 'codex',
         kind: 'usage_limit',
         reason: `Codex hit a usage limit during ${phase}: ${message}`,
         sessionId,
-        implementHead,
+        implementAttempt,
     });
 }

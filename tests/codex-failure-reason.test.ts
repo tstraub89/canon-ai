@@ -586,6 +586,7 @@ void test('an interactive spec review restores bundle counters when its headless
         });
         const reason = assertLimitBlock(f, run, 'spec_review', 2);
         assert.equal(f.argv()[0].argv[0], '-m');
+        assert.doesNotMatch(f.argv()[0].argv.join('\n'), /\[Resumed session|revised since your last review/);
         assert.deepEqual(f.argv()[1].argv.slice(0, 3), ['exec', 'resume', 'previous-review-thread']);
         const observed = readStatusFromPath(path.join(f.tasksRoot, 'sibling', 'status.json.observed'), 'sibling');
         assert.equal(observed.phases.spec_review?.iterations_current_loop, 3);
@@ -696,7 +697,7 @@ function makeHistoryFixture(dir: string): Fixture {
     return f;
 }
 
-for (const move of ['rebase', 'merge', 'fast-forward', 'reset'] as const) {
+for (const move of ['rebase', 'merge', 'fast-forward', 'reset', 'reset of the interrupted commit'] as const) {
     void test(`a parked reroute does not credit changes from a branch ${move}`, () => {
         withTempDir('reroute-moved-limit-', dir => {
             const f = makeHistoryFixture(dir);
@@ -711,9 +712,12 @@ for (const move of ['rebase', 'merge', 'fast-forward', 'reset'] as const) {
                 gitIn(f.localDir, 'add', 'prior-round.txt');
                 gitIn(f.localDir, 'commit', '-m', 'previous task round');
             }
-            const first = f.main([], results(limitResult));
+            const first = f.main([], {
+                ...results(limitResult),
+                ...(move === 'reset of the interrupted commit' ? f.script(commitImplementEdit) : {}),
+            });
             const reason = assertLimitBlock(f, first, 'implement', 1);
-            if (move === 'reset') {
+            if (move.startsWith('reset')) {
                 gitIn(f.localDir, 'reset', '--hard', 'HEAD^');
             } else {
                 const upstream = path.join(dir, 'upstream');
@@ -735,6 +739,26 @@ for (const move of ['rebase', 'merge', 'fast-forward', 'reset'] as const) {
     });
 }
 
+function assertFreshInteractivePrompt(prompt: string): void {
+    assert.match(prompt, /Read docs\/patterns.md and docs\/codebase-map.md before starting/);
+    assert.doesNotMatch(prompt, /\[Resumed session|Your session is being continued with spec amendments|since you last read it/);
+    assert.match(prompt, /Work may be partial/);
+    assert.ok(prompt.includes(PLAN_LIMIT));
+}
+
+void test('an interactive first-pass continuation gets startup context and the limit cause', () => {
+    withTempDir('implement-interactive-limit-', dir => {
+        const f = makeImplementGateFixture(dir);
+        const first = f.main([], { ...f.script(changeSource), ...results(limitResult) });
+        const reason = assertLimitBlock(f, first, 'implement', 1);
+        assert.ok(f.status().escalations?.at(-1)?.implement_resume, reason);
+        const [, , id, ...args] = printedCommand(reason);
+        const next = runMainInline(id, [...args, '--interactive'], f.env, f.localDir);
+        assert.equal(f.argv()[1]?.argv[0], '-m', combinedOutput(next));
+        assertFreshInteractivePrompt(f.argv()[1].argv.join('\n'));
+    });
+});
+
 void test('an interactive reroute continuation counts the interrupted Codex commits', () => {
     withTempDir('reroute-interactive-limit-', dir => {
         const f = makeHistoryFixture(dir);
@@ -742,18 +766,13 @@ void test('an interactive reroute continuation counts the interrupted Codex comm
         writeValidHandoff(f);
         const first = f.main([], { ...f.script(commitImplementEdit), ...results(limitResult) });
         const reason = assertLimitBlock(f, first, 'implement', 1);
-        f.save(f.ids[0], state => {
-            const park = state.escalations!.at(-1)!;
-            const saved = park.implement_resume;
-            assert.ok(saved, reason);
-            park.reroute_resume = { head: saved.head, session_id: saved.session_id, reroute_count: saved.reroute_count };
-            delete park.implement_resume;
-        });
+        assert.ok(f.status().escalations?.at(-1)?.implement_resume, reason);
         const [, , id, ...args] = printedCommand(reason);
         const next = runMainInline(id, [...args, '--step', '--interactive'], {
             ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
         }, f.localDir);
         assert.equal(f.argv()[1]?.argv[0], '-m', combinedOutput(next));
+        assertFreshInteractivePrompt(f.argv()[1].argv.join('\n'));
         assert.match(next.stdout, /Opening interactive Codex session/);
         assert.doesNotMatch(next.stdout, /Calling Codex \(resuming|Resuming interactive Codex session/);
         assert.equal(next.status, 0, combinedOutput(next));
@@ -795,6 +814,51 @@ for (const newReviewRound of [false, true]) {
                 assert.equal(next.status, 0, combinedOutput(next));
                 assert.match(next.stdout, /Next phase: code_review/);
                 assert.equal(f.status().escalations?.length, 1);
+            }
+        });
+    });
+}
+
+
+for (const pause of ['unrelated base merge', 'operator commit', 'operator commit and second limit'] as const) {
+    void test(`a usage-limit reroute separates interrupted commits from an ${pause}`, () => {
+        withTempDir('reroute-pause-limit-', dir => {
+            const f = makeHistoryFixture(dir);
+            f.reroute();
+            writeValidHandoff(f);
+            const merge = pause === 'unrelated base merge';
+            const first = f.main([], { ...results(limitResult), ...(merge ? f.script(commitImplementEdit) : {}) });
+            let reason = assertLimitBlock(f, first, 'implement', 1);
+            if (merge) {
+                const upstream = path.join(dir, 'upstream');
+                gitIn(f.localDir, 'worktree', 'add', upstream, 'main');
+                fs.writeFileSync(path.join(upstream, 'upstream.txt'), 'Unrelated upstream update\n');
+                gitIn(upstream, 'add', '--', 'upstream.txt');
+                gitIn(upstream, 'commit', '-m', 'unrelated upstream update');
+                gitIn(f.localDir, 'merge', '--no-ff', 'main');
+            } else {
+                f.edit(seed, '\nOperator edit while Codex was stopped\n');
+                gitIn(f.localDir, 'add', '--', seed);
+                gitIn(f.localDir, 'commit', '-m', 'operator edit during pause');
+                if (pause === 'operator commit and second limit') {
+                    const second = rerun(f, reason, results(success, limitResult));
+                    assert.equal(second.status, 2, combinedOutput(second));
+                    const park = f.status().escalations?.at(-1);
+                    assert.equal(park?.usage_limit, true, combinedOutput(second));
+                    reason = park.reason;
+                }
+            }
+            const [, , id, ...args] = printedCommand(reason);
+            const next = runMainInline(id, [...args, '--step'], { ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement' }, f.localDir);
+            if (merge) {
+                assert.equal(next.status, 0, combinedOutput(next));
+                assert.match(next.stdout, /Next phase: code_review/);
+                assert.equal(f.status().escalations?.length, 1);
+            } else {
+                assert.equal(next.status, 2, combinedOutput(next));
+                const park = f.status().escalations?.at(-1);
+                assert.match(park?.reason ?? '', /This reroute changed no Affected Files/);
+                assert.equal(park?.usage_limit, undefined);
             }
         });
     });

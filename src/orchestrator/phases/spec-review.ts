@@ -5,6 +5,7 @@ import path from 'node:path';
 import { info, warn } from '../cli.js';
 import { getMaxReviewLoops, isPlanCombined } from '../policy.js';
 import { agentBackendFor } from '../agents/backend.js';
+import { codexLaunchResumeId } from '../agents/codex.js';
 import { usageLimitError } from '../agents/errors.js';
 import { autoBlockPhase, readStatus, resolveTaskCwd, taskDirFor, writeStatus } from '../state.js';
 import type { PipelineState, PhaseRunResult, SpecReviewCounterFields, SpecReviewCounterSnapshot } from '../types.js';
@@ -131,12 +132,13 @@ export async function runSpecReviewPhase(
     // Even an interactive review can be followed by a headless recovery retry.
     const specReviewEntry = backend.id === 'codex' ? snapshotSpecReviewCounters(taskIds) : undefined;
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
-    const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
+    const launchResumeId = backend.id === 'codex' ? codexLaunchResumeId(resumeId, interactive) : resumeId;
+    const isReReview = launchResumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
     const specReviewPrompt = isReReview
         ? `The spec${state.isBundle ? 's have' : ' has'} been revised since your last review. Re-read the current spec.md ${state.isBundle ? 'files' : 'file'} from disk and produce a completely fresh review — do not replay or summarise your previous output.\n\n${promptSpecReview(state)}`
         : promptSpecReview(state);
     const activeCwd = getActiveCwd(taskIds);
-    const result = await backend.run({ role: 'spec_reviewer', phase: 'spec_review', tasks, prompt: specReviewPrompt, interactive: interactive, resumeId: resumeId, metricsContext: {
+    const result = await backend.run({ role: 'spec_reviewer', phase: 'spec_review', tasks, prompt: specReviewPrompt, interactive: interactive, resumeId: launchResumeId, metricsContext: {
         taskId: taskIds.join('+'),
         phase: 'spec_review',
         iteration: specReviewCheck.count,

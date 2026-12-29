@@ -86,7 +86,7 @@ var AgentSessionError = class extends Error {
   reason;
   failureMessage;
   sessionId;
-  implementHead;
+  implementAttempt;
   constructor(options) {
     super(options.reason);
     this.name = "AgentSessionError";
@@ -95,7 +95,7 @@ var AgentSessionError = class extends Error {
     this.reason = options.reason;
     this.failureMessage = options.failureMessage ?? null;
     this.sessionId = options.sessionId ?? null;
-    this.implementHead = options.implementHead ?? null;
+    this.implementAttempt = options.implementAttempt;
     this.exitCode = options.exitCode ?? null;
     this.signal = options.signal ?? null;
   }
@@ -106,13 +106,13 @@ function isAgentSessionError(error) {
 function endSentence(text) {
   return /[.!?…]$/.test(text) ? text : text + ".";
 }
-function usageLimitError(phase, message, sessionId, implementHead) {
+function usageLimitError(phase, message, sessionId, implementAttempt) {
   return new AgentSessionError({
     agent: "codex",
     kind: "usage_limit",
     reason: `Codex hit a usage limit during ${phase}: ${message}`,
     sessionId,
-    implementHead
+    implementAttempt
   });
 }
 
@@ -3456,15 +3456,19 @@ function invalidCodexEffortMessage(effort) {
   if (VALID_CODEX_EFFORTS.includes(effort)) return null;
   return `Invalid Codex reasoning effort "${effort}" \u2014 canon resolved this value for the current phase/size and passes it via \`-c model_reasoning_effort=${effort}\`, but the Codex CLI only accepts: ${VALID_CODEX_EFFORTS.join("|")}. This is a bug in canon rather than in your setup: config values are validated before resolution. Editing model_reasoning_effort in ~/.codex/config.toml will not help: the per-invocation override supersedes it. Please report this along with the task size and phase.`;
 }
+function codexLaunchResumeId(resumeId, interactive) {
+  return interactive ? null : resumeId;
+}
 async function runCodex(prompt, interactive, resumeId, model, effort, metricsContext, cwd = REPO_ROOT, wrapForResume = true) {
   const invalidEffort = invalidCodexEffortMessage(effort);
   if (invalidEffort) die(invalidEffort);
   const safePrompt = makePromptArgSafe(prompt);
-  const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+  const launchResumeId = codexLaunchResumeId(resumeId, interactive);
+  const renderedPrompt = launchResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
   const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}
 
 ${renderedPrompt}`;
-  info(!interactive && resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : "Calling Codex...");
+  info(launchResumeId ? `Calling Codex (resuming ${launchResumeId.slice(0, 8)}...)...` : "Calling Codex...");
   info(`Model: ${model} | Effort: ${effort}`);
   const startMs = Date.now();
   let status = "ok";
@@ -3492,7 +3496,7 @@ ${renderedPrompt}`;
       };
     }
     const sandboxFlags = ["--sandbox", "workspace-write"];
-    const args = resumeId ? ["exec", "resume", resumeId, "--json", ...effortFlag, "-c", 'sandbox_mode="workspace-write"', effectivePrompt, "-m", model] : ["exec", "--json", ...effortFlag, ...sandboxFlags, effectivePrompt, "-m", model, "-C", cwd];
+    const args = launchResumeId ? ["exec", "resume", launchResumeId, "--json", ...effortFlag, "-c", 'sandbox_mode="workspace-write"', effectivePrompt, "-m", model] : ["exec", "--json", ...effortFlag, ...sandboxFlags, effectivePrompt, "-m", model, "-C", cwd];
     const displayChunks = [];
     let tokenTotal = 0;
     let sawUsage = false;
@@ -7541,14 +7545,14 @@ function promptImplement(state, mode = "fresh", affectedFiles, baseBranch) {
     phaseCommands: phaseCommands(taskIds, "implement", "done")
   });
 }
-function promptImplementParkResume(state, affectedFiles, baseBranch) {
+function promptImplementParkResume(state, affectedFiles, baseBranch, continuationPrompt) {
   const escalation = state.tasks.flatMap((task) => task.status.escalations ?? []).filter((entry) => entry.phase === "implement").at(-1);
   const reason = escalation?.cause ?? escalation?.reason ?? "agent session failure";
   return [
     `The previous session stopped before finishing: ${reason}`,
     "Work may be partial. Re-read the spec and plan and inspect the current working tree. Continue the implementation against the spec and plan, then validate, write handoff.md, and run the phase command for every task.",
     "",
-    promptImplement(state, "fresh", affectedFiles, baseBranch).replace(
+    continuationPrompt ?? promptImplement(state, "fresh", affectedFiles, baseBranch).replace(
       "- Mode: **fresh** \u2014 first implementation pass \u2014 no prior work on this phase",
       "- Mode: **park resume** \u2014 previous session stopped before finishing; work may be partial"
     )
@@ -7604,7 +7608,7 @@ function promptImplementRevisions(state, affectedFiles, baseBranch) {
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "implement", "done")
   });
 }
-function promptImplementReroute(state, isResumedSession = false, affectedFiles, baseBranch) {
+function promptImplementReroute(state, isResumedSession = false, affectedFiles, baseBranch, isInteractiveContinuation = false) {
   const { tasks } = state;
   const stateHeader = buildImplementStateHeader(state, "reroute");
   const taskIds = tasks.map((t) => t.taskId);
@@ -7630,9 +7634,9 @@ function promptImplementReroute(state, isResumedSession = false, affectedFiles, 
     const expectedHeading = t.rerouteCount <= 1 ? "`## Amendment`" : `\`## Amendment Round ${t.rerouteCount}\``;
     return `- \`${t.taskId}\`: "${t.title}" (entering reroute round ${t.rerouteCount}) \u2014 a human amended the spec and rerouted this task after implementation began. Locate ${expectedHeading} in tasks/${t.taskId}/spec.md: it holds the newest requirements and wins where it conflicts with an earlier section; earlier sections (the original ACs and prior amendment rounds) stay binding wherever their work is not yet implemented. Your previous handoff is at tasks/${t.taskId}/handoff.md (use it only if it has been filled in).${archivedReviewGuidance(t.taskId)}`;
   }).join("\n");
-  const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
+  const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : isInteractiveContinuation ? "A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
   const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? "" : implementationStartup(state.provider);
-  const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
+  const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : isInteractiveContinuation ? "Grounding rule: read the amended spec and any completed handoff before changing anything. Inspect the current checkout to establish what is already implemented." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
   return render3("implement-reroute.md", {
     ...roleView(state),
     projectName: config.projectName,
@@ -9312,9 +9316,9 @@ function buildChangeGateReason(input) {
   return sentences.join(" ");
 }
 function enforceImplementChangeGate(input) {
-  const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, backendName, result } = input;
+  const { tasks, taskIds, gated, pass, activeCwd, baseBranch, preSessionHead, interruptedRanges, backendName, result } = input;
   if (gated.length === 0) return;
-  const changed = pass === "first" ? collectImplementChangeSet(activeCwd, { kind: "branch", baseRef: baseBranch }) : preSessionHead ? collectImplementChangeSet(activeCwd, { kind: "session", fromSha: preSessionHead }) : { ok: false, detail: "could not resolve HEAD before the session" };
+  const changed = pass === "first" ? collectImplementChangeSet(activeCwd, { kind: "branch", baseRef: baseBranch }) : preSessionHead ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges) : { ok: false, detail: "could not resolve HEAD before the session" };
   if (!changed.ok) {
     warn(`Change gate skipped: could not compute what the implement session changed (${changed.detail}). Code review's pre-flight still checks the branch diff.`);
     return;
@@ -9372,25 +9376,30 @@ function implementSessionFromSnapshot(tasks, backend) {
   }
   return null;
 }
-function usageLimitContinuationHead(input) {
-  const { tasks, blocks, sessionId, isRevision, baseBranch, activeCwd, currentHead } = input;
-  const baseline = blocks[0]?.implement_resume?.head ?? blocks[0]?.reroute_resume?.head;
-  if (!baseline || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseline)) return null;
+function isCommitRangeList(value) {
+  const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  return Array.isArray(value) && value.every(
+    (range) => typeof range === "object" && range !== null && "start" in range && typeof range.start === "string" && commitId.test(range.start) && "stop" in range && typeof range.stop === "string" && commitId.test(range.stop)
+  );
+}
+function usageLimitContinuationRanges(tasks, blocks, sessionId, activeCwd, currentHead) {
+  const ranges = blocks[0]?.implement_resume?.commit_ranges;
+  if (!isCommitRangeList(ranges)) return null;
   const sameRound = tasks.every(({ status }, index) => {
-    const block = blocks[index];
+    const saved = blocks[index]?.implement_resume;
     const round = implementResumeRound(status);
-    const saved = block?.implement_resume;
-    if (saved) {
-      return saved.head === baseline && saved.session_id === sessionId && saved.reroute_count === round.reroute_count && saved.code_review_iterations === round.code_review_iterations && saved.code_review_preflight_rejections === round.code_review_preflight_rejections;
-    }
-    const legacy = block?.reroute_resume;
-    return !isRevision && legacy?.head === baseline && legacy.session_id === sessionId && legacy.reroute_count === round.reroute_count;
+    return saved?.session_id === sessionId && saved.reroute_count === round.reroute_count && saved.code_review_iterations === round.code_review_iterations && saved.code_review_preflight_rejections === round.code_review_preflight_rejections && isCommitRangeList(saved.commit_ranges) && saved.commit_ranges.length === ranges.length && saved.commit_ranges.every((range, i) => range.start === ranges[i].start && range.stop === ranges[i].stop);
   });
-  if (!sameRound || !isAncestorCommit(baseline, currentHead, activeCwd)) return null;
-  const baseHead = resolveCommit(baseBranch, activeCwd);
-  if (!baseHead) return null;
-  const originalBase = resolveMergeBase(baseHead, baseline, activeCwd);
-  return originalBase && originalBase === resolveMergeBase(baseHead, currentHead, activeCwd) ? baseline : null;
+  if (!sameRound) return null;
+  return ranges.filter(
+    ({ start, stop }) => isAncestorCommit(start, stop, activeCwd) && isAncestorCommit(stop, currentHead, activeCwd)
+  );
+}
+function collectContinuedImplementChanges(cwd, startHead, interruptedRanges) {
+  const current = collectImplementChangeSet(cwd, { kind: "session", fromSha: startHead });
+  if (!current.ok || interruptedRanges.length === 0) return current;
+  const interruptedPaths = interruptedRanges.flatMap(({ start, stop }) => getPathsInRange(`${start}..${stop}`, cwd) ?? []);
+  return { ...current, paths: [.../* @__PURE__ */ new Set([...current.paths, ...interruptedPaths])].sort() };
 }
 function isMeaningfulRevisionChange(file) {
   return !file.startsWith("tasks/") || file.endsWith("/handoff.md") || file.endsWith("/notes.md");
@@ -9460,7 +9469,13 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
   const isParkResume = resumeId !== null && !isRevision && !isRerouted && (resumesUsageLimit || RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some((t) => t.status.phases.implement?.status === "blocked"));
   const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
   const shouldResume = isRevision || isRerouted || isResume || isParkResume;
-  const implementPrompt = isRevision ? promptImplementRevisions(snapshot, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(snapshot, resumeId !== null, affectedFiles, baseBranch) : isParkResume ? promptImplementParkResume(snapshot, affectedFiles, baseBranch) : isResume ? promptImplementResume(snapshot) : promptImplement(snapshot, "fresh", affectedFiles, baseBranch);
+  const storedResumeId = shouldResume ? resumeId : null;
+  const launchResumeId = backend.id === "codex" ? codexLaunchResumeId(storedResumeId, interactive) : storedResumeId;
+  const isInteractiveContinuation = interactive && resumesUsageLimit && resumeId !== null;
+  let implementPrompt = isRevision ? promptImplementRevisions(snapshot, affectedFiles, baseBranch) : isRerouted ? promptImplementReroute(snapshot, launchResumeId !== null, affectedFiles, baseBranch, isInteractiveContinuation) : isParkResume ? promptImplementParkResume(snapshot, affectedFiles, baseBranch) : isResume ? promptImplementResume(snapshot) : promptImplement(snapshot, "fresh", affectedFiles, baseBranch);
+  if (isInteractiveContinuation && (isRevision || isRerouted)) {
+    implementPrompt = promptImplementParkResume(snapshot, affectedFiles, baseBranch, implementPrompt);
+  }
   const gated = [];
   if (!isRevision) {
     for (const { taskId, status } of tasks) {
@@ -9474,25 +9489,17 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       if (affected2.length > 0) gated.push({ taskId, affected: affected2 });
     }
   }
-  const currentHead = backend.id === "codex" || isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
-  const continuationHead = (isRevision || isRerouted) && resumesUsageLimit && resumeId && currentHead ? usageLimitContinuationHead({
-    tasks,
-    blocks: latestImplementBlocks,
-    sessionId: resumeId,
-    isRevision,
-    baseBranch,
-    activeCwd,
-    currentHead
-  }) : null;
-  const preSessionHead = continuationHead ?? currentHead;
-  const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
+  const preSessionHead = backend.id === "codex" || isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
+  const interruptedRanges = (isRevision || isRerouted) && resumesUsageLimit && resumeId && preSessionHead ? usageLimitContinuationRanges(tasks, latestImplementBlocks, resumeId, activeCwd, preSessionHead) : null;
+  const implementAttempt = backend.id === "codex" && preSessionHead ? { cwd: activeCwd, startHead: preSessionHead, interruptedRanges: interruptedRanges ?? [] } : void 0;
+  const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: launchResumeId, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "implement",
     iteration: tasks[0].iterations_current_loop,
     activeCwd
   }, cwd: activeCwd, wrapForResume: !isRerouted });
   if (result.usageLimit && result.failureMessage && !implementPhaseComplete(taskIds)) {
-    throw usageLimitError("implement", result.failureMessage, result.sessionId ?? (shouldResume ? resumeId : null), preSessionHead);
+    throw usageLimitError("implement", result.failureMessage, result.sessionId ?? launchResumeId, implementAttempt);
   }
   if (!isRevision) {
     enforceImplementChangeGate({
@@ -9503,12 +9510,13 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       activeCwd,
       baseBranch,
       preSessionHead,
+      interruptedRanges: interruptedRanges ?? [],
       backendName: backend.displayName,
       result
     });
   }
   if (isRevision) {
-    const continued = continuationHead ? collectImplementChangeSet(activeCwd, { kind: "session", fromSha: continuationHead }) : null;
+    const continued = interruptedRanges && preSessionHead ? collectContinuedImplementChanges(activeCwd, preSessionHead, interruptedRanges) : null;
     const dirtyResult = continued?.ok ? null : gitSafeAtRaw(activeCwd, "status", "--porcelain=v1", "-uall");
     const changedPaths = continued?.ok ? continued.paths : dirtyResult?.ok ? [...parsePorcelain(dirtyResult.stdout)] : null;
     if (changedPaths && !changedPaths.some(isMeaningfulRevisionChange)) {
@@ -9541,7 +9549,7 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
     sessionId: result.sessionId,
     exitCode: result.exitCode,
     ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
-    ...backend.id === "codex" && preSessionHead ? { implementHead: preSessionHead } : {}
+    ...implementAttempt ? { implementAttempt } : {}
   };
 }
 
@@ -9780,12 +9788,13 @@ async function runSpecReviewPhase(state, interactive, resumeId) {
   info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? "s" : ""})`);
   const specReviewEntry = backend.id === "codex" ? snapshotSpecReviewCounters(taskIds) : void 0;
   for (const t of tasks) taskPhase(t.taskId, "spec_review", "in_progress");
-  const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
+  const launchResumeId = backend.id === "codex" ? codexLaunchResumeId(resumeId, interactive) : resumeId;
+  const isReReview = launchResumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
   const specReviewPrompt = isReReview ? `The spec${state.isBundle ? "s have" : " has"} been revised since your last review. Re-read the current spec.md ${state.isBundle ? "files" : "file"} from disk and produce a completely fresh review \u2014 do not replay or summarise your previous output.
 
 ${promptSpecReview(state)}` : promptSpecReview(state);
   const activeCwd = getActiveCwd(taskIds);
-  const result = await backend.run({ role: "spec_reviewer", phase: "spec_review", tasks, prompt: specReviewPrompt, interactive, resumeId, metricsContext: {
+  const result = await backend.run({ role: "spec_reviewer", phase: "spec_review", tasks, prompt: specReviewPrompt, interactive, resumeId: launchResumeId, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "spec_review",
     iteration: specReviewCheck.count,
@@ -13792,7 +13801,7 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
       exitCode: error.exitCode,
       signal: error.signal,
       sessionId: error.sessionId,
-      implementHead: error.implementHead,
+      implementAttempt: error.implementAttempt,
       reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`
     });
   }
@@ -13800,7 +13809,7 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
     const complete = phase === "implement" ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
     if (!complete) {
       if (phase === "spec_review" && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
-      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementHead);
+      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
     }
   }
   return {
@@ -13861,6 +13870,17 @@ function usageLimitRecovery(taskIds) {
 }
 function parkAgentSessionFailure(phase, taskIds, error) {
   const usageLimit = error.kind === "usage_limit";
+  const attempt = usageLimit && phase === "implement" ? error.implementAttempt : void 0;
+  let implementResume;
+  if (attempt && error.sessionId) {
+    const { cwd, startHead: start } = attempt;
+    const stop = resolveCommit("HEAD", cwd);
+    const commitRanges = [...attempt.interruptedRanges];
+    if (stop && stop !== start && isAncestorCommit(start, stop, cwd)) {
+      commitRanges.push({ start, stop });
+    }
+    implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
+  }
   const recovery = usageLimit ? usageLimitRecovery(taskIds) : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(" ")}\`.`;
   if (phase === "implement" || phase === "spec_review") {
     const retainClaudeSession = RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] && RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
@@ -13879,7 +13899,6 @@ function parkAgentSessionFailure(phase, taskIds, error) {
     }
   }
   const reason = `${endSentence(error.reason)} ${recovery}`;
-  const implementResume = usageLimit && phase === "implement" && error.implementHead && error.sessionId ? { head: error.implementHead, session_id: error.sessionId } : void 0;
   autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
   const title = usageLimit ? "CODEX USAGE LIMIT" : "AGENT SESSION FAILED";
   console.log("");

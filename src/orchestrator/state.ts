@@ -5,7 +5,7 @@ import path from 'node:path';
 import { MIXED_ROLE_ASSIGNMENT, type AgentBackendId, type RoleAssignment } from '../lib/pipeline-policy.js';
 import { die, warn } from './cli.js';
 import { REPO_ROOT, TASKS_DIR, WORKTREES_ROOT } from './env.js';
-import { PHASE_ORDER, type CurrentPhase, type ImplementResumeRound, type Phase, type PhaseEntry, type SessionSlot, type StatusJson } from './types.js';
+import { PHASE_ORDER, type CurrentPhase, type ImplementResume, type ImplementResumeRound, type Phase, type PhaseEntry, type SessionSlot, type StatusJson } from './types.js';
 
 export function effectiveWorktreesRoot(): string {
     // Anchor a relative CANON_WORKTREES_ROOT on the supervising checkout
@@ -534,7 +534,7 @@ export function autoBlockPhase(
     iterationCount: number,
     reason: string,
     cause?: string,
-    options: { usageLimit?: boolean; implementResume?: { head: string; session_id: string } } = {},
+    options: { usageLimit?: boolean; implementResume?: ImplementResume } = {},
 ): void {
     const today = new Date().toISOString().slice(0, 10);
     for (const taskId of taskIds) {

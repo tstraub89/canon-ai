@@ -67,6 +67,10 @@ export function invalidCodexEffortMessage(effort: string): string | null {
     );
 }
 
+export function codexLaunchResumeId(resumeId: string | null, interactive: boolean): string | null {
+    return interactive ? null : resumeId;
+}
+
 export async function runCodex(
     prompt: string,
     interactive: boolean,
@@ -81,9 +85,10 @@ export async function runCodex(
     if (invalidEffort) die(invalidEffort);
 
     const safePrompt = makePromptArgSafe(prompt);
-    const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+    const launchResumeId = codexLaunchResumeId(resumeId, interactive);
+    const renderedPrompt = launchResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
     const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}\n\n${renderedPrompt}`;
-    info(!interactive && resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Codex...');
+    info(launchResumeId ? `Calling Codex (resuming ${launchResumeId.slice(0, 8)}...)...` : 'Calling Codex...');
     info(`Model: ${model} | Effort: ${effort}`);
 
     const startMs = Date.now();
@@ -115,9 +120,9 @@ export async function runCodex(
         }
 
         const sandboxFlags = ['--sandbox', 'workspace-write'];
-        const args = resumeId
+        const args = launchResumeId
             // `codex exec resume` has no --sandbox flag, so preserve the mode through config.
-            ? ['exec', 'resume', resumeId, '--json', ...effortFlag, '-c', 'sandbox_mode="workspace-write"', effectivePrompt, '-m', model]
+            ? ['exec', 'resume', launchResumeId, '--json', ...effortFlag, '-c', 'sandbox_mode="workspace-write"', effectivePrompt, '-m', model]
             : ['exec', '--json', ...effortFlag, ...sandboxFlags, effectivePrompt, '-m', model, '-C', cwd];
 
         const displayChunks: string[] = [];

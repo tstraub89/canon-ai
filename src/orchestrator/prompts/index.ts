@@ -382,14 +382,16 @@ export function promptImplement(
     });
 }
 
-export function promptImplementParkResume(state: PipelineState, affectedFiles?: readonly string[] | null, baseBranch?: string): string {
+export function promptImplementParkResume(
+    state: PipelineState, affectedFiles?: readonly string[] | null, baseBranch?: string, continuationPrompt?: string,
+): string {
     const escalation = state.tasks.flatMap(task => task.status.escalations ?? []).filter(entry => entry.phase === 'implement').at(-1);
     const reason = escalation?.cause ?? escalation?.reason ?? 'agent session failure';
     return [
         `The previous session stopped before finishing: ${reason}`,
         'Work may be partial. Re-read the spec and plan and inspect the current working tree. Continue the implementation against the spec and plan, then validate, write handoff.md, and run the phase command for every task.',
         '',
-        promptImplement(state, 'fresh', affectedFiles, baseBranch).replace(
+        continuationPrompt ?? promptImplement(state, 'fresh', affectedFiles, baseBranch).replace(
             '- Mode: **fresh** — first implementation pass — no prior work on this phase',
             '- Mode: **park resume** — previous session stopped before finishing; work may be partial',
         ),
@@ -482,6 +484,7 @@ export function promptImplementReroute(
     isResumedSession = false,
     affectedFiles?: readonly string[] | null,
     baseBranch?: string,
+    isInteractiveContinuation = false,
 ): string {
     const { tasks } = state;
     const stateHeader = buildImplementStateHeader(state, 'reroute');
@@ -526,11 +529,15 @@ export function promptImplementReroute(
 
     const preamble = isResumedSession
         ? 'Your session is being continued with spec amendments. The spec has been updated since your last turn — new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.'
-        : 'A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place — new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session — that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.';
+        : isInteractiveContinuation
+            ? 'A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds.'
+            : 'A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place — new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session — that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.';
     const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? '' : implementationStartup(state.provider);
     const groundingRule = isResumedSession
         ? 'Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements — do not assume your prior memory of the spec is complete.'
-        : 'Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.';
+        : isInteractiveContinuation
+            ? 'Grounding rule: read the amended spec and any completed handoff before changing anything. Inspect the current checkout to establish what is already implemented.'
+            : 'Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.';
 
     return render('implement-reroute.md', {
         ...roleView(state),

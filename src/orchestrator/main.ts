@@ -14,7 +14,7 @@ import { runQaPhase } from './phases/qa.js';
 import { runSpecPhase } from './phases/spec.js';
 import { restoreSpecReviewCounters, runSpecReviewPhase, specReviewPhaseComplete } from './phases/spec-review.js';
 import * as splitTypes from './types.js';
-import type { PhaseEntry, PhaseRunResult } from './types.js';
+import type { ImplementResume, PhaseEntry, PhaseRunResult } from './types.js';
 import * as splitCli from './cli.js';
 import * as splitEnv from './env.js';
 import * as splitState from './state.js';
@@ -4409,7 +4409,7 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
     return (await runRetryForPhase(taskId, phase, evidenceNote, [taskId])).outcome;
 }
 
-type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementHead'>;
+type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementAttempt'>;
 type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
 
 async function runRetryForPhase(
@@ -4468,7 +4468,7 @@ async function runRetryForPhase(
             exitCode: error.exitCode,
             signal: error.signal,
             sessionId: error.sessionId,
-            implementHead: error.implementHead,
+            implementAttempt: error.implementAttempt,
             reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`,
         });
     }
@@ -4477,7 +4477,7 @@ async function runRetryForPhase(
         const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
         if (!complete) {
             if (phase === 'spec_review' && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
-            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementHead);
+            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
         }
     }
 
@@ -4560,6 +4560,17 @@ function usageLimitRecovery(taskIds: string[]): string {
 
 function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSessionError): never {
     const usageLimit = error.kind === 'usage_limit';
+    const attempt = usageLimit && phase === 'implement' ? error.implementAttempt : undefined;
+    let implementResume: ImplementResume | undefined;
+    if (attempt && error.sessionId) {
+        const { cwd, startHead: start } = attempt;
+        const stop = splitGit.resolveCommit('HEAD', cwd);
+        const commitRanges = [...attempt.interruptedRanges];
+        if (stop && stop !== start && splitGit.isAncestorCommit(start, stop, cwd)) {
+            commitRanges.push({ start, stop });
+        }
+        implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
+    }
     const recovery = usageLimit ? usageLimitRecovery(taskIds)
         : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`;
     if (phase === 'implement' || phase === 'spec_review') {
@@ -4582,9 +4593,6 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
     // Reopen even completed members so the whole bundle re-enters this phase.
     // This is safe only while no agent session runs after routing writes.
     const reason = `${endSentence(error.reason)} ${recovery}`;
-    const implementResume = usageLimit && phase === 'implement' && error.implementHead && error.sessionId
-        ? { head: error.implementHead, session_id: error.sessionId }
-        : undefined;
     splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, implementResume });
     const title = usageLimit ? 'CODEX USAGE LIMIT' : 'AGENT SESSION FAILED';
     console.log('');
