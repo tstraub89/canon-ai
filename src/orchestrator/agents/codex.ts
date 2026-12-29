@@ -31,6 +31,7 @@ type CodexFailureEvent = { type?: string; message?: unknown; error?: unknown };
 export function createCodexFailureTracker() {
     let lastError: string | null = null;
     let lastTurnFailure: string | null = null;
+    const selectedMessage = () => lastTurnFailure ?? lastError;
     return {
         observe(event: CodexFailureEvent): void {
             if (event.type !== 'error' && event.type !== 'turn.failed') return;
@@ -39,13 +40,17 @@ export function createCodexFailureTracker() {
             if (typeof raw !== 'string') return;
             const line = raw.replace(/\s+/g, ' ').trim();
             if (!line) return;
-            const characters = Array.from(line);
-            const message = characters.length > 500 ? characters.slice(0, 499).join('') + '…' : line;
-            if (event.type === 'turn.failed') lastTurnFailure = message;
-            else lastError = message;
+            if (event.type === 'turn.failed') lastTurnFailure = line;
+            else lastError = line;
         },
         message(): string | null {
-            return lastTurnFailure ?? lastError;
+            const message = selectedMessage();
+            if (message === null) return null;
+            const characters = Array.from(message);
+            return characters.length > 500 ? characters.slice(0, 499).join('') + '…' : message;
+        },
+        usageLimit(exitCode: number | null): boolean {
+            return codexUsageLimit(exitCode, selectedMessage());
         },
     };
 }
@@ -78,7 +83,7 @@ export async function runCodex(
     const safePrompt = makePromptArgSafe(prompt);
     const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
     const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}\n\n${renderedPrompt}`;
-    info(resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Codex...');
+    info(!interactive && resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Codex...');
     info(`Model: ${model} | Effort: ${effort}`);
 
     const startMs = Date.now();
@@ -92,7 +97,7 @@ export async function runCodex(
     try {
         if (interactive) {
             console.log('');
-            console.log(resumeId ? '─── Resuming interactive Codex session ───' : '─── Opening interactive Codex session ───');
+            console.log('─── Opening interactive Codex session ───');
             console.log("Prompt loaded. You're in the driver's seat.");
             console.log('───────────────────────────────────────────');
             console.log('');
@@ -161,15 +166,15 @@ export async function runCodex(
         if (result.spawnError) {
             console.error(result.spawnError.message);
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'spawn_error', reason: `codex session spawn error: ${result.spawnError.message}${report}` });
+            throw new AgentSessionError({ agent: 'codex', kind: 'spawn_error', failureMessage, reason: `codex session spawn error: ${result.spawnError.message}${report}` });
         }
         if (result.stalled) {
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'stalled', reason: `codex session stalled${report}` });
+            throw new AgentSessionError({ agent: 'codex', kind: 'stalled', failureMessage, reason: `codex session stalled${report}` });
         }
         if (result.signal) {
             status = 'failed';
-            throw new AgentSessionError({ agent: 'codex', kind: 'signal', reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
+            throw new AgentSessionError({ agent: 'codex', kind: 'signal', failureMessage, reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
         }
 
         if (result.exitCode !== 0) {
@@ -183,7 +188,7 @@ export async function runCodex(
             text: displayChunks.join('\n\n'),
             health: health.snapshot(),
             failureMessage,
-            usageLimit: codexUsageLimit(result.exitCode, failureMessage),
+            usageLimit: failures.usageLimit(result.exitCode),
         };
     } catch (err) {
         status = 'failed';
@@ -279,7 +284,7 @@ export async function runColdCodexReview(
         return {
             success,
             ...(failureMessage ? { failureMessage } : {}),
-            ...(codexUsageLimit(result.exitCode, failureMessage) ? { usageLimit: true } : {}),
+            ...(!success && failures.usageLimit(result.exitCode) ? { usageLimit: true } : {}),
             findings,
             durationMs: Date.now() - startMs,
         };

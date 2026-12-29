@@ -2149,7 +2149,7 @@ void test('Gemini delta reuses the previous mixed scope record without resolving
     });
 });
 
-for (const scenario of ['ordinary failure', 'usage limit', 'delicate full-send usage limit'] as const) {
+for (const scenario of ['ordinary failure', 'usage limit', 'long usage limit message', 'delicate full-send usage limit'] as const) {
     void test(`cold Codex review parks with its failure reason: ${scenario}`, () => {
         withTempDir('cold-review-failure-', dir => {
             const id = 'review-limit';
@@ -2160,7 +2160,9 @@ for (const scenario of ['ordinary failure', 'usage limit', 'delicate full-send u
             saved.delicate = delicate;
             saved.full_send = delicate;
             writeStatusToFile(fixture.statusPath, saved);
-            const message = scenario === 'ordinary failure' ? 'Codex authentication expired' : PLAN_LIMIT;
+            const message = scenario === 'ordinary failure' ? 'Codex authentication expired'
+                : scenario === 'long usage limit message' ? `${'x'.repeat(520)} ${PLAN_LIMIT}` : PLAN_LIMIT;
+            const displayed = scenario === 'long usage limit message' ? 'x'.repeat(499) + '…' : message;
             const usageLimit = scenario !== 'ordinary failure';
             const env = {
                 ...process.env, CANON_PROVIDER: undefined, CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
@@ -2175,7 +2177,8 @@ for (const scenario of ['ordinary failure', 'usage limit', 'delicate full-send u
             assert.equal(blocked.phases.code_review?.status, 'blocked');
             const escalation = blocked.escalations?.[0];
             assert.ok(escalation, combinedOutput(run));
-            assert.ok(escalation.reason.includes(message), escalation.reason);
+            assert.ok(escalation.reason.includes(displayed), escalation.reason);
+            assert.doesNotMatch(escalation.reason, /x{500}/);
             assert.equal(escalation.usage_limit, usageLimit ? true : undefined);
             assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['codex']);
             assert.match(escalation.reason, /cold-Codex review could not be obtained/);

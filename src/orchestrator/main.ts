@@ -1,4 +1,4 @@
-import { endSentence, isAgentSessionError, type AgentSessionError, usageLimitError } from './agents/errors.js';
+import { AgentSessionError, endSentence, isAgentSessionError, usageLimitError } from './agents/errors.js';
 import { BACKEND_DISPLAY_NAMES } from '../lib/pipeline-policy.js';
 import { loadDocsFreshnessConfig, requireDocsFreshnessConfig, resolveDocsFreshness, formatUnknownKeysWarning, SHIP_MERGE_METHODS } from './docs-freshness.js';
 import type { ShipMergeMethod } from './docs-freshness.js';
@@ -24,7 +24,7 @@ import * as splitWorktree from './worktree.js';
 import * as splitPolicy from './policy.js';
 import * as splitValidation from './validation.js';
 import { INSTALL_HINTS } from '../cli/deps.js';
-import { agentBackendFor } from './agents/backend.js';
+import { agentBackendFor, type AgentRunResult } from './agents/backend.js';
 import { promptArtifactFixup } from './prompts/index.js';
 import { refreshCanonSnapshotsAtPaths } from './canon-snapshot.js';
 import { detachAndExit, readCanonPid, removeCanonPid, shouldAutoDetach } from './detach.js';
@@ -4456,7 +4456,22 @@ async function runRetryForPhase(
         taskId, title: status.title ?? taskId, specReviewVerdict: '',
         iterations: 0, iterations_current_loop: 0, iterations_total: 0, rerouteCount: 0, status,
     }];
-    const result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+    let result: AgentRunResult;
+    try {
+        result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+    } catch (error) {
+        const initial = lastAgentExit;
+        if (!isAgentSessionError(error) || error.failureMessage || !initial?.message) throw error;
+        throw new AgentSessionError({
+            agent: error.agent,
+            kind: error.kind,
+            exitCode: error.exitCode,
+            signal: error.signal,
+            sessionId: error.sessionId,
+            implementHead: error.implementHead,
+            reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`,
+        });
+    }
 
     if (result.usageLimit && result.failureMessage && (phase === 'implement' || phase === 'spec_review')) {
         const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);

@@ -84,6 +84,7 @@ var AgentSessionError = class extends Error {
   exitCode;
   signal;
   reason;
+  failureMessage;
   sessionId;
   implementHead;
   constructor(options) {
@@ -92,6 +93,7 @@ var AgentSessionError = class extends Error {
     this.agent = options.agent;
     this.kind = options.kind;
     this.reason = options.reason;
+    this.failureMessage = options.failureMessage ?? null;
     this.sessionId = options.sessionId ?? null;
     this.implementHead = options.implementHead ?? null;
     this.exitCode = options.exitCode ?? null;
@@ -3428,6 +3430,7 @@ function codexUsageLimit(exitCode, message) {
 function createCodexFailureTracker() {
   let lastError = null;
   let lastTurnFailure = null;
+  const selectedMessage = () => lastTurnFailure ?? lastError;
   return {
     observe(event) {
       if (event.type !== "error" && event.type !== "turn.failed") return;
@@ -3435,13 +3438,17 @@ function createCodexFailureTracker() {
       if (typeof raw !== "string") return;
       const line = raw.replace(/\s+/g, " ").trim();
       if (!line) return;
-      const characters = Array.from(line);
-      const message = characters.length > 500 ? characters.slice(0, 499).join("") + "\u2026" : line;
-      if (event.type === "turn.failed") lastTurnFailure = message;
-      else lastError = message;
+      if (event.type === "turn.failed") lastTurnFailure = line;
+      else lastError = line;
     },
     message() {
-      return lastTurnFailure ?? lastError;
+      const message = selectedMessage();
+      if (message === null) return null;
+      const characters = Array.from(message);
+      return characters.length > 500 ? characters.slice(0, 499).join("") + "\u2026" : message;
+    },
+    usageLimit(exitCode) {
+      return codexUsageLimit(exitCode, selectedMessage());
     }
   };
 }
@@ -3457,7 +3464,7 @@ async function runCodex(prompt, interactive, resumeId, model, effort, metricsCon
   const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}
 
 ${renderedPrompt}`;
-  info(resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : "Calling Codex...");
+  info(!interactive && resumeId ? `Calling Codex (resuming ${resumeId.slice(0, 8)}...)...` : "Calling Codex...");
   info(`Model: ${model} | Effort: ${effort}`);
   const startMs = Date.now();
   let status = "ok";
@@ -3468,7 +3475,7 @@ ${renderedPrompt}`;
   try {
     if (interactive) {
       console.log("");
-      console.log(resumeId ? "\u2500\u2500\u2500 Resuming interactive Codex session \u2500\u2500\u2500" : "\u2500\u2500\u2500 Opening interactive Codex session \u2500\u2500\u2500");
+      console.log("\u2500\u2500\u2500 Opening interactive Codex session \u2500\u2500\u2500");
       console.log("Prompt loaded. You're in the driver's seat.");
       console.log("\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
       console.log("");
@@ -3529,15 +3536,15 @@ ${renderedPrompt}`;
     if (result.spawnError) {
       console.error(result.spawnError.message);
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "spawn_error", reason: `codex session spawn error: ${result.spawnError.message}${report}` });
+      throw new AgentSessionError({ agent: "codex", kind: "spawn_error", failureMessage, reason: `codex session spawn error: ${result.spawnError.message}${report}` });
     }
     if (result.stalled) {
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "stalled", reason: `codex session stalled${report}` });
+      throw new AgentSessionError({ agent: "codex", kind: "stalled", failureMessage, reason: `codex session stalled${report}` });
     }
     if (result.signal) {
       status = "failed";
-      throw new AgentSessionError({ agent: "codex", kind: "signal", reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
+      throw new AgentSessionError({ agent: "codex", kind: "signal", failureMessage, reason: `codex session received signal ${result.signal}${report}`, signal: result.signal });
     }
     if (result.exitCode !== 0) {
       status = "failed";
@@ -3549,7 +3556,7 @@ ${renderedPrompt}`;
       text: displayChunks.join("\n\n"),
       health: health.snapshot(),
       failureMessage,
-      usageLimit: codexUsageLimit(result.exitCode, failureMessage)
+      usageLimit: failures.usageLimit(result.exitCode)
     };
   } catch (err) {
     status = "failed";
@@ -3627,7 +3634,7 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
     return {
       success,
       ...failureMessage ? { failureMessage } : {},
-      ...codexUsageLimit(result.exitCode, failureMessage) ? { usageLimit: true } : {},
+      ...!success && failures.usageLimit(result.exitCode) ? { usageLimit: true } : {},
       findings,
       durationMs: Date.now() - startMs
     };
@@ -13773,7 +13780,22 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
     rerouteCount: 0,
     status
   }];
-  const result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+  let result;
+  try {
+    result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+  } catch (error) {
+    const initial = lastAgentExit;
+    if (!isAgentSessionError(error) || error.failureMessage || !initial?.message) throw error;
+    throw new AgentSessionError({
+      agent: error.agent,
+      kind: error.kind,
+      exitCode: error.exitCode,
+      signal: error.signal,
+      sessionId: error.sessionId,
+      implementHead: error.implementHead,
+      reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`
+    });
+  }
   if (result.usageLimit && result.failureMessage && (phase === "implement" || phase === "spec_review")) {
     const complete = phase === "implement" ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
     if (!complete) {

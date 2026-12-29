@@ -8,6 +8,7 @@ export class AgentSessionError extends Error {
     readonly exitCode: number | null;
     readonly signal: NodeJS.Signals | null;
     readonly reason: string;
+    readonly failureMessage: string | null;
     readonly sessionId: string | null;
     readonly implementHead: string | null;
 
@@ -17,6 +18,7 @@ export class AgentSessionError extends Error {
         agent: AgentSessionError['agent'];
         kind: AgentSessionError['kind'];
         reason: string;
+        failureMessage?: string | null;
         exitCode?: number | null;
         signal?: NodeJS.Signals | null;
     }) {
@@ -25,6 +27,7 @@ export class AgentSessionError extends Error {
         this.agent = options.agent;
         this.kind = options.kind;
         this.reason = options.reason;
+        this.failureMessage = options.failureMessage ?? null;
         this.sessionId = options.sessionId ?? null;
         this.implementHead = options.implementHead ?? null;
         this.exitCode = options.exitCode ?? null;

@@ -296,15 +296,15 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
         'if [ "' + agent + '" = "claude" ] && [ -n "${FAKE_CLAUDE_SESSION_ID:-}" ]; then printf \'{"type":"result","result":"ok","session_id":"%s"}\\n\' "$FAKE_CLAUDE_SESSION_ID"; fi',
             ...(agent === 'codex' ? [
                 'if [ -n "${FAKE_CODEX_RESULTS:-}" ]; then',
-                `node - <<'NODE'`,
+                `exec node - <<'NODE'`,
                 'const fs = require("node:fs");',
                 'const count = fs.readFileSync(process.env.FAKE_AGENT_LOG, "utf8").split("\\n").filter(line => line === "codex").length;',
                 'const result = JSON.parse(process.env.FAKE_CODEX_RESULTS)[count - 1];',
                 'for (const event of result?.events ?? []) console.log(JSON.stringify(event));',
                 'if (result?.stderr) console.error(result.stderr);',
-                'process.exitCode = result?.exit ?? 0;',
+                'if (result?.signal) process.stdout.write("", () => process.kill(process.pid, result.signal));',
+                'else process.exitCode = result?.exit ?? 0;',
                 'NODE',
-                'exit $?',
                 'fi',
             ] : []),
             ...(agent === 'agy' ? [

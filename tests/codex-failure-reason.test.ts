@@ -129,7 +129,7 @@ type Fixture = ReturnType<typeof makeImplementGateFixture>;
 type RunResult = ReturnType<Fixture['main']>;
 const seed = implementGateSeedFile;
 const changeSource = `fs.appendFileSync(${JSON.stringify(seed)}, 'work in progress');`;
-const results = (...entries: (typeof limitResult & { stderr?: string })[]) => ({
+const results = (...entries: (typeof limitResult & { stderr?: string; signal?: NodeJS.Signals })[]) => ({
     FAKE_CODEX_RESULTS: JSON.stringify(entries),
 });
 const success = { events: [], exit: 0 };
@@ -306,6 +306,49 @@ for (const where of ['retry', 'initial', 'only agent, command and stderr'] as co
             } else {
                 assert.ok(!marker.includes(PLAN_LIMIT));
             }
+        });
+    });
+}
+
+void test('an implement usage-limit phrase past the display limit still parks without a retry', () => {
+    withTempDir('implement-long-limit-', dir => {
+        const f = makeImplementGateFixture(dir);
+        const prefix = 'x'.repeat(520);
+        const message = `${prefix} ${OUT_OF_CREDITS}`;
+        const displayed = 'x'.repeat(499) + '…';
+        const run = f.main([], {
+            ...f.script(changeSource),
+            ...results({ events: codexLimitEvents(message), exit: 1 }),
+        });
+        assert.deepEqual(f.argv().map(call => call.agent), ['codex'], combinedOutput(run));
+        const reason = assertLimitBlock(f, run, 'implement', 1, displayed);
+        assert.match(run.stderr, /Codex exited with status 1: x{499}… —/);
+        assert.match(reason, /x{499}… Once the limit clears/);
+        assert.doesNotMatch(combinedOutput(run), /x{500}|Attempting one-shot retry/);
+    });
+});
+
+for (const retryMessage of [null, 'Authentication expired during the retry']) {
+    void test(`an implement retry killed by SIGTERM ${retryMessage ? 'uses its own message' : 'keeps the initial message'}`, () => {
+        withTempDir('implement-retry-signal-', dir => {
+            const f = makeImplementGateFixture(dir);
+            const run = f.main([], {
+                ...f.script(changeSource),
+                ...results(firstFailure, {
+                    events: retryMessage ? [failedTurn(retryMessage)] : [], exit: 1, signal: 'SIGTERM',
+                }),
+            });
+            assert.equal(run.status, 2, combinedOutput(run));
+            assert.deepEqual(f.argv().map(call => call.agent), ['codex', 'codex']);
+            assert.equal(f.status().phases.implement?.status, 'blocked');
+            const escalation = f.status().escalations?.[0];
+            assert.ok(escalation, combinedOutput(run));
+            const diagnostic = retryMessage ?? 'The initial stream disconnected';
+            assert.ok(escalation.reason.includes(`codex session received signal SIGTERM; Codex reported: ${diagnostic}`), escalation.reason);
+            const marker = run.stderr.split('\n').find(line => line.includes('orchestrator exit code=2'));
+            assert.ok(marker, run.stderr);
+            assert.ok(marker.includes('codex session received signal SIGTERM') && marker.includes(diagnostic), marker);
+            if (retryMessage) assert.doesNotMatch(marker, /initial stream/);
         });
     });
 }
@@ -711,6 +754,8 @@ void test('an interactive reroute continuation counts the interrupted Codex comm
             ...f.env, FAKE_AGENT_COMPLETE_PHASE: 'implement',
         }, f.localDir);
         assert.equal(f.argv()[1]?.argv[0], '-m', combinedOutput(next));
+        assert.match(next.stdout, /Opening interactive Codex session/);
+        assert.doesNotMatch(next.stdout, /Calling Codex \(resuming|Resuming interactive Codex session/);
         assert.equal(next.status, 0, combinedOutput(next));
         assert.match(next.stdout, /Next phase: code_review/);
         assert.equal(f.status().escalations?.length, 1);
