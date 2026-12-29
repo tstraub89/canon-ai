@@ -1,7 +1,7 @@
 {
   "id": "test-only-review-findings",
   "title": "Let projects carry test-only code review findings to QA",
-  "status": "spec_review",
+  "status": "implement",
   "created": "2026-12-29",
   "updated": "2026-12-29",
   "branch": "",
@@ -9,14 +9,14 @@
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "95dc9989fd0683c7d83ac1b6de8d1aa5130c5b9b",
+    "orchestrator_commit": "e85bc052536ca6b0bb519d8ea51450d803039e29",
     "canon_version": "3.26.0",
-    "codex_cli": "codex-cli 0.180.0",
+    "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.358 (Claude Code)"
   },
   "task_size": "M",
   "delicate": false,
-  "human_spec_gate": true,
+  "human_spec_gate": false,
   "full_send": false,
   "worktree": false,
   "_pr_pinning": "the PR number pinned by --pr lives in the gitignored sidecar tasks/<id>/.pr-number (not in this file); --ship reads it for forge-proof merge verification. Sidecar absence is valid (legacy/pre-PR state).",
@@ -26,18 +26,20 @@
       "agent": "claude"
     },
     "spec_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex",
-      "verdict": "",
+      "verdict": "approved",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
+      "iterations_total": 1,
       "changes_requested_total": 0,
-      "auto_block_count": 0
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "plan": {
-      "status": "pending",
-      "agent": "claude"
+      "status": "done",
+      "agent": "claude",
+      "auto_block_count": 1
     },
     "implement": {
       "status": "pending",
@@ -62,10 +64,23 @@
       "agent": "human"
     }
   },
-  "escalations": [],
-  "sessions": {},
+  "escalations": [
+    {
+      "date": "2026-12-29",
+      "phase": "plan",
+      "iteration_count": 0,
+      "reason": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET). Fix the cause (auth, budget — raise `CLAUDE_BUDGET`, network), then re-run `canon run test-only-review-findings`.",
+      "cause": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET)"
+    }
+  ],
+  "sessions": {
+    "spec_reviewer": "01a2bf98-784c-7152-afb7-e137ac9ec2d5"
+  },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
-  "provider": "mixed"
+  "provider": "mixed",
+  "session_backends": {
+    "spec_reviewer": "codex"
+  }
 }
