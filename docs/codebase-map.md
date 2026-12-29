@@ -38,12 +38,12 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | State I/O and session storage | `src/orchestrator/state.ts` | `status.json`, backend-tagged session writes/clears and use-time compatibility, derived status, task/worktree path helpers; exports `validateStatus`, `readStatusFromPath`, and the `--reroute` admission predicate `isRerouteAdmitted` |
 | Shared run-context resolver | `src/orchestrator/run-context.ts` | Orphan-tolerant task-dir lookup, EPERM-tolerant PID probe, `gatherRunContext()` — consumed by `watch`, `doctor`, `stop`; injectable seams for tests |
 | Git plumbing and porcelain parsing | `src/orchestrator/git.ts` | Branch helpers, commits, porcelain parsers |
-| Docs-freshness config | `src/orchestrator/docs-freshness.ts` | Project config loader/validator (also `ship.merge_method` and the main-checkout `codex` and `code_review` sections), pure set resolver, dot-aware glob matcher |
+| Docs-freshness config | `src/orchestrator/docs-freshness.ts` | Project config loader/validator (also `ship.merge_method` and the main-checkout `codex`, `agy` and `code_review` sections), pure set resolver, dot-aware glob matcher |
 | Worktree management | `src/orchestrator/worktree.ts` | Worktree lifecycle, cleanup/detect helpers, `findExistingWorktreeForBranch`, and pipeline file registries |
 | Validation gates and diff checks | `src/orchestrator/validation.ts` | Handoff validation, diff cross-checks, done.md salvage helpers |
 | `canon watch` command | `src/cli/commands/watch.ts` | Blocking observer for detached runs — attach-time + idle classification, `--until`, `--timeout`, `--follow` |
 | `canon stop` command | `src/cli/commands/stop.ts` | Gracefully terminates detached run; SIGTERM → SIGKILL; CASE A–D pid selection |
-| `canon doctor` command | `src/cli/commands/doctor.ts` | Point-in-time health check: active orchestrators, stale heartbeats, worktree state, task-quality-log header, main-checkout `.canon/config.json` `codex` section validity (`checkCodexConfig`) and `code_review` section validity (`checkCodeReviewConfig`, every provider), Linux Codex sandbox network access (`checkCodexSandboxNetwork`), and canon discovery nudge (warns when neither file exists or neither mentions canon) |
+| `canon doctor` command | `src/cli/commands/doctor.ts` | Point-in-time health check: active orchestrators, stale heartbeats, worktree state, task-quality-log header, main-checkout `.canon/config.json` `codex` section validity (`checkCodexConfig`, skipped under Gemini) or `agy` section and model catalog (`checkAgy`, Gemini), `code_review` section validity (`checkCodeReviewConfig`, every provider), Linux Codex sandbox network access (`checkCodexSandboxNetwork`), and canon discovery nudge (warns when neither file exists or neither mentions canon) |
 | `canon init` / `canon upgrade` | `src/cli/commands/init.ts`, `src/cli/commands/upgrade.ts` | Scaffold and refresh `CANON_OWNED` files, the `.gitignore` block and npm script entries |
 | Canon runtime `.gitignore` block | `src/lib/canon-block.ts`, `src/cli/commands/init.ts`, `src/cli/commands/upgrade.ts`, `src/cli/commands/doctor.ts` | canon manages a `# canon:start`/`# canon:end` block in `.gitignore`; `canon upgrade` refreshes it. |
 | CLI entrypoint + dispatch | `src/cli/index.ts` | `printHelp()` (command summary only; each command's usage lives with its declaration), top-level `switch` dispatch for all `canon` commands |
@@ -58,6 +58,7 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | `canon update` command | `src/cli/commands/update.ts` | Resolves the running install's root (`local`/`global`/`npx`, realpath-canonicalized); gates on manifest presence + `canon-ai` dependency listing; installs the latest final release from npm after resolving and verifying its tag, or installs a labeled `main`/ref/SHA development build from GitHub; writes `provenance.json` in `.canon` (write-only — no reader yet) |
 | Phase routing logic (phase order, transitions) | `src/orchestrator/main.ts` (`runPhase()`, `checkAndRoute()`) | `PHASE_ORDER` is defined in `src/orchestrator/types.ts`; `main.ts` aliases it |
 | Auto-commit after implement (verifies handoff vs. dirty tree) | `src/orchestrator/main.ts`, `src/orchestrator/git.ts`, `src/orchestrator/validation.ts` | |
+| Implement change gate and handoff evidence check | `src/orchestrator/phases/implement.ts`, `src/orchestrator/validation.ts`, `src/orchestrator/git.ts` | `enforceImplementChangeGate()` → `evaluateImplementChangeGate()` over `collectImplementChangeSet()`; `checkImplementEvidence()` is also used by `main.ts` recovery |
 | GitHub PR create, update, lookup, merge and proof REST calls | `src/orchestrator/forge.ts` | Central REST adapter for GitHub PR operations |
 | Pre-flight gate before code review (validation outcomes, AC coverage, baseline Self-Check presence/fill) | `src/orchestrator/validation.ts` | |
 | Handoff Changes-table parser | `src/orchestrator/validation.ts` | Extracts comma-separated backtick-path / markdown-link tokens per cell |
@@ -87,7 +88,7 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | done.md Follow-ups parser | `src/orchestrator/followups.ts` | Parses and classifies `## Follow-ups`; used by the QA phase gate and `--ship` listing |
 | Prompt rendering | `src/orchestrator/prompts/render.ts` | Mustache rendering with LLM-safe escape-disable; consumed by `src/orchestrator/prompts/index.ts` |
 | Prompt startup constants | `src/orchestrator/prompts/helpers.ts` | Startup and headless strings for Claude, Codex and agy, `implementationStartup(provider)`, `PHASE_ARTIFACT_COMPLETION`, `toResumePrompt()`, `makePromptArgSafe()` (NUL-byte escaping for prompt args) |
-| Agent stream handler | `src/orchestrator/agents/stream.ts` | Child process stdout/stderr muxer with stall detection and graceful kill; shared by `claude.ts` and `codex.ts` |
+| Agent stream handler | `src/orchestrator/agents/stream.ts` | Child process stdout/stderr muxer with stall detection and graceful kill; shared by `claude.ts`, `codex.ts` and `agy.ts` |
 | Scaffold destination safety | `src/lib/scaffold-paths.ts` | Rejects symlinks in init/upgrade destination paths before writes, including dangling links and parent directories |
 | Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort, session health); widens stale headers on the next row write |
 | Telemetry fold on ship | `src/orchestrator/telemetry-fold.ts` | Folds fragments into `docs/pipeline-invocations.md`, `docs/task-quality-log.md` and `docs/lessons-learned.md` |
@@ -148,6 +149,7 @@ These must stay current — the pipeline reads the protected `docs/*` corpus at 
 | Docs refs validator | `scripts/docs-refs-check.mjs` | Markdown reference gate; run via `npm run docs-refs-check` |
 | Docs refs validator tests | `tests/docs-refs-check.test.ts` | |
 | Codex config tests | `tests/run-task-codex-config.test.ts` | `codex` section parsing, precedence, main-checkout-only reads; `code_review` startup validation |
+| Codex failure messages and usage-limit stops | `tests/codex-failure-reason.test.ts` | Reported failure text, phase parks and session resume |
 | Round-1 review metrics | `scripts/review-metrics.mjs` | canon-ai-local: counts first-round `code_review` findings per archived task by category and failure kind; flags are listed in the file header |
 | Docs refs config | `scripts/docs-refs-config.mjs` | Adopter-owned tuning surface loaded by `scripts/docs-refs-check.mjs`; canon-ai-dev re-adds `templates/` here so its own gate still scans templates. |
 | Canon-managed template sync | `tests/sync-canon-templates.test.ts` | Sync direction, delimiter preservation, CLI check, hook regression |

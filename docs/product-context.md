@@ -32,7 +32,7 @@ The thesis: LLMs are excellent at writing code and bad at four specific things �
 |---|---|
 | **Task** | A unit of work tracked under `tasks/<id>/`. Has a spec, plan, implementation, review, QA, and human-review phases. |
 | **Phase** | One stage of a task's lifecycle (`spec`, `spec_review`, `plan`, `implement`, `code_review`, `qa`, `human_review`). |
-| **Spec** | The contract for what a task accomplishes. Written by Claude (architect), reviewed by the spec reviewer (full tier) or by the human (fast tier). Approved before implementation begins. |
+| **Spec** | The contract for what a task accomplishes. Written by Claude (architect), reviewed by the spec reviewer (full tier) and approved by the human (both tiers). Approved before implementation begins. |
 | **Plan** | The implementation steps Claude lays out after spec approval. References specific files and existing patterns. |
 | **Handoff** | The artifact the implementer writes after implementing — what files changed, what ACs were met, what validation outcomes are. The reviewer reads this alongside the diff. |
 | **Review** | Multi-lens code review. In mixed mode the orchestrator pre-obtains a cold-Codex diff review, and in Gemini mode it pre-obtains a cold-Gemini review with pinned ranges. A Claude foreman then spawns an anchored Claude lens (Stage 1 gate + Stage 2 quality) and a cold-Claude lens (diff only), synthesizes the available findings, and writes one `review.md`. Claude mode uses the anchored and cold-Claude lenses. By default test problems block like product bugs; with `code_review.test_findings` set to `"carry"`, a review of non-delicate work can pass confirmed test-only gaps to QA follow-ups (see `docs/pipeline-orchestrator.md` §"Code review settings"). |
@@ -51,14 +51,14 @@ The thesis: LLMs are excellent at writing code and bad at four specific things �
 | **Provider** | Who holds the pipeline roles: `mixed` (default; Claude Code authors, plans, reviews, and QAs, while Codex CLI reviews specs, implements, and supplies the cold code-review lens), `gemini` (the same role split with Gemini via agy in the Codex roles), or `claude` (every role on Claude Code). Set via `CANON_PROVIDER`; pinned per task at creation, changed with `canon task set <id> provider <mixed\|claude\|gemini>`. |
 | **Operator** | The human running `canon`, usually through a Conversational Claude session; the "Human" role in `AGENTS.md`. |
 | **Conversational Claude** | The Claude session the human chats with directly. Writes specs, invokes the pipeline, monitors progress. Distinct from pipeline Claude sessions, which the orchestrator spawns for plan / review / QA. |
-| **Pipeline Claude** | A Claude session spawned by `run-task.ts` for a specific phase (plan, code_review, qa). Does not interact with the human directly. |
+| **Pipeline Claude** | A Claude session spawned by the orchestrator for a pipeline phase (spec, plan, code_review, qa; also spec_review and implement under the `claude` provider). Does not interact with the human directly. |
 | **The canon** | The accumulated rules in `docs/patterns.md`, `docs/decisions.md`, `docs/lessons-learned.md` — the doctrine all agents work under. |
 
 ## Primary User Flows
 
 ### Flow 1: Adopt canon-ai in a new repo (downstream user)
 
-1. Install the package: `npm install -D canon-ai` (or global). This pulls in the `canon` CLI plus bundled templates, skills, and orchestrator scripts.
+1. Install the package: `npm install -g canon-ai` (a project-local `-D` install also works; run it as `npx canon`). This pulls in the `canon` CLI plus bundled templates, skills, and orchestrator scripts.
 2. Run `canon init` in the target repo. It scaffolds `.canon/` (templates, README), the canon-owned skills, and the `docs/` stubs with `TODO[canon]` markers.
 3. From Claude Code, run `/canon-init`. The skill grills on project context (stack, domain, delicate surfaces, voice) and fills the scaffolded `docs/` corpus with project-specific content. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex.
 4. Create the first task: `canon task new <id> <title>`. Write a spec conversationally with Claude (or invoke `/canon-spec`).
@@ -69,8 +69,8 @@ The thesis: LLMs are excellent at writing code and bad at four specific things �
 ### Flow 2: Run a task (the standard pipeline lifecycle)
 
 1. **Human + conversational Claude** discuss the problem. Claude grills on shape and decomposition (full tier) or asks clarifying questions (fast tier), then writes `spec.md` in `tasks/<id>/`.
-2. **Human reads spec, approves at the spec gate.** Claude invokes `canon run <id>`.
-3. **Pipeline runs**: spec_review (full tier) → plan → implement → code_review → qa, with automatic review loops on `changes_requested` and auto-block on loop-cap hits.
+2. **Human reads the spec**, then Claude invokes `canon run <id>`. On full tier, the run stops at the spec gate after spec_review; the human approves and `canon run <id>` is run again (`--full-send` skips the gate). Fast tier has no spec_review, so the human approves before the first run.
+3. **Pipeline runs**: spec_review and spec gate (full tier) → plan → implement → code_review → qa, with automatic review loops on `changes_requested` and auto-block on loop-cap hits.
 4. **Human reviews `done.md` and decides each untracked follow-up** (file now, write after merge, drop, or fix in this task with `--reroute`), recording the outcome in its Tracked cell before marking the phase done with `canon task phase <id> human_review done` (pending checks in `done.md` must be completed or waived with an `Acknowledged:` line).
 5. Open the draft PR with `canon run <id> --pr`; after approval, `canon run <id> --ship` merges it, tears down the worktree and archives the task, then lists post-ship follow-ups to write in the post-ship docs commit and untracked follow-ups to decide. Lessons are distilled into `lessons-learned.md`.
 
@@ -123,7 +123,7 @@ Adopters of canon-ai add their own project-specific delicate domains to this lis
 
 canon-ai ships an opinionated communication norm for agents. The shared project overview documents it:
 
-> Lead with the finding, not a cushion. Drop non-load-bearing praise — "great work overall, but…" adds noise. Hedge only when uncertainty is real; omit hedging words ("might", "possibly") when it isn't. End at the last substantive sentence; no trailing pleasantries. Disagreement is signal — push back on specs and reviews you disagree with, and say why.
+> Communication: lead with the finding, surface real disagreement, and make risks and tradeoffs visible to the human. Tone is project taste; honest signal is canon discipline.
 
 This applies to: spec authorship, code review, handoff writing, QA summaries, and inter-agent communication. **What's not flexible**: agents must surface real disagreement rather than yielding to politeness. The human must hear about risks and tradeoffs rather than getting filtered output. *Tone preference can be adjusted per project; honest signal is canon discipline.*
 

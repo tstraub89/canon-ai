@@ -8,6 +8,18 @@
 
 - **Code review can send test-only findings to QA instead of back to the implementer.** Set `code_review.test_findings` to `"carry"` in `.canon/config.json`, and a review whose only remaining problems are test gaps is approved with nits. Each gap is recorded in `review.md` and listed as a QA follow-up. Product code still gets its full review. Failing checks, anything that could hide a broken feature, weakened existing tests, missing red-first evidence and delicate tasks still block. The default is `"block"`, so nothing changes unless you set it. Run `canon upgrade` before turning it on, because the installed reviewer files changed too.
 - **`canon doctor` checks the code review setting.** A new "Code review config" check runs for every provider and fails on an invalid value, which also stops `canon run` at startup.
+- **Implement blocks when nothing it was meant to change has changed.** After an implement session, canon checks that the task's Affected Files changed. If none did, the run stops with exit code 2, says which tasks changed nothing and what else changed, and prints the commands to re-run or to accept the result. The re-run starts a fresh implementer session. Code-review revisions keep their own no-change check.
+- **Telemetry records agent session health.** The invocation table has a new last column, Health, that counts commands, empty commands and reasoning tokens for non-interactive Codex, Claude and agy sessions. Nothing blocks on these counts. Run `canon upgrade` to widen the shared log's header.
+
+### Changed
+
+- **`canon run --pr` refreshes the description of an open PR.** Re-running `--pr` now updates the description from `CANON_PR_BODY` or the task's `pr-body.md`, replacing any edits made on GitHub. If neither has real content, canon leaves the description alone and says why. A multi-task bundle uses only `CANON_PR_BODY`.
+
+### Fixed
+
+- **Canon stops on a Codex usage limit instead of retrying.** When Codex reports a plan limit, spend cap or spend limit, used-up credits or an exceeded quota, canon blocks the phase for every task in the run and prints the command to re-run once the limit clears. For implement and spec review, a non-interactive re-run resumes the interrupted Codex session.
+- **A failed Codex call shows Codex's own message.** The warning and the stop reason used to say only `Codex exited with status 1`.
+- **`canon task accept <id> implement` no longer refuses canon's own task files in a linked worktree.** It could mistake the task's status file for uncommitted source and ask for `--force`.
 
 ## [3.26.0] — 2026-12-21
 

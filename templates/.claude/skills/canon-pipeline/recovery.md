@@ -7,6 +7,7 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 ## Contents
 
 - Codex usage limit (auto-block)
+- Implement changed no Affected Files (auto-block)
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
 - Code review halted on `spec_gap`
 - Code review stopped without a verdict (reviewer-set `blocked`)
@@ -27,7 +28,16 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 
 Canon blocks the interrupted phase for every task in the run. The escalation and exit reason include Codex's message and a `canon run` command listing all task IDs. Run it after the limit resets or after you add credits or raise the cap or quota. The command leaves the startup guard and Affected Files pre-flight in effect. For a delicate full-send task, the stop explains that startup requires `--force` and that the flag lets implementation proceed past manifest problems and skips the change gate for tasks with those problems. Fix any manifest problems before adding the flag, or turn full-send off.
 
-Headless implement and spec review re-runs resume the stored Codex session when available. An interactive re-run opens a fresh Codex session in the same checkout. Implement continues from partial work, using the usual revision or reroute prompt when applicable. On a reroute or revision re-run, Canon counts changes committed during interrupted attempts in the same implement round when their stop commits are still in the checkout’s history. It measures each attempt separately so commits made during the pauses do not count. Interactive re-runs use the same rule and include the full startup instructions. Spec review repeats the interrupted round with its phase-entry counters. A cold code review starts a fresh session.
+A headless re-run resumes the stored implement or spec review Codex session; an interactive one starts fresh. Committed partial work still counts, and an interrupted spec review does not count toward the review cap. See §"Session Resumption" and §"Auto-Branch + Auto-Commit" in `docs/pipeline-orchestrator.md`.
+
+## Implement changed no Affected Files (auto-block)
+
+After an implement session, canon requires a change to at least one Affected File: for each gated task on a first pass, or for any one gated task on a reroute. Telemetry and the run's own `tasks/<id>/` files don't count, and a task that lists only those is exempt. Otherwise it blocks `implement` for every task in the run, exits `2` and clears the implementer sessions. Read the newest `escalations[]` entry and each `handoff.md` Blockers section.
+
+- **The work is still needed:** fix the cause, then run the printed `canon run <ids>` command for a fresh session. It adds `--force` when a manifest problem or a delicate full-send task requires it.
+- **No change is correct:** a human decides. Fill in `handoff.md`, commit or discard uncommitted files outside the ignored paths, then run the printed `canon task accept <ids> implement` command. It needs `--force` if a task has no `base_branch` or the committed branch diff is empty or unreadable.
+
+See "Implement change gate" in `docs/pipeline-orchestrator.md`.
 
 ## Auto-block on `spec_review` or `code_review` (loop cap hit)
 
@@ -167,14 +177,20 @@ Fix:
 ```bash
 cd <task-B-worktree>
 git fetch origin <base>
-git rebase -X ours origin/<base>   # take the base's side on task-A artifact conflicts
+git rebase origin/<base>
+# At each conflict stop:
+#   task-A artifact: keep the base's side, which a rebase calls "ours"
+#     git checkout --ours -- <file> && git add <file>    (git rm <file> if the base deleted it)
+#   anything else: resolve by hand, then git add <file>
+#   git rebase --continue
+# Push only after the rebase finishes.
 git push --force-with-lease origin task/<task-B-id>
 ```
 
 ## Agent auth 401 mid-pipeline
 
-Fix: re-auth (`claude login`), then re-invoke the same `canon run` command. A failed non-interactive agent session parks its phase as `blocked` with an escalation; the plain re-run re-enters that phase without a manual reset. For a bundle, re-run all member IDs together — every member was parked, including any that had already finished the phase.
+Fix: re-authenticate the agent named in the stop (`claude auth login` for Claude Code, `codex login` for Codex, an interactive `agy` session for Gemini), then re-invoke the same `canon run` command. A failed non-interactive agent session parks its phase as `blocked` with an escalation; the plain re-run re-enters that phase without a manual reset. For a bundle, re-run all member IDs together — every member was parked, including any that had already finished the phase.
 ```bash
-claude login
+claude auth login    # Codex: codex login; Gemini: sign in through an interactive agy session
 canon run <task-id>
 ```

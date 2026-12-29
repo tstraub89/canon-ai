@@ -8,13 +8,13 @@ Canon's phase prompts, skills, and templates deliver reusable roles, implementat
 
 ## Operator
 
-The operator (product-context defines it as the human running canon, usually through a Conversational Claude session) is whoever drives canon: writes specs conversationally for fast-tier tasks, invokes `canon run`, monitors pipeline progress, decides next moves.
+The operator is the human running canon, usually through a conversational Claude session, which writes specs for fast-tier tasks, invokes `canon run`, monitors pipeline progress, and helps decide next moves.
 
-Canon is designed for **Claude Code (or a human shell) as operator**. Pipeline-phase agents (the Claude sessions, plus Codex sessions in mixed mode or Gemini sessions in Gemini mode, spawned by the orchestrator for `spec_review` / `plan` / `implement` / `code_review` / `qa`) are independent sessions and never invoke the pipeline themselves.
+Canon is designed to be driven by the operator through **Claude Code (or a shell)**. Pipeline-phase agents (the Claude sessions, plus Codex sessions in mixed mode or Gemini sessions in Gemini mode, spawned by the orchestrator for `spec_review` / `plan` / `implement` / `code_review` / `qa`) are independent sessions and never invoke the pipeline themselves.
 
-Codex can technically operate canon — it has shell access to run `canon run` — but canon was not designed for this. Codex CLI's session model is optimized for execution tasks, not the extended coordination across phases that operating canon requires. Using Codex as operator also pushes Codex toward conversational tasks (spec drafting, multi-turn discussion with the human) that canon assigns to Claude; once that line blurs, cross-model independence erodes operationally even if it survives technically. The likely outcome is worse, not better, output.
+Codex can technically drive canon — it has shell access to run `canon run` — but canon was not designed for this. Codex CLI's session model is optimized for execution tasks, not the extended coordination across phases that driving canon requires. Using Codex to drive canon also pushes Codex toward conversational tasks (spec drafting, multi-turn discussion with the operator) that canon assigns to Claude; once that line blurs, cross-model independence erodes operationally even if it survives technically. The likely outcome is worse, not better, output.
 
-If you find yourself wanting Codex as operator, use Claude Code instead and, in mixed mode, lean on Codex for the phases canon assigns to it (spec review, implementation, and the cold code-review lens). That's canon's intended division of labor.
+If you want Codex to drive canon, use Claude Code instead and, in mixed mode, lean on Codex for the phases canon assigns to it (spec review, implementation, and the cold code-review lens). That's canon's intended division of labor.
 
 ## Monitoring detached runs
 
@@ -237,7 +237,7 @@ Codex models (`mini`, `full`) and default effort come from this phase × size ma
 
 Codex is tuned for token efficiency — the mini model handles most phases; the full model runs XL or delicate work and the cold-Codex review lens at L. Implement effort is configurable per size through the config's `codex.implement_effort` field; spec_review and cold-lens effort remain fixed. There is no Codex effort environment override. XL/delicate defaults to full / high.
 
-In mixed mode the mandatory cold-Codex `code_review` lens runs at `high` effort at every size: the mini model at XS, S and M, and the full model at L and XL/delicate. `CODEX_MODEL_FULL` therefore also steers the lens at L and XL/delicate, and `CODEX_MODEL_MINI` steers it at XS–M. A bundle runs one cold review at its effective size, so one L, XL, or delicate member puts the whole bundle's cold review on the full model.
+A bundle runs one cold review at its effective size, so one L, XL, or delicate member puts the whole bundle's cold review on the full model.
 
 `spec_review` runs at `high` at every size that runs it; `xhigh` and `max` cost 3–5× `high`'s output tokens for marginal gain.
 
@@ -295,7 +295,8 @@ In the optional `code_review` section of the main checkout's
 startup and reads it again at each code review round in mixed, Claude and Gemini
 providers. Task worktree copies have no effect; plain `--ship` neither reads nor
 validates this setting. `canon doctor` always shows a separate **Code review
-config** check.
+config** check. Run `canon upgrade` before setting `carry`, so the installed
+reviewer agent and review template support it.
 
 `carry` applies only when no task in the run is delicate. A bundle with any
 delicate member stays strict. The foreman may carry only test gaps: test-only
@@ -312,6 +313,11 @@ and cited. These cases still block, even if the fix is test-only:
 - The handoff's Restatement sweep or Sibling parity row is contradicted by the diff.
 - The deliverable is tests or test tooling alone.
 - An out-of-scope file changed and needs reverting.
+
+A round whose only findings are carried gaps (with or without nits) is
+`approved_with_nits`. The foreman lists each gap under
+`### Test Gaps Carried to QA` in `review.md`. QA records each gap listed in the
+final review round as an `untracked` `risk` Follow-up starting `Test gap:`.
 
 If any task in a run has a code bug or spec gap, no test gaps are carried in
 that run. After a later `--reroute`, carried gaps stay out of the implementer's scope
@@ -349,8 +355,6 @@ Claude phase budgets scale with task size. `spec`/`plan`/`qa` are single-pass Cl
 
 An empty or whitespace-only model variable counts as unset, and non-empty values are trimmed.
 
-Claude uses the light model class for XS/S spec, plan, code review, and (in Claude mode) spec_review and implement. QA uses its own default model. M and above use the strong model class for those phases. A phase pin changes only the model; effort comes from the matrix.
-
 | Variable | Default | Purpose |
 |---|---|---|
 | `CANON_PROVIDER` | `mixed` | Default provider for task creation and init/doctor dependency checks: `mixed`, `claude`, or `gemini`. Runs use the task pin. |
@@ -378,7 +382,7 @@ Claude uses the light model class for XS/S spec, plan, code review, and (in Clau
 | `CANON_TASKS_DIR_OVERRIDE` | _(unset)_ | Points task-state reads and writes at another tasks directory, bypassing worktree routing and the missing-worktree entry check. Use it with the main checkout's absolute tasks path to close phases there after a merge outside `--ship` with a live worktree. |
 | `CANON_PATTERNS_MD_PATH` | `docs/patterns.md` | Overrides the patterns doc used to select pitfalls and Trigger Table sections for implement prompts; lessons and linked pitfall docs still resolve from the docs root. |
 
-Codex model overrides:
+Codex and Gemini model overrides:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -457,7 +461,7 @@ At `human_review` with `--push` or `--pr`, the orchestrator auto-commits a scope
 
 - **`tasks/<id>/`** — task artifacts (spec, plan, handoff, review, done, pr-body, notes).
 - **Telemetry files** (`docs/lessons-learned.md`, `docs/task-quality-log.md`, `docs/pipeline-invocations.md`) — legacy edits remain auto-committed. New task runs write `metrics.md`, `quality-log.md`, and `lessons.md` fragments in each task directory; `--ship` folds them into the shared logs (see the `--ship` sequence under Shipping & Post-Merge Reconciliation). Runtime writes are fail-soft. Missing fragments are a no-op; fold failures abort before archive-state changes. `--pr` warns on shared-log edits because parallel tasks will conflict there. A non-interactive Claude session that spawns sub-agents also writes one `claude:<agent type>` row per top-level sub-agent; duration comes from the harness and tokens from that sub-agent's own transcript (or `-` when unavailable), separate from the session row.
-- **Admitted docs** — `(protected ∪ mapped) − flag_only`, resolved from the project's docs-freshness config (config.json in the .canon directory). The protected set defaults to architecture, codebase-map, patterns, product-context, and decisions; `protected` replaces it. All docs in `paths` values are mapped docs. Admission depends only on config, never on the diff. Affected Files admits protected, mapped, or flag-only docs explicitly assigned to the implementer. **QA-done widening** adds all admitted docs once any task's `qa.status === 'done'`. QA's prompt set is the protected set plus docs mapped from globs matching the task's rename-aware three-dot diff, excluding task artifacts and telemetry. Flag-only docs in that prompt set are reported in done.md's "Docs drift" section instead of edited. QA only corrects stale references; it does not promote lessons into permanent docs. Malformed JSON or invalid docs-freshness/ship settings stop every consumer without falling back to defaults. Run-start validation precedes heartbeat, status changes, reroute, and ship actions; unknown keys warn. Docs freshness and ship settings read the active checkout except `--ship`, which reads the main checkout. Canon validates the `codex` section for mixed and Claude runs and the `agy` section for Gemini runs, both from the main checkout, at startup and when resolving the corresponding backend. It validates the `code_review` section from the main checkout at startup and each review round in every provider. Plain `--ship` skips these checks.
+- **Admitted docs** — `(protected ∪ mapped) − flag_only`, resolved from the project's docs-freshness config (config.json in the .canon directory). The protected set defaults to architecture, codebase-map, patterns, product-context, and decisions; `protected` replaces it. All docs in `paths` values are mapped docs. Admission depends only on config, never on the diff. Affected Files admits protected, mapped, or flag-only docs explicitly assigned to the implementer. **QA-done widening** adds all admitted docs once any task's `qa.status === 'done'`. QA's prompt set is the protected set plus docs mapped from globs matching the task's rename-aware three-dot diff, excluding task artifacts and telemetry. Flag-only docs in that prompt set are reported in done.md's "Docs drift" section instead of edited. QA only corrects stale references; it does not promote lessons into permanent docs. Malformed JSON or invalid docs-freshness/ship settings stop every consumer without falling back to defaults. Run-start validation precedes heartbeat, status changes, reroute, and ship actions; unknown keys warn.
 
 The `--pr` creation body resolution order is `CANON_PR_BODY` → populated `tasks/<id>/pr-body.md` (single task only) → repo PR template file → the branch commit-subject list. When an open PR already exists, re-running `--pr` refreshes only its body from non-empty `CANON_PR_BODY` or a populated single-task `tasks/<id>/pr-body.md`, replacing any edits made on GitHub. If neither authoritative source resolves, including bundles, canon leaves the existing body unchanged and reports why; a failed update pins `.pr-number` before the command fails.
 
@@ -559,7 +563,7 @@ A `code_review` loop-cap block means implementation has begun, so if the spec it
 
 Claude-provider implement and spec review sessions retain a yielded session ID when a non-interactive failure blocks the phase. A blocked implement with a compatible Claude session resumes with instructions to continue partial work. Claude spec review resumes without asserting the spec was revised unless a previous changes-requested round occurred.
 
-A Codex usage-limit stop retains the interrupted session in implement and spec review for a headless re-run. With `--interactive`, Codex opens a fresh session in the same checkout. When a fresh implement call reports no session ID, Canon clears any old implementer ID. For a first implement pass, Canon uses the partial-work prompt when the latest implement escalation is a usage-limit stop, a compatible session is stored, and implement is blocked or in progress. The prompt includes the failure message. Revision and reroute prompts take precedence. Headless spec review resumes with its usual re-review prompt, and the cold code review starts a fresh session. Gemini follows its usual resumption rules.
+A Codex usage-limit stop retains the interrupted session in implement and spec review for a headless re-run. With `--interactive`, Codex opens a fresh session in the same checkout. When a fresh implement call hits the limit without reporting a session ID, Canon clears any old implementer ID. For a first implement pass, Canon uses the partial-work prompt when the latest implement escalation is a usage-limit stop, a compatible session is stored, and implement is blocked or in progress. The prompt includes the failure message. Revision and reroute prompts take precedence. Headless spec review resumes with its usual re-review prompt, and the cold code review starts a fresh session. Gemini follows its usual resumption rules.
 
 The orchestrator resumes agent sessions across phases instead of spawning fresh ones — for the phases that participate in a resumption cluster. Plan and QA sessions are intentionally one-offs (never stored); QA’s session id may still be resumed in-process for the artifact fix-up above, but is never persisted. The stored reviewer session may also be resumed in-process for the code-review artifact fix-up. Code-review round 1 always starts fresh even when a prior `reviewer` session exists; only round 2+ resumes it. For participating phases, the session ID is discovered and stored in `status.json` by phase: spec → `sessions.author`, spec_review → `sessions.spec_reviewer`, implement → `sessions.implementer`, code_review → `sessions.reviewer` (spec review has its own slot so it never clobbers the implement session). Subsequent phases for the same agent can use `--resume <id>` (Claude) or, in mixed mode, `codex exec resume <id>` (headless Codex) to preserve conversation context. Gemini headless sessions use `agy --conversation <id>`. Interactive agy opens a terminal with the phase prompt and leaves session selection to the operator.
 

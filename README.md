@@ -105,7 +105,7 @@ A single command runs a task end-to-end:
 canon run <task-id>
 ```
 
-`--step --expect <phase>` runs one phase with a phase-mismatch guard. `--pr` pushes and opens a draft PR at `human_review`, or refreshes the body of an existing open PR. `--ship` runs *after* PR approval — it merges the PR with the configured method (squash by default; see `ship.merge_method`), deletes the branch, tears down the worktree, archives the task, pulls the base branch, and lists done.md follow-ups left to write or decide. When it does the merge, it also archives task-folder edits made in the worktree (no commit needed); after a hand merge it archives the main checkout's merged copy instead and warns about worktree edits it leaves out. For an open PR it first refuses uncommitted code outside the task folder, a worktree that is not at the PR branch tip, and conflicting main-checkout task-folder edits; each refusal names the next command. If you already merged the PR by hand, `--ship` still does the cleanup. `--reroute` resets a task once implementation has begun: current phase `code_review`, `qa`, or `human_review` (any status or verdict), or `implement` when implement is in progress or blocked, code review is blocked, or code review already ran in the current loop (a review round or a pre-flight rejection). In a bundle, a sibling at implement pending with no current-loop activity is admitted alongside a task that qualifies when both belong to the same non-empty task branch. Full-tier tasks (S/M/L/XL or delicate) re-enter at `spec_review`, fast-tier tasks (XS) re-enter at `implement`. `--full-send` skips the spec gate and auto-opens a draft PR on clean QA. `--dry-run` prints planned phases without spawning agents.
+`--step --expect <phase>` runs one phase with a phase-mismatch guard. `--pr` pushes and opens a draft PR at `human_review`. For an existing open PR, it replaces the body from `CANON_PR_BODY` or a populated single-task `pr-body.md`, overwriting edits made on GitHub; otherwise it leaves the body unchanged. `--ship` runs *after* PR approval — it merges the PR with the configured method (squash by default; see `ship.merge_method`), deletes the branch, tears down the worktree, archives the task, pulls the base branch, and lists done.md follow-ups left to write or decide. When it does the merge, it also archives task-folder edits made in the worktree (no commit needed); after a hand merge it archives the main checkout's merged copy instead and warns about worktree edits it leaves out. For an open PR it first refuses uncommitted code outside the task folder, a worktree that is not at the PR branch tip, and conflicting main-checkout task-folder edits; each refusal names the next command. If you already merged the PR by hand, `--ship` still does the cleanup. `--reroute` resets a task once implementation has begun: current phase `code_review`, `qa`, or `human_review` (any status or verdict), or `implement` when implement is in progress or blocked, code review is blocked, or code review already ran in the current loop (a review round or a pre-flight rejection). In a bundle, a sibling at implement pending with no current-loop activity is admitted alongside a task that qualifies when both belong to the same non-empty task branch. Full-tier tasks (S/M/L/XL or delicate) re-enter at `spec_review`, fast-tier tasks (XS) re-enter at `implement`. `--full-send` skips the spec gate and auto-opens a draft PR on clean QA. `--dry-run` prints planned phases without spawning agents.
 
 Multiple task IDs in one invocation activates **bundle mode** — `canon run id1 id2 id3` runs all tasks together per phase under a single review loop with one commit history and one PR. Any full-tier task in the bundle promotes the entire bundle to full tier.
 
@@ -359,7 +359,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | `canon task post-merge-sync [<branch>]` | Reconcile the local branch after a PR merge. |
 | `canon run <id>` | Run the full pipeline for a task. Auto-detaches into its own session when stdout is not a TTY (so harness/process-group kills don't take it down); opt out with `CANON_NO_DETACH=1`. |
 | `canon run <id> --step --expect <phase>` | Run one phase then stop, with a phase-mismatch guard |
-| `canon run <id> --pr` | Push branch and open a draft PR, or refresh an existing open PR body (at `human_review`) |
+| `canon run <id> --pr` | Push branch and open a draft PR (at `human_review`). For an existing open PR, replace its body from `CANON_PR_BODY` or a populated single-task `pr-body.md`, overwriting edits made on GitHub; otherwise leave it unchanged. |
 | `canon run <id> --push` | Push branch only, no PR |
 | `canon run <id> --reroute` | Reset a task once implementation has begun: current phase `code_review`, `qa`, or `human_review` (any status or verdict), or `implement` when implement is in progress or blocked, code review is blocked, or code review already ran in the current loop (a review round or a pre-flight rejection). In a bundle, a sibling at implement pending with no current-loop activity is admitted alongside a task that qualifies when both belong to the same non-empty task branch. Requires the next amendment section (`## Amendment`, then `## Amendment Round N`) appended to `spec.md` first; full-tier re-enters at `spec_review`, fast-tier at `implement`. |
 | `canon run <id> --full-send` | Skip the spec gate and auto-open a draft PR after clean QA |
@@ -368,7 +368,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | `canon run <id> --force` | Bypass operator-confirmation gates after you have verified the situation; the full list is in `docs/pipeline-orchestrator.md`. |
 | `canon run <id> --allow-divergent-base` | At `--push`, `--pr`, and `--ship`, bypass only the commit-divergence block when local `<base>` has commits not yet on `origin/<base>`. |
 | `canon run <id> --dry-run` | Print each planned phase and exit without spawning any agent |
-| `canon watch <id> [--until <phase>] [--timeout <dur>] [--follow]` | Block on a detached run until it settles, then print one summary line (exit 0 healthy stop, 3 auto-block, 4 death, 5 timeout). |
+| `canon watch <id> [--until <phase>] [--timeout <dur>] [--follow]` | Block on a detached run until it settles, then print one summary line (exit 0 healthy stop, 2 usage/read error/nothing to watch/ambiguous PID/launch-window timeout, 3 auto-block, 4 death, 5 timeout). |
 | `canon stop <id>` | Stop a detached canon run (SIGTERM → SIGKILL after 10s). Waits up to 30s — override via `CANON_STOP_WAIT_MS` — for the orchestrator's first heartbeat to verify the PID before signaling. |
 | `canon upgrade` | Sync vendored canon-owned files to match the installed version. It does not touch adopter-owned `AGENTS.md` or `CLAUDE.md`. Refuses to overwrite canon-owned targets that are locally modified, untracked but present, or whose git state cannot be verified unless `--force` is set. Symlinks at destination files or parent directories are refused even with `--force`; replace them with regular files/directories first. Use `--check` (or `--dry-run`) to preview, `--no-stage` to skip the auto-`git add`. |
 | `canon update` | Update the canon-ai package itself. Targets the install's own root (never the invocation directory) and installs the latest final release from npm by default. `--channel main` / `--ref <ref\|sha>` install a pinned GitHub development commit instead. Writes `provenance.json` in `.canon` after a successful install — recorded for future tooling, nothing reads it yet. |
@@ -433,15 +433,12 @@ Invalid docs-freshness/ship settings stop their consumers, including reroute and
 and fail the docs-freshness check in `canon doctor`. Invalid Codex settings fail the
 separate Codex config check and stop mixed and `claude`-mode runs except plain `--ship`;
 Gemini runs and doctor ignore the `codex` section. Invalid `code_review` settings fail the
-Code review config check and stop runs in every provider except plain `--ship`. Malformed JSON
+Code review config check and stop runs (including `--dry-run`) in every provider except plain `--ship`. Malformed JSON
 fails the docs-freshness check, the Code review config check and the provider's Codex or agy config check. Because Codex settings require parsing the main
 checkout's file, malformed main-checkout JSON also stops mixed worktree-task and
 `claude`-mode runs at startup (Gemini runs through the `agy` section), and in-flight mixed tasks at their next Codex
 resolution. Unknown keys warn. Telemetry files and task-artifact paths cannot be
 configured. Without a config, the default protected set applies.
-Invalid `code_review` settings stop startup (including `--dry-run`) for every
-provider; malformed main-checkout JSON does too. Plain `--ship` skips the
-setting, and `canon doctor` always reports a separate Code review config check.
 
 ### Configuring Gemini models
 
@@ -498,6 +495,8 @@ In the `code_review` section of `.canon/config.json`, set `test_findings` to `"b
   "code_review": { "test_findings": "carry" }
 }
 ```
+
+Run `canon upgrade` before turning on `carry`; the installed reviewer files changed with this setting.
 
 With `carry`, the foreman may send confirmed test-only gaps to QA follow-ups.
 The main checkout's setting is validated at startup and read again at each code
@@ -580,11 +579,11 @@ The implication: **the value of canon compounds with use**. A 6-month-old canon 
 
 ## Roadmap
 
-**Phase 1 (now)**: Layer 1 + Layer 2 ship. Full CLI, open source, installable from npm or GitHub. `/canon-init` skill for interactive project bootstrap. Validate against real projects.
+**Stage 1 (now)**: Layer 1 + Layer 2 ship. Full CLI, open source, installable from npm or GitHub. `/canon-init` skill for interactive project bootstrap. Validate against real projects.
 
-**Phase 2 (next)**: Make the implementer slot pluggable — additional adapters beyond Claude Code, Codex CLI and Antigravity. Architect slot stays Claude Code (skills are load-bearing).
+**Stage 2 (next)**: Make the implementer slot pluggable — additional adapters beyond Claude Code, Codex CLI and Antigravity. Architect slot stays Claude Code (skills are load-bearing).
 
-**Phase 3 (research)**: Productize. Hosted bootstrap service? Per-language scaffolds? Marketplace for `docs/patterns.md` starter packs (Next.js patterns, Rails patterns, etc.)? TBD based on Phase 1 validation.
+**Stage 3 (research)**: Productize. Hosted bootstrap service? Per-language scaffolds? Marketplace for `docs/patterns.md` starter packs (Next.js patterns, Rails patterns, etc.)? TBD based on Stage 1 validation.
 
 ## License
 
