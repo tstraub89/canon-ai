@@ -793,7 +793,7 @@ function parseDocsFreshnessConfig(raw) {
     return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
   }
   if (!isObject(value)) return invalid("the top level must be a JSON object.");
-  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy"].includes(key));
+  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy", "code_review"].includes(key));
   let shipMergeMethod = "squash";
   if (Object.hasOwn(value, "ship")) {
     const ship = value.ship;
@@ -940,6 +940,43 @@ function loadAgySection(root) {
   } catch (error) {
     if (isObject(error) && error.code === "ENOENT") return { ok: true, source: "defaults", section: { models: {} }, unknownKeys: [] };
     return invalidAgy(`the file could not be read (${error instanceof Error ? error.message : String(error)}).`);
+  }
+}
+var TEST_FINDINGS_MODES = ["block", "carry"];
+function invalidCodeReview(problem) {
+  return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "code_review" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+function unreadableCodeReview(error, problem) {
+  return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout ${problem}, so its "code_review" section cannot be read (${error instanceof Error ? error.message : String(error)}). Fix the JSON or file access, then re-run.` };
+}
+function parseCodeReviewSection(raw) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    return unreadableCodeReview(error, "is not valid JSON");
+  }
+  if (!isObject(value)) return invalidCodeReview(`the top level must be a JSON object; received ${JSON.stringify(value)}.`);
+  const section = {};
+  if (!Object.hasOwn(value, "code_review")) return { ok: true, source: "file", section, unknownKeys: [] };
+  const rawSection = value.code_review;
+  if (!isObject(rawSection)) return invalidCodeReview(`"code_review" must be an object with an optional "test_findings" of "block" or "carry"; received ${JSON.stringify(rawSection)}.`);
+  const unknownKeys = Object.keys(rawSection).filter((key) => key !== "test_findings").map((key) => `code_review.${key}`);
+  if (Object.hasOwn(rawSection, "test_findings")) {
+    const mode = rawSection.test_findings;
+    if (typeof mode !== "string" || !TEST_FINDINGS_MODES.includes(mode)) {
+      return invalidCodeReview(`"code_review.test_findings" must be "block" or "carry"; received ${JSON.stringify(mode)}.`);
+    }
+    section.testFindings = mode;
+  }
+  return { ok: true, source: "file", section, unknownKeys };
+}
+function loadCodeReviewSection(root) {
+  try {
+    return parseCodeReviewSection(fs8.readFileSync(path7.join(root, DOCS_FRESHNESS_CONFIG_PATH), "utf8"));
+  } catch (error) {
+    if (isObject(error) && error.code === "ENOENT") return { ok: true, source: "defaults", section: {}, unknownKeys: [] };
+    return unreadableCodeReview(error, "could not be read");
   }
 }
 function tokenizeSegment(segment) {
@@ -2667,6 +2704,13 @@ function checkCodexConfig(root) {
   if (!loaded.ok) return { label, status: "fail", detail: loaded.message };
   return { label, status: loaded.unknownKeys.length ? "warn" : "pass", detail: loaded.unknownKeys.length ? formatUnknownKeysWarning(loaded.unknownKeys) : loaded.source === "defaults" ? "canon defaults (no config file)" : "main checkout's .canon/config.json codex section is valid" };
 }
+function checkCodeReviewConfig(root) {
+  const label = "Code review config";
+  const loaded = loadCodeReviewSection(root);
+  if (!loaded.ok) return { label, status: "fail", detail: loaded.message };
+  if (loaded.unknownKeys.length) return { label, status: "warn", detail: formatUnknownKeysWarning(loaded.unknownKeys) };
+  return { label, status: "pass", detail: loaded.section.testFindings === void 0 ? "canon defaults (test_findings: block)" : `main checkout's .canon/config.json: test_findings is "${loaded.section.testFindings}"` };
+}
 function checkAgyModels(root, config3) {
   const label = "agy model catalog";
   const listing = spawnSync5("agy", ["models"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -2748,6 +2792,7 @@ function doctorCmd(args2) {
     checkLocalSettingsGitignored(cwd),
     checkRuntimeFilesGitignored(cwd),
     checkDocsFreshness(cwd),
+    checkCodeReviewConfig(cwd),
     // gemini never reads the codex section, so skip it there; mixed, claude and an unparseable provider keep the check.
     ...requiredAgents.has("codex") || !requiredAgents.has("agy") ? [checkCodexConfig(cwd)] : [],
     ...requiredAgents.has("agy") ? checkAgy(cwd) : []

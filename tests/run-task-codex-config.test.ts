@@ -52,6 +52,24 @@ void test('worktree implement resolution uses main policy, rereads edits and ign
     });
 });
 
+void test('code review config default root remains the main checkout after changing to the task worktree', () => {
+    withTempDir('code-review-main-root-', dir => {
+        const { localDir, worktreeDir } = makeBootstrappedTaskWorktreeFixture(dir, 'review-root');
+        for (const [mainMode, worktreeMode] of [['carry', 'block'], ['block', 'carry']] as const) {
+            writeRel(localDir, '.canon/config.json', JSON.stringify({ code_review: { test_findings: mainMode } }));
+            writeRel(worktreeDir, '.canon/config.json', JSON.stringify({ code_review: { test_findings: worktreeMode } }));
+            const result = runNodeInline(`
+                import process from 'node:process';
+                import { requireCodeReviewSection } from ${JSON.stringify(policyHref)};
+                process.chdir(${JSON.stringify(worktreeDir)});
+                console.log(JSON.stringify(requireCodeReviewSection()));
+            `, cleanEnv, localDir);
+            assert.equal(result.status, 0, result.stderr);
+            assert.deepEqual(JSON.parse(result.stdout.trim()), { testFindings: mainMode });
+        }
+    });
+});
+
 void test('startup dry-run ignores an invalid Codex section in the task worktree', () => {
     withTempDir('codex-worktree-start-', dir => {
         const { localDir, fakeTools } = prepareSharedWorktreeShipFixture(dir, ['codex-a', 'codex-b'], { prNumber: 603 });
@@ -80,6 +98,30 @@ for (const provider of ['mixed', 'claude'] as const) {
                 const result = runReviewLoopMain(localDir, tasksRoot, bins, 'codex-invalid', 3, args);
                 assert.notEqual(result.status, 0);
                 assert.match(result.stderr, /codex\.implement_effort\.M.*"ultra".*none\|minimal\|low\|medium\|high\|xhigh\|max/);
+                assert.equal(fs.existsSync(path.join(localDir, 'agent-invocations.log')), false);
+                assert.equal(fs.readFileSync(statusFile, 'utf8'), before);
+            }
+        });
+    });
+}
+
+for (const provider of ['mixed', 'claude', 'gemini'] as const) {
+    void test(`invalid code review config stops ${provider} startup before any phase`, () => {
+        withTempDir('code-review-start-invalid-', dir => {
+            const { localDir } = makeGitFixture(dir);
+            const bins = path.join(dir, 'fake-tools');
+            setupFakeTools(bins);
+            const tasksRoot = writeReviewLoopFixture(localDir, 'code-review-invalid', 'code_review', 0);
+            const statusFile = path.join(tasksRoot, 'code-review-invalid/status.json');
+            const status = JSON.parse(fs.readFileSync(statusFile, 'utf8')) as Record<string, unknown>;
+            status.provider = provider;
+            fs.writeFileSync(statusFile, JSON.stringify(status));
+            writeRel(localDir, '.canon/config.json', '{"code_review":{"test_findings":true}}');
+            const before = fs.readFileSync(statusFile, 'utf8');
+            for (const args of [[], ['--dry-run'], ['--ship', '--dry-run']]) {
+                const result = runReviewLoopMain(localDir, tasksRoot, bins, 'code-review-invalid', 3, args);
+                assert.notEqual(result.status, 0);
+                assert.match(result.stderr, /code_review\.test_findings.*received true/);
                 assert.equal(fs.existsSync(path.join(localDir, 'agent-invocations.log')), false);
                 assert.equal(fs.readFileSync(statusFile, 'utf8'), before);
             }
@@ -181,5 +223,20 @@ void test('--ship skips invalid main Codex settings and reaches archive', () => 
         assert.equal(result.status, 0, result.stderr);
         assert.doesNotMatch(result.stderr, /invalid "codex"|unknown key.*codex/);
         assert.ok(fs.existsSync(path.join(localDir, 'tasks/_archive/codex-ship/status.json')));
+    });
+});
+
+void test('--ship skips invalid main code review settings and reaches archive', () => {
+    withTempDir('code-review-ship-exempt-', dir => {
+        const { localDir, fakeTools, branch, tip } = prepareShipFixture(dir, ['review-ship'], {
+            initialFiles: { '.canon/config.json': '{"code_review":{"test_findings":true}}' },
+        });
+        const result = runCanon(localDir, ['review-ship', '--ship'], fakeTools, {
+            FAKE_GH_MERGED_PR_NUMBER: '604', FAKE_GH_PR_HEAD: branch,
+            FAKE_GH_PR_BASE: 'main', FAKE_GH_HEAD_REF_OID: tip,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stderr, /code_review\.test_findings/);
+        assert.ok(fs.existsSync(path.join(localDir, 'tasks/_archive/review-ship/status.json')));
     });
 });

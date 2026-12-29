@@ -28,6 +28,7 @@ import {
     checkActiveOrchestrators,
     checkDocsFreshness,
     checkCodexConfig,
+    checkCodeReviewConfig,
     checkNodeVersion,
     SUPPORTED_NODE_MAJORS,
     checkCodexMdDeprecated,
@@ -4618,6 +4619,23 @@ void test('doctor reports invalid Codex policy separately from docs freshness', 
     });
 });
 
+void test('doctor reports code review config defaults, configured values, unknown keys and invalid values', () => {
+    withTempDir(root => {
+        assert.equal(checkCodeReviewConfig(root).status, 'pass');
+        fs.mkdirSync(path.join(root, '.canon'));
+        fs.writeFileSync(path.join(root, '.canon/config.json'), '{}');
+        assert.match(checkCodeReviewConfig(root).detail ?? '', /canon defaults.*block/);
+        fs.writeFileSync(path.join(root, '.canon/config.json'), '{"code_review":{"test_findings":"carry"}}');
+        assert.match(checkCodeReviewConfig(root).detail ?? '', /test_findings is "carry"/);
+        fs.writeFileSync(path.join(root, '.canon/config.json'), '{"code_review":{"typo":true}}');
+        assert.equal(checkCodeReviewConfig(root).status, 'warn');
+        assert.match(checkCodeReviewConfig(root).detail ?? '', /code_review\.typo/);
+        fs.writeFileSync(path.join(root, '.canon/config.json'), '{"code_review":{"test_findings":true}}');
+        assert.equal(checkCodeReviewConfig(root).status, 'fail');
+        assert.match(checkCodeReviewConfig(root).detail ?? '', /received true/);
+    });
+});
+
 void test('Gemini init and doctor require agy and doctor checks catalog presence only', () => {
     withTempDir(dir => {
         const bins = path.join(dir, 'bin');
@@ -4654,6 +4672,7 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         const invalidCodex = doctor();
         assert.equal(invalidCodex.status, 0, invalidCodex.stdout + invalidCodex.stderr);
         assert.doesNotMatch(invalidCodex.stdout + invalidCodex.stderr, /Codex config|codex\.implement_effort/);
+        assert.match(invalidCodex.stdout, /Code review config/);
         if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);
         for (const [family, detail] of [
             ['claude-opus-5-5', /AGY_MODEL_STRONG.*gemini-/],

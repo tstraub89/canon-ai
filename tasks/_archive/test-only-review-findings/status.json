@@ -1,0 +1,99 @@
+{
+  "id": "test-only-review-findings",
+  "title": "Let projects carry test-only code review findings to QA",
+  "status": "complete",
+  "created": "2026-12-29",
+  "updated": "2026-12-29",
+  "branch": "task/test-only-review-findings",
+  "base_branch": "main",
+  "canon": {
+    "upstream_repo": "tstraub89/canon-ai",
+    "upstream_commit": "<unavailable>",
+    "orchestrator_commit": "42fd89444cca15481d721444968435bf968a1155",
+    "canon_version": "3.26.0",
+    "codex_cli": "codex-cli 0.177.4",
+    "claude_code": "2.1.358 (Claude Code)"
+  },
+  "task_size": "M",
+  "delicate": false,
+  "human_spec_gate": false,
+  "full_send": false,
+  "worktree": false,
+  "_pr_pinning": "the PR number pinned by --pr lives in the gitignored sidecar tasks/<id>/.pr-number (not in this file); --ship reads it for forge-proof merge verification. Sidecar absence is valid (legacy/pre-PR state).",
+  "phases": {
+    "spec": {
+      "status": "done",
+      "agent": "claude"
+    },
+    "spec_review": {
+      "status": "done",
+      "agent": "codex",
+      "verdict": "approved",
+      "iterations": 0,
+      "iterations_current_loop": 0,
+      "iterations_total": 1,
+      "changes_requested_total": 0,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
+    },
+    "plan": {
+      "status": "done",
+      "agent": "claude",
+      "auto_block_count": 1
+    },
+    "implement": {
+      "status": "done",
+      "agent": "codex"
+    },
+    "code_review": {
+      "status": "done",
+      "agent": "claude",
+      "verdict": "approved_with_nits",
+      "iterations": 0,
+      "iterations_current_loop": 0,
+      "iterations_total": 2,
+      "changes_requested_total": 2,
+      "auto_block_count": 1,
+      "preflight_rejections_current_loop": 0,
+      "preflight_rejections_total": 1
+    },
+    "qa": {
+      "status": "done",
+      "agent": "claude"
+    },
+    "human_review": {
+      "status": "done",
+      "agent": "human"
+    }
+  },
+  "escalations": [
+    {
+      "date": "2026-12-29",
+      "phase": "plan",
+      "iteration_count": 0,
+      "reason": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET). Fix the cause (auth, budget — raise `CLAUDE_BUDGET`, network), then re-run `canon run test-only-review-findings`.",
+      "cause": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET)"
+    },
+    {
+      "date": "2026-12-29",
+      "phase": "code_review",
+      "iteration_count": 0,
+      "reason": "cold-Codex review could not be obtained for task(s) test-only-review-findings (no findings output / spawn error / stall / signal). Re-run when Codex is available — the code_review phase has not advanced.. Fix the cause (auth, credits/quota, network), then re-run `canon run test-only-review-findings`.",
+      "cause": "cold-Codex review could not be obtained for task(s) test-only-review-findings (no findings output / spawn error / stall / signal). Re-run when Codex is available — the code_review phase has not advanced."
+    }
+  ],
+  "sessions": {
+    "spec_reviewer": "01a2bf98-784c-7152-afb7-e137ac9ec2d5",
+    "implementer": "01a2bf9d-dacf-7d70-b135-cdb8bbca8b6f",
+    "reviewer": "387f80eb-e4bf-4c43-b202-f9acff50b00c"
+  },
+  "_status_values": "pending | in_progress | done | changes_requested | blocked",
+  "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
+  "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
+  "provider": "mixed",
+  "session_backends": {
+    "spec_reviewer": "codex",
+    "implementer": "codex",
+    "reviewer": "claude"
+  }
+}

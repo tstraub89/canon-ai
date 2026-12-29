@@ -118,6 +118,11 @@ Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in olde
 - Give it the full diff, `spec.md`, `handoff.md`, and prior `review.md` if this is a re-review.
 {{/isDeltaScope}}
 - It applies canon's anchored Stage 1 / Stage 2 code-review charter.
+{{#carryTestGaps}}
+- Run Stage 2 this round even if Stage 1 fails, and return `STAGE_2_FINDINGS` either way (`(none)` if Stage 2 ran and found nothing).
+- For each test problem in either stage, say whether the product behavior the test should cover is correct, citing product code by `file:line`, or that you could not confirm it.
+- Do not classify test problems; that is the foreman's job.
+{{/carryTestGaps}}
 - It returns structured findings to you. It must not write `review.md` or run `canon task phase`.
 
 **Cold-Claude lens** (`subagent_type: code-review-cold`)
@@ -139,7 +144,7 @@ Spawn both Claude lenses with the sub-agent tool (`Agent`, called `Task` in olde
 
 Spawn exactly the two Claude lenses above each round, plus at most one re-spawn of a lens whose return is missing. Spawn no other reviewers or review agents, run no review skills, and never substitute your own review for a lens's return.
 
-A lens return is valid when it follows that lens's charter return format. This includes a clean empty form (`STAGE_2_FINDINGS: (none)` or `COLD_FINDINGS: (none)`) and the anchored Stage 1 fail form (`STAGE_1: fail`, no Stage 2 findings, `OVERALL_SIGNAL: changes_requested`). A return is missing if absent or outside the charter format. Re-spawn a missing lens once with the same inputs. If still missing, do not approve or guess at its findings: it is not approval evidence. Write `review.md` recording which lens was missing and what came back, check no verdict box, then run the `code_review blocked` commands in step 5 for every task. Other lenses' findings may be recorded but not adjudicated into a verdict.
+{{^carryTestGaps}}A lens return is valid when it follows that lens's charter return format. This includes a clean empty form (`STAGE_2_FINDINGS: (none)` or `COLD_FINDINGS: (none)`) and the anchored Stage 1 fail form (`STAGE_1: fail`, no Stage 2 findings, `OVERALL_SIGNAL: changes_requested`). A return is missing if absent or outside the charter format.{{/carryTestGaps}}{{#carryTestGaps}}A lens return is valid when it follows that lens's charter return format. This includes a clean empty form (`STAGE_2_FINDINGS: (none)` or `COLD_FINDINGS: (none)`) and the anchored Stage 1 fail form (`STAGE_1: fail`, no Stage 2 findings, `OVERALL_SIGNAL: changes_requested`). This round, `STAGE_1: fail` may come with Stage 2 findings or `STAGE_2_FINDINGS: (none)`, still with `OVERALL_SIGNAL: changes_requested`; that signal is an input, not the verdict. A failed Stage 1 whose return omits `STAGE_2_FINDINGS`, or says Stage 2 was not run, is valid but means Stage 2 did not run. A return is missing if absent or outside the charter format.{{/carryTestGaps}} Re-spawn a missing lens once with the same inputs. If still missing, do not approve or guess at its findings: it is not approval evidence. Write `review.md` recording which lens was missing and what came back, check no verdict box, then run the `code_review blocked` commands in step 5 for every task. Other lenses' findings may be recorded but not adjudicated into a verdict.
 
 ### 2. Adjudicate
 
@@ -153,8 +158,30 @@ The lenses are instructed to over-report — to surface low-confidence and low-s
    - Is it in spec scope? Apply this only to anchored-lens findings as part of the Stage 1 / Stage 2 charter.
    - Forbidden: do not dismiss a {{#crossFamily}}verified cold-Claude or {{coldLabel}} finding{{/crossFamily}}{{^crossFamily}}verified cold-Claude finding{{/crossFamily}} merely for being off-AC or out of spec scope. A real bug caught by a cold lens is still a bug even if no AC named it.
 3. Altitude classification: every surviving finding is either:
+{{^carryTestGaps}}
    - `code-bug`: the implementation is wrong or test integrity is compromised.
    - `spec-gap`: the implementation may match the written spec, but the spec is missing, wrong, or too ambiguous for the implementer to fix.
+{{/carryTestGaps}}{{#carryTestGaps}}
+   - `code-bug`: the implementation is wrong, or a test problem does not qualify as a `test-gap`.
+   - `spec-gap`: the implementation may match the written spec, but the spec is missing, wrong, or too ambiguous for the implementer to fix.
+   - `test-gap`: a test problem that meets **all** of these:
+     - Fixing it needs changes only in test code: test files, fixtures, mocks, snapshots or helpers used only by tests.
+     - You confirmed from the product code, not from the weak or missing test, that the behavior the test should cover is correct, and you can cite `file:line` for it. Check the product code yourself for every test gap, whichever lens reported it. This targeted check is not a new full diff review. If you can't confirm the behavior, the finding is a `code-bug`.
+     - None of the blocking cases below applies.
+
+     Typical test gaps: a test the spec asked for is missing; a test passes with or without the change; an assertion is weaker than the acceptance criterion; the handoff's Test integrity row claims coverage the tests don't give. This includes tests an acceptance criterion asks for by name, as long as they cover this task's product behavior. Judge a project rule that requires tests the same way.
+
+     These always block as `code-bug`, even when the fix is only in test code:
+     - A required check failed, was not run, or can't pass, including a new test that fails, is flaky, or doesn't type-check.
+     - The covered product behavior is wrong or can't be confirmed from the code. This includes a mock or fixture that differs from the real dependency in a way that could hide a feature not working.
+     - Red-first evidence the spec requires for a bug fix is missing or invalid.
+     - The change removed, skipped or loosened an existing test or assertion and the spec didn't call for it.
+     - The diff contradicts the handoff's Restatement sweep or Sibling parity row, even when the row is about tests.
+     - The task's deliverable is the tests themselves: its Affected Files list only test code or test tooling.
+     - A file outside the spec's scope was changed and has to be reverted, even if it is a test.
+
+     A test problem that isn't a test gap is a `code-bug` in every round.
+{{/carryTestGaps}}
 
 ### 3. Choose Verdict
 
@@ -163,7 +190,12 @@ The lenses are instructed to over-report — to surface low-confidence and low-s
 - Optional nits or cleanup without blocking findings -> `approved_with_nits`.
 - No surviving findings -> `approved`.
 
-Test-integrity findings are always code-bugs.
+{{^carryTestGaps}}Test-integrity findings are always code-bugs.
+{{/carryTestGaps}}{{#carryTestGaps}}
+- Only `test-gap` findings, with or without nits, means `approved_with_nits`.
+- If any task in this run has a `code-bug` or `spec-gap` finding, carry nothing in any task: report every test problem as a `code-bug` finding in the task it belongs to, then apply the rules above.
+- Never choose `approved` or `approved_with_nits` when the anchored lens returned without running Stage 2. Report test problems as `code-bug` findings and apply the rules above; a round with only spec gaps is still `spec_gap`. If that would leave no blocking finding, keep the Stage 1 gaps the lens reported as `code-bug` findings.
+{{/carryTestGaps}}
 
 ### 4. Write `review.md`
 
@@ -179,9 +211,12 @@ Every round — the Round 1 body and each `## Round N` section — includes one 
 
 Include:
 - Stage 1: anchored lens validation gate result and AC table.
-- Stage 2 / Findings: surviving findings with altitude (`code-bug` or `spec-gap`), source lens, and file:line.
+- Stage 2 / Findings: surviving findings with altitude ({{#carryTestGaps}}`code-bug`, `spec-gap` or `test-gap`{{/carryTestGaps}}{{^carryTestGaps}}`code-bug` or `spec-gap`{{/carryTestGaps}}), source lens, and file:line.
 - Dismissed Cold Findings: every dropped cold finding plus the reason, {{#crossFamily}}including `Dismissed (cold-Claude): ...` and `Dismissed ({{coldLabel}}): ...` entries where applicable.{{/crossFamily}}{{^crossFamily}}including `Dismissed (cold-Claude): ...` entries where applicable.{{/crossFamily}}
 - Final Verdict: check exactly one verdict checkbox, including `Spec gap` when applicable (except the missing-lens stop in step 1, which checks none).
+{{#carryTestGaps}}
+- For a round that carries gaps, list each under a `### Test Gaps Carried to QA` heading in this round's part of the file: under Stage 2 in round 1, inside `## Round N` later. Never use an H2, which would cut the verdict off from the round. Each entry gives the untested behavior, the acceptance criterion or test file, and the product-code `file:line`. Do not repeat it under another findings heading. Mark each affected acceptance criterion Partial with the note `test gap only`, and mark Stage 1 as Pass. Omit the heading when nothing is carried.
+{{/carryTestGaps}}
 
 ### 5. Set Phase Verdict
 

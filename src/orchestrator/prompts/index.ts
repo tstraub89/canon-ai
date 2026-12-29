@@ -579,7 +579,7 @@ function newestArchivedReview(taskId: string): string | null {
 function archivedReviewGuidance(taskId: string): string {
     const archivedReview = newestArchivedReview(taskId);
     return archivedReview
-        ? ` Prior review findings are archived at ${archivedReview}: read it; its unresolved findings remain binding unless the amendment supersedes them. Blocking findings (correctness bugs, risks, spec gaps) are in this round's scope; optional nits are not, and findings the worktree already resolves need no further work.`
+        ? ` Prior review findings are archived at ${archivedReview}: read it; its unresolved findings remain binding unless the amendment supersedes them. Blocking findings (correctness bugs, risks, spec gaps) are in this round's scope; optional nits are not, and findings the worktree already resolves need no further work. Gaps listed under "Test Gaps Carried to QA" are out of scope unless the amendment names them: an acceptance criterion that review marks Partial with the note \`test gap only\` is not unfinished work for this round. This exception overrides every instruction in this prompt that keeps unfinished or unmet ACs in scope; do not plan or write those tests.`
         : '';
 }
 
@@ -705,6 +705,7 @@ export function promptCodeReview(
     scopeInfo: CodeReviewScopeForPrompt | null = null,
     outOfScopeFiles: readonly string[] = [],
     pin: PinnedReviewRound | null = null,
+    carryTestGaps = false,
 ): string {
     if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error('gemini code_review prompts need the pinned head SHA');
     const { tasks } = state;
@@ -738,7 +739,7 @@ export function promptCodeReview(
             `- \`${t.taskId}\` -> read the Iteration ${priorIteration} section of \`tasks/${t.taskId}/handoff.md\` that addresses review round ${priorIteration}`
         ).join('\n');
     const tightenLine = roundN >= 3
-        ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses — they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.`
+        ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses — they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.${carryTestGaps ? ' Test gaps are not nits: keep every `test-gap` finding and, when this round carries gaps, record it under "Test Gaps Carried to QA". A test problem that is not a test gap is a `code-bug` and still drives the verdict.' : ''}`
         : '';
 
     return render('code-review-foreman.md', {
@@ -758,6 +759,7 @@ export function promptCodeReview(
         priorIteration,
         maxIter,
         tightenLine,
+        carryTestGaps,
         ...diffView,
         isDeltaScope,
         scopeWord: isDeltaScope ? 'Delta' : 'Full',

@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Code review can send test-only findings to QA instead of back to the implementer.** Set `code_review.test_findings` to `"carry"` in `.canon/config.json`, and a review whose only remaining problems are test gaps is approved with nits. Each gap is recorded in `review.md` and listed as a QA follow-up. Product code still gets its full review. Failing checks, anything that could hide a broken feature, weakened existing tests, missing red-first evidence and delicate tasks still block. The default is `"block"`, so nothing changes unless you set it. Run `canon upgrade` before turning it on, because the installed reviewer files changed too.
+- **`canon doctor` checks the code review setting.** A new "Code review config" check runs for every provider and fails on an invalid value, which also stops `canon run` at startup.
+
 ## [3.26.0] — 2026-12-21
 
 ### Changed

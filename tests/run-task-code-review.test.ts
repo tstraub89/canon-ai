@@ -12,6 +12,7 @@ import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import { AgentSessionError } from '../src/orchestrator/agents/errors.js';
+import { requireCodeReviewSection } from '../src/orchestrator/policy.js';
 import { CODEX_HEADLESS } from '../src/orchestrator/prompts/helpers.js';
 import { invalidCodexEffortMessage, runCodex, runColdCodexReview } from '../src/orchestrator/agents/codex.js';
 import { recordMetric } from '../src/orchestrator/metrics.js';
@@ -312,6 +313,7 @@ function makeDeps(options: {
         writeRoundRecord,
         hasConflictingRoundRecords: () => false,
         getMaxReviewLoops: () => 3,
+        requireCodeReviewSection: () => ({}),
         agentBackendFor: role => role === 'cold_reviewer' ? coldBackend : reviewerBackend,
     };
 }
@@ -546,6 +548,63 @@ void test('scope halt after a prior review resumes at Round 2 without resetting 
         addAffectedFile(tasksRoot, 'scope-round-two', 'src/new-helper.ts');
         await runCodeReviewPhase(makeState(['scope-round-two']), false, null, deps);
         assert.equal(readStatus('scope-round-two').phases.code_review?.iterations_current_loop, 1);
+    });
+});
+
+void test('code review mode applies carry only to all-plain runs and prints one effective mode line', { concurrency: false }, async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const originalLog = console.log;
+        const lines: string[] = [];
+        console.log = ((...args: unknown[]) => { lines.push(args.map(String).join(' ')); }) as typeof console.log;
+        try {
+            for (const [ids, delicateIds, configured, expectedMode, carry] of [
+                [['plain'], [], 'carry', 'carry', true],
+                [['delicate'], ['delicate'], 'carry', 'overridden', false],
+                [['bundle-a', 'bundle-b'], ['bundle-b'], 'carry', 'overridden', false],
+                [['blocked'], [], 'block', 'block', false],
+            ] as const) {
+                for (const id of ids) writeTask(tasksRoot, id);
+                const state = makeState(ids);
+                for (const task of state.tasks) if ((delicateIds as readonly string[]).includes(task.taskId)) task.status.delicate = true;
+                let prompt = '';
+                const deps = makeDeps({ activeCwd, events: [], onClaude: text => { prompt = text; } });
+                deps.requireCodeReviewSection = () => ({ testFindings: configured });
+                const start = lines.length;
+                await runCodeReviewPhase(state, false, null, deps);
+                const modeLines = lines.slice(start).filter(line => line.includes('Code review test findings:'));
+                assert.equal(modeLines.length, 1);
+                assert.match(modeLines[0] ?? '', expectedMode === 'overridden'
+                    ? /block \(code_review\.test_findings is "carry", but a delicate task keeps this run strict\)/
+                    : expectedMode === 'carry' ? /Code review test findings: carry \(/ : /Code review test findings: block$/);
+                assert.equal(prompt.includes('`test-gap`'), carry);
+            }
+        } finally { console.log = originalLog; }
+    });
+});
+
+void test('invalid code review setting stops before the cold lens and leaves phase pending', { concurrency: false }, async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        fs.mkdirSync(path.join(activeCwd, '.canon'));
+        for (const [name, content] of [
+            ['invalid-review-mode', '{"code_review":{"test_findings":null}}'],
+            ['unreadable-review-mode', null],
+        ] as const) {
+            const id = `review-${name}`;
+            writeTask(tasksRoot, id);
+            if (content === null) fs.mkdirSync(path.join(activeCwd, '.canon/config.json'));
+            else fs.writeFileSync(path.join(activeCwd, '.canon/config.json'), content);
+            const events: string[] = [];
+            const deps = makeDeps({ activeCwd, events });
+            deps.requireCodeReviewSection = (...roots) => {
+                assert.equal(roots.length, 0, 'the code-review phase must use the main checkout default, not pass its task worktree');
+                return requireCodeReviewSection(activeCwd);
+            };
+            const message = await captureDie(() => runCodeReviewPhase(makeState([id]), false, null, deps));
+            assert.match(message, /\.canon\/config\.json/);
+            assert.deepEqual(events, ['verifyBranch']);
+            assert.equal(readStatus(id).phases.code_review?.status, 'pending');
+            fs.rmSync(path.join(activeCwd, '.canon/config.json'), { recursive: true, force: true });
+        }
     });
 });
 

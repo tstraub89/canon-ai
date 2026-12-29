@@ -1,4 +1,4 @@
-import { roleAssignmentFor, providerRunsColdLens } from '../policy.js';
+import { roleAssignmentFor, providerRunsColdLens, effectiveTestFindings, requireCodeReviewSection } from '../policy.js';
 import { AgentSessionError, endSentence } from '../agents/errors.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -98,6 +98,7 @@ export type CodeReviewPhaseDeps = {
     writeRoundRecord: typeof writeRoundRecord;
     hasConflictingRoundRecords: typeof hasConflictingRoundRecords;
     getMaxReviewLoops: typeof getMaxReviewLoops;
+    requireCodeReviewSection?: typeof requireCodeReviewSection;
 };
 
 const defaultDeps: CodeReviewPhaseDeps = {
@@ -121,6 +122,7 @@ const defaultDeps: CodeReviewPhaseDeps = {
     writeRoundRecord,
     hasConflictingRoundRecords,
     getMaxReviewLoops,
+    requireCodeReviewSection,
 };
 
 export function determinePreflightRoute(failures: readonly PreflightFailure[]): PreflightRoute {
@@ -399,12 +401,19 @@ export async function runCodeReviewPhase(
         process.exit(1);
     }
 
+    const delicate = tasks.some(t => t.status.delicate === true);
+    const testFindings = effectiveTestFindings((deps.requireCodeReviewSection ?? requireCodeReviewSection)().testFindings, delicate);
+
     info(`Phase: code_review (Claude${state.isBundle ? ' bundle' : ''}, iteration ${maxIter + 1})`);
+    info(testFindings.delicateOverride
+        ? 'Code review test findings: block (code_review.test_findings is "carry", but a delicate task keeps this run strict)'
+        : testFindings.mode === 'carry'
+            ? 'Code review test findings: carry (test-only gaps go to QA follow-ups)'
+            : 'Code review test findings: block');
     for (const t of tasks) taskPhase(t.taskId, 'code_review', 'in_progress');
 
     const { isRound1, roundN } = resolveCodeReviewRound(tasks);
     const effectiveSize = deps.getEffectiveSize(tasks);
-    const delicate = tasks.some(t => t.status.delicate === true);
     const records = !isRound1 && effectiveSize !== 'XL'
         ? tasks.map(t => deps.findColdCodexArchiveForRound(taskDirFor(t.taskId), roundN - 1))
         : [];
@@ -523,7 +532,7 @@ export async function runCodeReviewPhase(
     const scopedDiff = scope.scope === 'delta' ? null
         : PINS_REVIEW_ROUND[state.provider] ? deps.getScopedDiffInRange(`${baseBranch}...${headSha}`, activeCwd)
             : deps.getScopedDiff(baseBranch, activeCwd);
-    const result = await backend.run({ role: 'reviewer', phase: 'code_review', tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles, pin), interactive, resumeId: reviewResumeId, metricsContext: {
+    const result = await backend.run({ role: 'reviewer', phase: 'code_review', tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles, pin, testFindings.mode === 'carry'), interactive, resumeId: reviewResumeId, metricsContext: {
         taskId: taskIds.join('+'),
         phase: 'code_review',
         iteration: maxIter,

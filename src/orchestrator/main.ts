@@ -5080,6 +5080,7 @@ export async function main(): Promise<void> {
     if (runBackends?.includes('agy')) {
         splitPolicy.requireAgyConfig();
     }
+    if (!cliArgs.ship || cliArgs.dryRun) splitPolicy.requireCodeReviewSection();
     const docsConfig = loadDocsFreshnessConfig(configRoot);
     if (!docsConfig.ok) die(docsConfig.message);
     if (docsConfig.ok && docsConfig.unknownKeys.length > 0) warn(formatUnknownKeysWarning(docsConfig.unknownKeys));

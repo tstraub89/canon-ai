@@ -1,6 +1,6 @@
 import { AGY_ENV, loadAgyConfig, requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, PROVIDER_SETTING_NAME, type Provider } from '../../orchestrator/policy.js';
 import { agyResolvableModels, PROVIDERS } from '../../lib/pipeline-policy.js';
-import { loadCodexSection, loadDocsFreshnessConfig, resolveDocsFreshness, matchesDocsGlob, formatUnknownKeysWarning } from '../../orchestrator/docs-freshness.js';
+import { loadCodexSection, loadCodeReviewSection, loadDocsFreshnessConfig, resolveDocsFreshness, matchesDocsGlob, formatUnknownKeysWarning } from '../../orchestrator/docs-freshness.js';
 import { execSync, spawnSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
@@ -931,6 +931,16 @@ export function checkCodexConfig(root: string): Check {
         : loaded.source === 'defaults' ? 'canon defaults (no config file)' : "main checkout's .canon/config.json codex section is valid" };
 }
 
+export function checkCodeReviewConfig(root: string): Check {
+    const label = 'Code review config';
+    const loaded = loadCodeReviewSection(root);
+    if (!loaded.ok) return { label, status: 'fail', detail: loaded.message };
+    if (loaded.unknownKeys.length) return { label, status: 'warn', detail: formatUnknownKeysWarning(loaded.unknownKeys) };
+    return { label, status: 'pass', detail: loaded.section.testFindings === undefined
+        ? 'canon defaults (test_findings: block)'
+        : `main checkout's .canon/config.json: test_findings is "${loaded.section.testFindings}"` };
+}
+
 function checkAgyModels(root: string, config: Parameters<typeof agyResolvableModels>[0]): Check {
     const label = 'agy model catalog';
     const listing = spawnSync('agy', ['models'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1017,6 +1027,7 @@ export function doctorCmd(args: string[]): void {
         checkLocalSettingsGitignored(cwd),
         checkRuntimeFilesGitignored(cwd),
         checkDocsFreshness(cwd),
+        checkCodeReviewConfig(cwd),
         // gemini never reads the codex section, so skip it there; mixed, claude and an unparseable provider keep the check.
         ...(requiredAgents.has('codex') || !requiredAgents.has('agy') ? [checkCodexConfig(cwd)] : []),
         ...(requiredAgents.has('agy') ? checkAgy(cwd) : []),

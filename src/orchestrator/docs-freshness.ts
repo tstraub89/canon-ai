@@ -56,7 +56,7 @@ export function parseDocsFreshnessConfig(raw: string): DocsFreshnessLoad {
     try { value = JSON.parse(raw); }
     catch (error) { return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`); }
     if (!isObject(value)) return invalid('the top level must be a JSON object.');
-    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex', 'agy'].includes(key));
+    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex', 'agy', 'code_review'].includes(key));
     let shipMergeMethod: ShipMergeMethod = 'squash';
     if (Object.hasOwn(value, 'ship')) {
         const ship = value.ship;
@@ -220,6 +220,46 @@ export function loadAgySection(root: string): AgySectionLoad {
     catch (error) {
         if (isObject(error) && error.code === 'ENOENT') return { ok: true, source: 'defaults', section: { models: {} }, unknownKeys: [] };
         return invalidAgy(`the file could not be read (${error instanceof Error ? error.message : String(error)}).`);
+    }
+}
+
+export const TEST_FINDINGS_MODES = ['block', 'carry'] as const;
+export type TestFindingsMode = (typeof TEST_FINDINGS_MODES)[number];
+export interface CodeReviewSectionConfig { testFindings?: TestFindingsMode }
+export type CodeReviewSectionLoad =
+    | { ok: true; source: 'defaults' | 'file'; section: CodeReviewSectionConfig; unknownKeys: string[] }
+    | { ok: false; message: string };
+
+function invalidCodeReview(problem: string): CodeReviewSectionLoad {
+    return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "code_review" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+function unreadableCodeReview(error: unknown, problem: string): CodeReviewSectionLoad {
+    return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout ${problem}, so its "code_review" section cannot be read (${error instanceof Error ? error.message : String(error)}). Fix the JSON or file access, then re-run.` };
+}
+export function parseCodeReviewSection(raw: string): CodeReviewSectionLoad {
+    let value: unknown;
+    try { value = JSON.parse(raw); }
+    catch (error) { return unreadableCodeReview(error, 'is not valid JSON'); }
+    if (!isObject(value)) return invalidCodeReview(`the top level must be a JSON object; received ${JSON.stringify(value)}.`);
+    const section: CodeReviewSectionConfig = {};
+    if (!Object.hasOwn(value, 'code_review')) return { ok: true, source: 'file', section, unknownKeys: [] };
+    const rawSection = value.code_review;
+    if (!isObject(rawSection)) return invalidCodeReview(`"code_review" must be an object with an optional "test_findings" of "block" or "carry"; received ${JSON.stringify(rawSection)}.`);
+    const unknownKeys = Object.keys(rawSection).filter(key => key !== 'test_findings').map(key => `code_review.${key}`);
+    if (Object.hasOwn(rawSection, 'test_findings')) {
+        const mode = rawSection.test_findings;
+        if (typeof mode !== 'string' || !(TEST_FINDINGS_MODES as readonly string[]).includes(mode)) {
+            return invalidCodeReview(`"code_review.test_findings" must be "block" or "carry"; received ${JSON.stringify(mode)}.`);
+        }
+        section.testFindings = mode as TestFindingsMode;
+    }
+    return { ok: true, source: 'file', section, unknownKeys };
+}
+export function loadCodeReviewSection(root: string): CodeReviewSectionLoad {
+    try { return parseCodeReviewSection(fs.readFileSync(path.join(root, DOCS_FRESHNESS_CONFIG_PATH), 'utf8')); }
+    catch (error) {
+        if (isObject(error) && error.code === 'ENOENT') return { ok: true, source: 'defaults', section: {}, unknownKeys: [] };
+        return unreadableCodeReview(error, 'could not be read');
     }
 }
 
