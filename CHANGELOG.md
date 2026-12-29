@@ -17,7 +17,7 @@
 
 ### Fixed
 
-- **Canon stops on a Codex usage limit instead of retrying.** When Codex reports a plan limit, spend cap or spend limit, used-up credits or an exceeded quota, canon blocks the phase for every task in the run and prints the command to re-run once the limit clears. For implement and spec review, a non-interactive re-run resumes the interrupted Codex session.
+- **Canon stops on a Codex usage limit instead of retrying.** When Codex reports a plan limit, spend cap or spend limit, used-up credits or an exceeded quota, canon blocks the phase for every task in the run and prints the command to re-run once the limit clears. For implement and spec review, a non-interactive re-run resumes the interrupted Codex session if Codex had reported its ID.
 - **A failed Codex call shows Codex's own message.** The warning and the stop reason used to say only `Codex exited with status 1`.
 - **`canon task accept <id> implement` no longer refuses canon's own task files in a linked worktree.** It could mistake the task's status file for uncommitted source and ask for `--force`.
 

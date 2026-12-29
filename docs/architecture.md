@@ -158,7 +158,7 @@ Adopters can opt into the docs refs gate by adding `- run: npm run docs-refs-che
 
 **Other workflows**: `.github/workflows/docs-refs-check.yml` runs `npm run docs-refs-check` on every PR that touches `AGENTS.md`, `CLAUDE.md`, `docs/**`, `tasks/**` (except `tasks/_templates/**`) or `.github/**/*.md`, whatever the base branch. `.github/workflows/auto-release.yml` cuts the tag, GitHub release and npm publish on push to `main` (see `docs/release-process.md`).
 
-**Concurrency**: in `ci.yml` and `docs-refs-check.yml`, a new run on the same `github.ref` cancels the in-flight one. `auto-release.yml` runs share one group and are never cancelled.
+**Concurrency**: in `ci.yml` and `docs-refs-check.yml`, a new run on the same `github.ref` cancels the in-flight one. `auto-release.yml` runs share one group: a running one is never cancelled, but a newer run replaces one still pending.
 
 **Merge gate**: the `main` ruleset requires `checks` plus `test (node 24.x, shard 1/3)`, `test (node 24.x, shard 2/3)`, `test (node 24.x, shard 3/3)`, `test (node 26.x, shard 1/3)`, `test (node 26.x, shard 2/3)`, and `test (node 26.x, shard 3/3)` to pass before a PR merges (branches need not be up to date). Repository admins bypass the ruleset, which keeps canon's direct pushes to `main` (task scaffolds, archives, changelog bullets) working; for admins a red PR is a warning, not a block, and a bad direct push shows up as a red `main` run after it lands.
 

@@ -28,7 +28,7 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 
 Canon blocks the interrupted phase for every task in the run. The escalation and exit reason include Codex's message and a `canon run` command listing all task IDs. Run it after the limit resets or after you add credits or raise the cap or quota. The command leaves the startup guard and Affected Files pre-flight in effect. For a delicate full-send task, the stop explains that startup requires `--force` and that the flag lets implementation proceed past manifest problems and skips the change gate for tasks with those problems. Fix any manifest problems before adding the flag, or turn full-send off.
 
-A headless re-run resumes the stored implement or spec review Codex session; an interactive one starts fresh. Committed partial work still counts, and an interrupted spec review does not count toward the review cap. See §"Session Resumption" and §"Auto-Branch + Auto-Commit" in `docs/pipeline-orchestrator.md`.
+A headless re-run resumes the stored implement or spec review Codex session; an interactive one starts fresh. Work committed before the stop still counts while that commit stays in the branch history, and an interrupted spec review does not count toward the review cap. See §"Session Resumption" and §"Auto-Branch + Auto-Commit" in `docs/pipeline-orchestrator.md`.
 
 ## Implement changed no Affected Files (auto-block)
 
