@@ -447,6 +447,9 @@ for (const builder of ['plan', 'implement'] as const) {
                 assert.doesNotMatch(line, /review-prior-2\.md/);
                 assert.match(line, /read it; its unresolved findings remain binding unless the amendment supersedes them/);
                 assert.match(line, /optional nits are not/);
+                assert.match(line, /"Test Gaps Carried to QA" are out of scope unless the amendment names them/);
+                assert.match(line, /Partial with the note `test gap only` is not unfinished work for this round/);
+                assert.match(line, /This exception overrides every instruction in this prompt that keeps unfinished or unmet ACs in scope/);
             } else {
                 assert.doesNotMatch(line, /review-prior|archived/i);
             }
@@ -853,6 +856,7 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
         assert.match(prompt, /mock or fixture that differs from the real dependency/);
         assert.match(prompt, /Red-first evidence.*missing or invalid/);
         assert.match(prompt, /change removed, skipped or loosened an existing test or assertion/);
+        assert.match(prompt, /The diff contradicts the handoff's Restatement sweep or Sibling parity row, even when the row is about tests/);
         assert.match(prompt, /deliverable is the tests themselves/);
         assert.match(prompt, /outside the spec's scope was changed and has to be reverted/);
         assert.match(prompt, /A test problem that isn't a test gap is a `code-bug` in every round/);

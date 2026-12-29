@@ -20,7 +20,7 @@
 | `src/orchestrator/policy.ts` | Added main-checkout require helper with warn-once behavior and delicate-aware effective mode. |
 | `src/orchestrator/main.ts` | Validates the section at startup in all providers, except plain `--ship`. |
 | `src/orchestrator/phases/code-review.ts` | Reads the main-checkout setting before launching reviewers, applies the bundle-wide delicate override, logs one mode line and passes the mode to the foreman prompt. |
-| `src/orchestrator/prompts/index.ts`, `src/orchestrator/prompts/templates/code-review-foreman.md` | Added conditional test-gap classification, Stage 2 behavior, verdict rules and carried-gap recording while preserving the default output. |
+| `src/orchestrator/prompts/index.ts`, `src/orchestrator/prompts/templates/code-review-foreman.md` | Added conditional test-gap classification, Stage 2 behavior, verdict rules and carried-gap recording while preserving the default output. After PR review: archived-review guidance keeps carried gaps out of a later reroute's plan and implement scope. |
 | `src/orchestrator/prompts/templates/qa.md` | Maps carried gaps to untracked risk follow-ups and excludes their Partial ACs from dropped-AC counts. |
 | `src/cli/commands/doctor.ts` | Added the unconditional Code review config check. |
 | `.claude/agents/code-review-anchored.md`, `templates/.claude/agents/code-review-anchored.md` | Allows Stage 2 after failed Stage 1 only when requested by the foreman and describes the conditional return form. |

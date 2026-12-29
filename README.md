@@ -505,8 +505,8 @@ review round in mixed, Claude and Gemini providers; worktree copies have no
 effect. Plain `--ship` skips it. If any task in a run is delicate, including one
 member of a bundle, the effective mode is `block`. Failed, skipped or
 unpassable required checks; incorrect or unconfirmed product behavior; missing
-required red-first evidence; removed, skipped or loosened existing tests;
-test-only deliverables; and out-of-scope edits that need reverting still block.
+required red-first evidence; existing tests removed, skipped or loosened without
+spec authorization; contradicted Restatement sweep or Sibling parity rows; test-only deliverables; and out-of-scope edits that need reverting still block.
 If any task has a code bug or spec gap, no test gap is carried in the run.
 `canon doctor` reports this section separately in every provider.
 

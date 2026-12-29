@@ -309,11 +309,13 @@ and cited. These cases still block, even if the fix is test-only:
 - Required red-first evidence for a bug fix is missing or invalid.
 - An existing test or assertion was removed, skipped or loosened without
   authorization in the spec.
+- The handoff's Restatement sweep or Sibling parity row is contradicted by the diff.
 - The deliverable is tests or test tooling alone.
 - An out-of-scope file changed and needs reverting.
 
 If any task in a run has a code bug or spec gap, no test gaps are carried in
-that run.
+that run. After a later `--reroute`, carried gaps stay out of the implementer's scope
+unless the amendment names them.
 
 ## Claude Model/Effort Matrix
 

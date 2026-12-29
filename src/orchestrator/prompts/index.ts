@@ -572,7 +572,7 @@ function newestArchivedReview(taskId: string): string | null {
 function archivedReviewGuidance(taskId: string): string {
     const archivedReview = newestArchivedReview(taskId);
     return archivedReview
-        ? ` Prior review findings are archived at ${archivedReview}: read it; its unresolved findings remain binding unless the amendment supersedes them. Blocking findings (correctness bugs, risks, spec gaps) are in this round's scope; optional nits are not, and findings the worktree already resolves need no further work.`
+        ? ` Prior review findings are archived at ${archivedReview}: read it; its unresolved findings remain binding unless the amendment supersedes them. Blocking findings (correctness bugs, risks, spec gaps) are in this round's scope; optional nits are not, and findings the worktree already resolves need no further work. Gaps listed under "Test Gaps Carried to QA" are out of scope unless the amendment names them: an acceptance criterion that review marks Partial with the note \`test gap only\` is not unfinished work for this round. This exception overrides every instruction in this prompt that keeps unfinished or unmet ACs in scope; do not plan or write those tests.`
         : '';
 }
 

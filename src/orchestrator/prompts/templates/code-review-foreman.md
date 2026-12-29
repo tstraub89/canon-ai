@@ -176,6 +176,7 @@ The lenses are instructed to over-report — to surface low-confidence and low-s
      - The covered product behavior is wrong or can't be confirmed from the code. This includes a mock or fixture that differs from the real dependency in a way that could hide a feature not working.
      - Red-first evidence the spec requires for a bug fix is missing or invalid.
      - The change removed, skipped or loosened an existing test or assertion and the spec didn't call for it.
+     - The diff contradicts the handoff's Restatement sweep or Sibling parity row, even when the row is about tests.
      - The task's deliverable is the tests themselves: its Affected Files list only test code or test tooling.
      - A file outside the spec's scope was changed and has to be reverted, even if it is a test.
 

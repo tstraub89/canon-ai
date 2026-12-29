@@ -68,8 +68,9 @@ The optional `code_review.test_findings` setting accepts `"block"` (default) or
 bundle member keeps the whole bundle strict. The main checkout's copy is read at
 startup and each code review round in all providers; task worktree copies have
 no effect. Plain `--ship` skips it. Failed or skipped required checks, uncertain
-or incorrect product behavior, missing required red-first evidence, weakened
-existing tests, test-only deliverables and out-of-scope edits still block. See
+or incorrect product behavior, missing required red-first evidence, existing
+tests weakened without spec authorization, contradicted Restatement sweep or
+Sibling parity rows, test-only deliverables and out-of-scope edits still block. See
 the canon-ai README's **Configuring code review test findings** section for the full rules. Malformed
 main-checkout config JSON stops startup in every provider.
 
