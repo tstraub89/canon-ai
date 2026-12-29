@@ -13,3 +13,6 @@
 | 2026-12-29T03:03:08.768Z | test-only-review-findings | implement | codex | gpt-6-luna | 0 | 2265.7s | 23624696 | ok | high |
 | 2026-12-29T03:09:24.099Z | test-only-review-findings | implement | codex | gpt-6-luna | 0 | 367.8s | - | failed | high |
 | 2026-12-29T03:09:31.902Z | test-only-review-findings | code_review | codex | gpt-6-luna | 0 | 2.1s | - | failed | high |
+| 2026-12-29T03:14:39.433Z | test-only-review-findings | code_review | codex | gpt-6-luna | 0 | 57.0s | - | ok | high |
+| 2026-12-29T03:20:26.229Z | test-only-review-findings | code_review | claude | opus | 0 | 346.7s | 1182164 | ok | medium |
+| 2026-12-29T03:20:26.235Z | test-only-review-findings | code_review | claude:code-review-cold | claude-opus-5-6 | 0 | 109.1s | 673961 | ok | - |
