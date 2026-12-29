@@ -82,6 +82,8 @@ export type Escalation = {
     cause?: string;
     /** Set when a Codex usage limit stopped the phase. */
     usage_limit?: boolean;
+    /** Change-gate baseline for the interrupted Codex session and this task's amendment round. */
+    reroute_resume?: { head: string; session_id: string; reroute_count: number };
 };
 
 export type CanonStamp = {
@@ -228,6 +230,7 @@ export type PhaseRunResult = {
     exitCode: number | null;
     failureMessage?: string | null;
     specReviewEntry?: SpecReviewCounterSnapshot;
+    rerouteHead?: string;
 } | null;
 
 export type StreamResult = {

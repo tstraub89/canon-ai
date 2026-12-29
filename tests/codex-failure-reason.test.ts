@@ -529,3 +529,118 @@ void test('a limit on a retry parks the whole implement bundle when only the ret
         assert.doesNotMatch(combinedOutput(run), /Retry succeeded|Auto-advanced/);
     });
 });
+
+void test('an interactive spec review restores bundle counters when its headless retry hits a limit', () => {
+    withTempDir('spec-review-interactive-limit-', dir => {
+        const f = makeImplementGateFixture(dir, ['change-gate', 'sibling']);
+        prepareSpecReview(f, 2);
+        const before = f.ids.map(id => reviewState(f, id));
+        const record = recordReview(f, 'sibling', false);
+        const run = f.main(['--interactive'], {
+            ...f.script(`if (!process.argv.includes('exec')) { ${record} }`),
+            ...results(success, limitResult),
+            MAX_REVIEW_LOOPS: '3',
+        });
+        const reason = assertLimitBlock(f, run, 'spec_review', 2);
+        assert.equal(f.argv()[0].argv[0], '-m');
+        assert.deepEqual(f.argv()[1].argv.slice(0, 3), ['exec', 'resume', 'previous-review-thread']);
+        const observed = readStatusFromPath(path.join(f.tasksRoot, 'sibling', 'status.json.observed'), 'sibling');
+        assert.equal(observed.phases.spec_review?.iterations_current_loop, 3);
+        assert.deepEqual(f.ids.map(id => reviewState(f, id)), before);
+        const next = rerun(f, reason, { MAX_REVIEW_LOOPS: '3' });
+        assert.deepEqual(f.argv()[2]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread'], combinedOutput(next));
+    });
+});
+
+void test('a non-limit spec review retry reports its failure in the exit reason', () => {
+    withTempDir('spec-review-retry-failure-', dir => {
+        const f = makeImplementGateFixture(dir);
+        prepareSpecReview(f, 1);
+        const message = 'Authentication expired during the retry';
+        const run = f.main([], results(success, { events: [failedTurn(message)], exit: 1 }));
+        assert.equal(run.status, 2, combinedOutput(run));
+        assert.equal(f.argv().length, 2);
+        assert.deepEqual(f.status().escalations, []);
+        const marker = run.stderr.split('\n').find(line => line.includes('orchestrator exit code=2'));
+        assert.ok(marker, run.stderr);
+        assert.ok(marker.includes(`[reason=Phase 'spec_review' did not reach 'done' for 'change-gate'. Stopping for human review. Codex reported: ${message}.]`), marker);
+    });
+});
+
+const commitRerouteEdit = `${changeSource}
+    execFileSync('git', ['add', '--', ${JSON.stringify(seed)}]);
+    execFileSync('git', ['commit', '-m', 'reroute source change']);`;
+
+for (const retry of [false, true]) {
+    void test(`a resumed reroute counts affected work committed before a ${retry ? 'retry' : 'first-call'} usage limit`, () => {
+        withTempDir('reroute-committed-limit-', dir => {
+            const f = makeImplementGateFixture(dir);
+            f.reroute();
+            writeValidHandoff(f);
+            const handoff = path.join(f.tasksRoot, f.ids[0], 'handoff.md');
+            const contents = fs.readFileSync(handoff, 'utf8');
+            fs.writeFileSync(handoff, '');
+            const first = f.main([], {
+                ...f.script(`if (!process.argv.includes('resume')) { ${commitRerouteEdit} }`),
+                ...results(...(retry ? [success, limitResult] : [limitResult])),
+            });
+            let calls = retry ? 2 : 1;
+            let reason = assertLimitBlock(f, first, 'implement', calls);
+            if (!retry) {
+                const firstPark = f.status().escalations?.at(-1)?.reroute_resume;
+                assert.ok(firstPark, combinedOutput(first));
+                const interruptedAgain = rerun(f, reason, {
+                    ...results(success, limitResult),
+                    FAKE_CODEX_THREAD_ID: '',
+                });
+                assert.equal(interruptedAgain.status, 2, combinedOutput(interruptedAgain));
+                const latest = f.status().escalations?.at(-1);
+                assert.equal(latest?.usage_limit, true, combinedOutput(interruptedAgain));
+                assert.deepEqual(latest.reroute_resume, firstPark);
+                reason = latest.reason;
+                calls++;
+            }
+
+            const [, , id, ...args] = printedCommand(reason);
+            const next = runMainInline(id, [...args, '--step'], {
+                ...f.env,
+                ...f.script(`fs.writeFileSync(${JSON.stringify(handoff)}, ${JSON.stringify(contents)});`),
+                FAKE_AGENT_COMPLETE_PHASE: 'implement',
+                FAKE_CODEX_THREAD_ID: '',
+            }, f.localDir);
+            assert.deepEqual(f.argv()[calls]?.argv.slice(0, 3), ['exec', 'resume', 'test-thread'], combinedOutput(next));
+            assert.equal(next.status, 0, combinedOutput(next));
+            assert.match(next.stdout, /Next phase: code_review/);
+            assert.equal(f.status().phases.implement?.status, 'done');
+            assert.equal(f.status().escalations?.length, retry ? 1 : 2);
+        });
+    });
+}
+
+for (const discontinuity of ['a later amendment', 'a different session'] as const) {
+    void test(`${discontinuity} cannot count commits from a prior usage-limit stop`, () => {
+        withTempDir('reroute-old-limit-', dir => {
+            const f = makeImplementGateFixture(dir);
+            f.reroute();
+            const first = f.main([], { ...f.script(commitRerouteEdit), ...results(limitResult) });
+            const reason = assertLimitBlock(f, first, 'implement', 1);
+
+            f.save(f.ids[0], state => {
+                if (discontinuity === 'a later amendment') {
+                    // The new amendment started, then its run was interrupted.
+                    state.phases.implement!.reroute_count = 2;
+                    state.phases.implement!.status = 'in_progress';
+                } else {
+                    state.sessions = { ...state.sessions, implementer: 'different-thread' };
+                }
+            });
+            if (discontinuity === 'a later amendment') {
+                fs.appendFileSync(path.join(f.tasksRoot, f.ids[0], 'spec.md'), '\n## Amendment Round 2\n\nA new change.\n');
+            }
+            const next = rerun(f, reason);
+            assert.equal(next.status, 2, combinedOutput(next));
+            assert.match(f.status().escalations?.at(-1)?.reason ?? '', /This reroute changed no Affected Files/);
+            assert.equal(f.status().escalations?.at(-1)?.usage_limit, undefined);
+        });
+    });
+}

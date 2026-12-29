@@ -1,4 +1,5 @@
 import { endSentence, isAgentSessionError, type AgentSessionError, usageLimitError } from './agents/errors.js';
+import { BACKEND_DISPLAY_NAMES } from '../lib/pipeline-policy.js';
 import { loadDocsFreshnessConfig, requireDocsFreshnessConfig, resolveDocsFreshness, formatUnknownKeysWarning, SHIP_MERGE_METHODS } from './docs-freshness.js';
 import type { ShipMergeMethod } from './docs-freshness.js';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { runQaPhase } from './phases/qa.js';
 import { runSpecPhase } from './phases/spec.js';
 import { restoreSpecReviewCounters, runSpecReviewPhase, specReviewPhaseComplete } from './phases/spec-review.js';
 import * as splitTypes from './types.js';
-import type { PhaseEntry, PhaseRunResult, SpecReviewCounterSnapshot } from './types.js';
+import type { PhaseEntry, PhaseRunResult } from './types.js';
 import * as splitCli from './cli.js';
 import * as splitEnv from './env.js';
 import * as splitState from './state.js';
@@ -4408,13 +4409,16 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
     return (await runRetryForPhase(taskId, phase, evidenceNote, [taskId])).outcome;
 }
 
+type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'rerouteHead'>;
+type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
+
 async function runRetryForPhase(
     taskId: string,
     phase: Phase,
     evidenceNote: string,
     taskIds: string[],
-    specReviewEntry?: SpecReviewCounterSnapshot,
-): Promise<{ outcome: 'done' | 'drift' | 'no_session'; failureMessage?: string | null }> {
+    context?: PhaseRecoveryContext,
+): Promise<{ outcome: 'done' | 'drift' | 'no_session'; failure?: AgentFailure }> {
     const status = splitState.readStatus(taskId);
     const role = splitPolicy.phasePrimaryRole(phase);
     if (!role) return { outcome: 'no_session' };
@@ -4457,14 +4461,14 @@ async function runRetryForPhase(
     if (result.usageLimit && result.failureMessage && (phase === 'implement' || phase === 'spec_review')) {
         const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
         if (!complete) {
-            if (phase === 'spec_review' && specReviewEntry) restoreSpecReviewCounters(specReviewEntry);
-            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId);
+            if (phase === 'spec_review' && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
+            throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.rerouteHead);
         }
     }
 
     return {
         outcome: getPhaseStatus(splitState.readStatus(taskId), phase) === 'done' ? 'done' : 'drift',
-        failureMessage: result.failureMessage,
+        failure: result.failureMessage ? { backend: result.backend, message: result.failureMessage } : undefined,
     };
 }
 
@@ -4475,8 +4479,8 @@ async function recoverPhaseForTask(
     phase: Phase,
     initialStatus: PhaseStatus,
     taskIds: string[],
-    specReviewEntry?: SpecReviewCounterSnapshot,
-): Promise<{ recovered: boolean; failureMessage?: string | null }> {
+    context?: PhaseRecoveryContext,
+): Promise<{ recovered: boolean; failure?: AgentFailure }> {
     const evidence = tryEvidenceAdvance(taskId, phase);
     if (evidence.advanced) {
         warn(`Auto-advanced '${phase}' for '${taskId}' (was ${initialStatus}; ${evidence.note}). Agent skipped canon task bookkeeping.`);
@@ -4484,7 +4488,7 @@ async function recoverPhaseForTask(
     }
 
     warn(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
-    const { outcome, failureMessage } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, specReviewEntry);
+    const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
     if (outcome === 'no_session') return { recovered: false };
     if (outcome === 'done') {
         if (phase === 'implement') {
@@ -4492,7 +4496,7 @@ async function recoverPhaseForTask(
             if (!postRetryEvidence.advanced) {
                 taskPhase(taskId, 'implement', 'in_progress');
                 warn(`Retry completed but handoff evidence is still missing/invalid: ${postRetryEvidence.note}`);
-                return { recovered: false, failureMessage };
+                return { recovered: false, failure };
             }
         }
         warn(`Retry succeeded — '${taskId}' ${phase} is now done.`);
@@ -4507,7 +4511,7 @@ async function recoverPhaseForTask(
         return { recovered: true };
     }
     warn(`Retry did not recover '${taskId}' ${phase} (${postEvidence.note}).`);
-    return { recovered: false, failureMessage };
+    return { recovered: false, failure };
 }
 
 // ── checkAndRoute ──────────────────────────────────────────────────────────
@@ -4563,7 +4567,10 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
     // Reopen even completed members so the whole bundle re-enters this phase.
     // This is safe only while no agent session runs after routing writes.
     const reason = `${endSentence(error.reason)} ${recovery}`;
-    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit });
+    const rerouteResume = usageLimit && phase === 'implement' && error.rerouteHead && error.sessionId
+        ? { head: error.rerouteHead, session_id: error.sessionId }
+        : undefined;
+    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, rerouteResume });
     const title = usageLimit ? 'CODEX USAGE LIMIT' : 'AGENT SESSION FAILED';
     console.log('');
     console.log('════════════════════════════════════════════════════════');
@@ -4615,16 +4622,16 @@ function stopForReviewerBlock(taskIds: string[], blockedIds: string[], statuses:
     process.exit(2);
 }
 
-function stopIncompletePhase(phase: Phase, taskId: string, retryMessage?: string | null): never {
-    const report = retryMessage ?? lastAgentExit?.message;
+function stopIncompletePhase(phase: Phase, taskId: string, retryFailure?: AgentFailure): never {
+    const report = retryFailure ?? lastAgentExit;
     const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` +
-        (phase === 'implement' && report ? ` Codex reported: ${endSentence(report)}` : '');
+        (report?.message ? ` ${BACKEND_DISPLAY_NAMES[report.backend]} reported: ${endSentence(report.message)}` : '');
     warn(reason);
-    if (phase === 'implement') splitCli.setExitReason(reason);
+    splitCli.setExitReason(reason);
     process.exit(2);
 }
 
-export async function checkAndRoute(phase: Phase, taskIds: string[], specReviewEntry?: SpecReviewCounterSnapshot): Promise<void> {
+export async function checkAndRoute(phase: Phase, taskIds: string[], context?: PhaseRecoveryContext): Promise<void> {
     const exitStatus = lastAgentExit?.status ?? 0;
     const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
     let statuses = taskIds.map(splitState.readStatus);
@@ -4659,8 +4666,8 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], specReviewE
                 warn(`${roleName(taskIds, 'implementer')} marked implement done but handoff.md evidence is missing/invalid: ${evidence.note}. Re-run \`canon run ${taskIds[i]}\` to resume the session.`);
                 taskPhase(taskIds[i], 'implement', 'in_progress');
                 statuses[i] = splitState.readStatus(taskIds[i]);
-                const { recovered, failureMessage } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds);
-                if (!recovered) stopIncompletePhase(phase, taskIds[i], failureMessage);
+                const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
+                if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
                 continue;
             }
         }
@@ -4682,9 +4689,9 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], specReviewE
                 splitCli.setExitReason(reason);
                 process.exit(2);
             }
-            const { recovered, failureMessage } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, specReviewEntry);
+            const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
             if (phase === 'code_review' && recovered) recoveredReview = true;
-            if (!recovered) stopIncompletePhase(phase, taskIds[i], failureMessage);
+            if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
         }
     }
 
@@ -5247,7 +5254,7 @@ export async function main(): Promise<void> {
                         : splitState.usableSessionId(taskIds, 'reviewer', assignmentForTasks(taskIds));
                     await fixUpReviewArtifactRefs(taskIds, splitWorktree.getActiveCwd(taskIds), sessionId);
                 }
-                await checkAndRoute(currentPhase, taskIds, phaseResult?.specReviewEntry);
+                await checkAndRoute(currentPhase, taskIds, phaseResult ?? undefined);
             }
         });
 

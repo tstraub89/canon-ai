@@ -9,9 +9,11 @@ export class AgentSessionError extends Error {
     readonly signal: NodeJS.Signals | null;
     readonly reason: string;
     readonly sessionId: string | null;
+    readonly rerouteHead: string | null;
 
     constructor(options: {
         sessionId?: string | null;
+        rerouteHead?: string | null;
         agent: AgentSessionError['agent'];
         kind: AgentSessionError['kind'];
         reason: string;
@@ -24,6 +26,7 @@ export class AgentSessionError extends Error {
         this.kind = options.kind;
         this.reason = options.reason;
         this.sessionId = options.sessionId ?? null;
+        this.rerouteHead = options.rerouteHead ?? null;
         this.exitCode = options.exitCode ?? null;
         this.signal = options.signal ?? null;
     }
@@ -37,11 +40,14 @@ export function endSentence(text: string): string {
     return /[.!?…]$/.test(text) ? text : text + '.';
 }
 
-export function usageLimitError(phase: 'implement' | 'spec_review' | 'code_review', message: string, sessionId: string | null): AgentSessionError {
+export function usageLimitError(
+    phase: 'implement' | 'spec_review', message: string, sessionId: string | null, rerouteHead?: string | null,
+): AgentSessionError {
     return new AgentSessionError({
         agent: 'codex',
         kind: 'usage_limit',
         reason: `Codex hit a usage limit during ${phase}: ${message}`,
         sessionId,
+        rerouteHead,
     });
 }

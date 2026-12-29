@@ -525,7 +525,7 @@ export function autoBlockPhase(
     iterationCount: number,
     reason: string,
     cause?: string,
-    options: { usageLimit?: boolean } = {},
+    options: { usageLimit?: boolean; rerouteResume?: { head: string; session_id: string } } = {},
 ): void {
     const today = new Date().toISOString().slice(0, 10);
     for (const taskId of taskIds) {
@@ -540,6 +540,9 @@ export function autoBlockPhase(
             date: today, phase, iteration_count: iterationCount, reason,
             ...(cause ? { cause } : {}),
             ...(options.usageLimit ? { usage_limit: true } : {}),
+            ...(options.rerouteResume ? {
+                reroute_resume: { ...options.rerouteResume, reroute_count: phaseEntry?.reroute_count ?? 0 },
+            } : {}),
         });
         status.updated = today;
         writeStatus(taskId, status);

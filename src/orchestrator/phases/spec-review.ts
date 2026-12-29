@@ -128,7 +128,8 @@ export async function runSpecReviewPhase(
     }
 
     info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? 's' : ''})`);
-    const specReviewEntry = backend.id === 'codex' && !interactive ? snapshotSpecReviewCounters(taskIds) : undefined;
+    // Even an interactive review can be followed by a headless recovery retry.
+    const specReviewEntry = backend.id === 'codex' ? snapshotSpecReviewCounters(taskIds) : undefined;
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
     const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
     const specReviewPrompt = isReReview

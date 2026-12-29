@@ -2178,8 +2178,9 @@ for (const scenario of ['ordinary failure', 'usage limit', 'delicate full-send u
             assert.ok(escalation.reason.includes(message), escalation.reason);
             assert.equal(escalation.usage_limit, usageLimit ? true : undefined);
             assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['codex']);
+            assert.match(escalation.reason, /cold-Codex review could not be obtained/);
+            assert.match(escalation.reason, /the code_review phase has not advanced/i);
             if (!usageLimit) {
-                assert.match(escalation.reason, /cold-Codex review could not be obtained/);
                 assert.doesNotMatch(escalation.reason, /no findings output/);
                 return;
             }

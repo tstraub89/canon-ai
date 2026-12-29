@@ -361,10 +361,12 @@ export async function runImplementPhase(
     info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? ' bundle' : ''}${phaseLabel})`);
     for (const t of tasks) taskPhase(t.taskId, 'implement', 'in_progress');
 
-    const resumesUsageLimit = backend.id === 'codex' && tasks.every(({ status }) => {
-        const latest = status.escalations?.filter(entry => entry.phase === 'implement').at(-1);
+    const latestImplementBlocks = tasks.map(({ status }) =>
+        status.escalations?.filter(entry => entry.phase === 'implement').at(-1),
+    );
+    const resumesUsageLimit = backend.id === 'codex' && tasks.every(({ status }, index) => {
         const phaseStatus = status.phases.implement?.status;
-        return latest?.usage_limit === true && (phaseStatus === 'blocked' || phaseStatus === 'in_progress');
+        return latestImplementBlocks[index]?.usage_limit === true && (phaseStatus === 'blocked' || phaseStatus === 'in_progress');
     });
     const isParkResume = resumeId !== null && !isRevision && !isRerouted &&
         (resumesUsageLimit || (RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some(t => t.status.phases.implement?.status === 'blocked')));
@@ -398,7 +400,18 @@ export async function runImplementPhase(
             if (affected.length > 0) gated.push({ taskId, affected });
         }
     }
-    const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit('HEAD', activeCwd) : null;
+    let preSessionHead: string | null = null;
+    if (isRerouted && gated.length > 0) {
+        // Count commits from the interrupted attempt only for the same Codex session
+        // and amendment round. An explicit new reroute may reuse the implementer ID.
+        const parkedHead = latestImplementBlocks[0]?.reroute_resume?.head;
+        const followsPark = !interactive && resumeId && resumesUsageLimit && parkedHead &&
+            /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(parkedHead) && tasks.every((task, index) => {
+                const parked = latestImplementBlocks[index]?.reroute_resume;
+                return parked?.head === parkedHead && parked.session_id === resumeId && parked.reroute_count === task.rerouteCount;
+            });
+        preSessionHead = (followsPark ? resolveCommit(parkedHead, activeCwd) : null) ?? resolveCommit('HEAD', activeCwd);
+    }
     const result = await backend.run({ role: 'implementer', phase: 'implement', tasks, prompt: implementPrompt, interactive: interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
             taskId: taskIds.join('+'),
             phase: 'implement',
@@ -407,7 +420,7 @@ export async function runImplementPhase(
         }, cwd: activeCwd, wrapForResume: !isRerouted });
 
     if (result.usageLimit && result.failureMessage && !implementPhaseComplete(taskIds)) {
-        throw usageLimitError('implement', result.failureMessage, result.sessionId ?? (shouldResume ? resumeId : null));
+        throw usageLimitError('implement', result.failureMessage, result.sessionId ?? (shouldResume ? resumeId : null), preSessionHead);
     }
 
     if (!isRevision) {
@@ -454,5 +467,6 @@ export async function runImplementPhase(
     return {
         agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
         ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+        ...(backend.id === 'codex' && preSessionHead ? { rerouteHead: preSessionHead } : {}),
     };
 }

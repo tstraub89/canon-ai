@@ -85,6 +85,7 @@ var AgentSessionError = class extends Error {
   signal;
   reason;
   sessionId;
+  rerouteHead;
   constructor(options) {
     super(options.reason);
     this.name = "AgentSessionError";
@@ -92,6 +93,7 @@ var AgentSessionError = class extends Error {
     this.kind = options.kind;
     this.reason = options.reason;
     this.sessionId = options.sessionId ?? null;
+    this.rerouteHead = options.rerouteHead ?? null;
     this.exitCode = options.exitCode ?? null;
     this.signal = options.signal ?? null;
   }
@@ -102,18 +104,15 @@ function isAgentSessionError(error) {
 function endSentence(text) {
   return /[.!?…]$/.test(text) ? text : text + ".";
 }
-function usageLimitError(phase, message, sessionId) {
+function usageLimitError(phase, message, sessionId, rerouteHead) {
   return new AgentSessionError({
     agent: "codex",
     kind: "usage_limit",
     reason: `Codex hit a usage limit during ${phase}: ${message}`,
-    sessionId
+    sessionId,
+    rerouteHead
   });
 }
-
-// src/orchestrator/docs-freshness.ts
-import fs8 from "fs";
-import path7 from "path";
 
 // src/lib/pipeline-policy.ts
 var VALID_CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -444,6 +443,10 @@ function roleAssignmentFor(provider) {
 function providerRunsColdLens(provider) {
   return RUNS_COLD_LENS[provider];
 }
+
+// src/orchestrator/docs-freshness.ts
+import fs8 from "fs";
+import path7 from "path";
 
 // src/orchestrator/cli.ts
 import fs from "fs";
@@ -1420,7 +1423,10 @@ function autoBlockPhase(taskIds, phase, iterationCount, reason, cause, options =
       iteration_count: iterationCount,
       reason,
       ...cause ? { cause } : {},
-      ...options.usageLimit ? { usage_limit: true } : {}
+      ...options.usageLimit ? { usage_limit: true } : {},
+      ...options.rerouteResume ? {
+        reroute_resume: { ...options.rerouteResume, reroute_count: phaseEntry?.reroute_count ?? 0 }
+      } : {}
     });
     status.updated = today2;
     writeStatus(taskId, status);
@@ -9068,10 +9074,14 @@ Add them to the affected task spec's ### Affected Files table in the active chec
       const startMs = Date.now();
       const review = await coldBackend.coldReview(coldRequest);
       if (!review.success) {
-        if (review.usageLimit && review.failureMessage) {
-          throw usageLimitError("code_review", review.failureMessage, null);
-        }
         const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")}`;
+        if (review.usageLimit && review.failureMessage) {
+          throw new AgentSessionError({
+            agent: coldBackend.id,
+            kind: "usage_limit",
+            reason: `${subject}. The code_review phase has not advanced. Codex reported: ${endSentence(review.failureMessage)}`
+          });
+        }
         const detail = review.failureMessage ? `. Codex reported: ${endSentence(review.failureMessage)}` : " (no findings output / spawn error / stall / signal).";
         throw new AgentSessionError({
           agent: coldBackend.id,
@@ -9402,10 +9412,12 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
   const resumeId = implementSessionFromSnapshot(tasks, backend.id);
   info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? " bundle" : ""}${phaseLabel})`);
   for (const t of tasks) taskPhase(t.taskId, "implement", "in_progress");
-  const resumesUsageLimit = backend.id === "codex" && tasks.every(({ status }) => {
-    const latest = status.escalations?.filter((entry) => entry.phase === "implement").at(-1);
+  const latestImplementBlocks = tasks.map(
+    ({ status }) => status.escalations?.filter((entry) => entry.phase === "implement").at(-1)
+  );
+  const resumesUsageLimit = backend.id === "codex" && tasks.every(({ status }, index) => {
     const phaseStatus = status.phases.implement?.status;
-    return latest?.usage_limit === true && (phaseStatus === "blocked" || phaseStatus === "in_progress");
+    return latestImplementBlocks[index]?.usage_limit === true && (phaseStatus === "blocked" || phaseStatus === "in_progress");
   });
   const isParkResume = resumeId !== null && !isRevision && !isRerouted && (resumesUsageLimit || RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some((t) => t.status.phases.implement?.status === "blocked"));
   const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
@@ -9424,7 +9436,15 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
       if (affected2.length > 0) gated.push({ taskId, affected: affected2 });
     }
   }
-  const preSessionHead = isRerouted && gated.length > 0 ? resolveCommit("HEAD", activeCwd) : null;
+  let preSessionHead = null;
+  if (isRerouted && gated.length > 0) {
+    const parkedHead = latestImplementBlocks[0]?.reroute_resume?.head;
+    const followsPark = !interactive && resumeId && resumesUsageLimit && parkedHead && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(parkedHead) && tasks.every((task, index) => {
+      const parked = latestImplementBlocks[index]?.reroute_resume;
+      return parked?.head === parkedHead && parked.session_id === resumeId && parked.reroute_count === task.rerouteCount;
+    });
+    preSessionHead = (followsPark ? resolveCommit(parkedHead, activeCwd) : null) ?? resolveCommit("HEAD", activeCwd);
+  }
   const result = await backend.run({ role: "implementer", phase: "implement", tasks, prompt: implementPrompt, interactive, resumeId: shouldResume ? resumeId : null, metricsContext: {
     taskId: taskIds.join("+"),
     phase: "implement",
@@ -9432,7 +9452,7 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
     activeCwd
   }, cwd: activeCwd, wrapForResume: !isRerouted });
   if (result.usageLimit && result.failureMessage && !implementPhaseComplete(taskIds)) {
-    throw usageLimitError("implement", result.failureMessage, result.sessionId ?? (shouldResume ? resumeId : null));
+    throw usageLimitError("implement", result.failureMessage, result.sessionId ?? (shouldResume ? resumeId : null), preSessionHead);
   }
   if (!isRevision) {
     enforceImplementChangeGate({
@@ -9484,7 +9504,8 @@ async function runImplementPhase(state, interactive, _resumeId, force = false) {
     agent: result.backend,
     sessionId: result.sessionId,
     exitCode: result.exitCode,
-    ...result.failureMessage ? { failureMessage: result.failureMessage } : {}
+    ...result.failureMessage ? { failureMessage: result.failureMessage } : {},
+    ...backend.id === "codex" && preSessionHead ? { rerouteHead: preSessionHead } : {}
   };
 }
 
@@ -9721,7 +9742,7 @@ async function runSpecReviewPhase(state, interactive, resumeId) {
     process.exit(2);
   }
   info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? "s" : ""})`);
-  const specReviewEntry = backend.id === "codex" && !interactive ? snapshotSpecReviewCounters(taskIds) : void 0;
+  const specReviewEntry = backend.id === "codex" ? snapshotSpecReviewCounters(taskIds) : void 0;
   for (const t of tasks) taskPhase(t.taskId, "spec_review", "in_progress");
   const isReReview = resumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
   const specReviewPrompt = isReReview ? `The spec${state.isBundle ? "s have" : " has"} been revised since your last review. Re-read the current spec.md ${state.isBundle ? "files" : "file"} from disk and produce a completely fresh review \u2014 do not replay or summarise your previous output.
@@ -13688,7 +13709,7 @@ var RETRY_COMMIT_LINE = {
 function shouldParkCrashedReview(phase, exitStatus) {
   return phase === "spec_review" && exitStatus !== 0;
 }
-async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, specReviewEntry) {
+async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
   const status = readStatus(taskId);
   const role = phasePrimaryRole(phase);
   if (!role) return { outcome: "no_session" };
@@ -13727,23 +13748,23 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, specReview
   if (result.usageLimit && result.failureMessage && (phase === "implement" || phase === "spec_review")) {
     const complete = phase === "implement" ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
     if (!complete) {
-      if (phase === "spec_review" && specReviewEntry) restoreSpecReviewCounters(specReviewEntry);
-      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId);
+      if (phase === "spec_review" && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
+      throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.rerouteHead);
     }
   }
   return {
     outcome: getPhaseStatus(readStatus(taskId), phase) === "done" ? "done" : "drift",
-    failureMessage: result.failureMessage
+    failure: result.failureMessage ? { backend: result.backend, message: result.failureMessage } : void 0
   };
 }
-async function recoverPhaseForTask(taskId, phase, initialStatus, taskIds, specReviewEntry) {
+async function recoverPhaseForTask(taskId, phase, initialStatus, taskIds, context) {
   const evidence = tryEvidenceAdvance(taskId, phase);
   if (evidence.advanced) {
     warn2(`Auto-advanced '${phase}' for '${taskId}' (was ${initialStatus}; ${evidence.note}). Agent skipped canon task bookkeeping.`);
     return { recovered: true };
   }
   warn2(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
-  const { outcome, failureMessage } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, specReviewEntry);
+  const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
   if (outcome === "no_session") return { recovered: false };
   if (outcome === "done") {
     if (phase === "implement") {
@@ -13751,7 +13772,7 @@ async function recoverPhaseForTask(taskId, phase, initialStatus, taskIds, specRe
       if (!postRetryEvidence.advanced) {
         taskPhase(taskId, "implement", "in_progress");
         warn2(`Retry completed but handoff evidence is still missing/invalid: ${postRetryEvidence.note}`);
-        return { recovered: false, failureMessage };
+        return { recovered: false, failure };
       }
     }
     warn2(`Retry succeeded \u2014 '${taskId}' ${phase} is now done.`);
@@ -13763,7 +13784,7 @@ async function recoverPhaseForTask(taskId, phase, initialStatus, taskIds, specRe
     return { recovered: true };
   }
   warn2(`Retry did not recover '${taskId}' ${phase} (${postEvidence.note}).`);
-  return { recovered: false, failureMessage };
+  return { recovered: false, failure };
 }
 function phaseIterationCount(taskIds, phase) {
   return taskIds.reduce((max, id) => {
@@ -13807,7 +13828,8 @@ function parkAgentSessionFailure(phase, taskIds, error) {
     }
   }
   const reason = `${endSentence(error.reason)} ${recovery}`;
-  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit });
+  const rerouteResume = usageLimit && phase === "implement" && error.rerouteHead && error.sessionId ? { head: error.rerouteHead, session_id: error.sessionId } : void 0;
+  autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason, error.reason, { usageLimit, rerouteResume });
   const title = usageLimit ? "CODEX USAGE LIMIT" : "AGENT SESSION FAILED";
   console.log("");
   console.log("\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550");
@@ -13850,14 +13872,14 @@ function stopForReviewerBlock(taskIds, blockedIds, statuses) {
   autoBlockPhase(taskIds, "code_review", maxIter, reason);
   process.exit(2);
 }
-function stopIncompletePhase(phase, taskId, retryMessage) {
-  const report = retryMessage ?? lastAgentExit?.message;
-  const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` + (phase === "implement" && report ? ` Codex reported: ${endSentence(report)}` : "");
+function stopIncompletePhase(phase, taskId, retryFailure) {
+  const report = retryFailure ?? lastAgentExit;
+  const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` + (report?.message ? ` ${BACKEND_DISPLAY_NAMES[report.backend]} reported: ${endSentence(report.message)}` : "");
   warn2(reason);
-  if (phase === "implement") setExitReason(reason);
+  setExitReason(reason);
   process.exit(2);
 }
-async function checkAndRoute(phase, taskIds, specReviewEntry) {
+async function checkAndRoute(phase, taskIds, context) {
   const exitStatus = lastAgentExit?.status ?? 0;
   const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
   let statuses = taskIds.map(readStatus);
@@ -13884,8 +13906,8 @@ async function checkAndRoute(phase, taskIds, specReviewEntry) {
         warn2(`${roleName(taskIds, "implementer")} marked implement done but handoff.md evidence is missing/invalid: ${evidence.note}. Re-run \`canon run ${taskIds[i]}\` to resume the session.`);
         taskPhase(taskIds[i], "implement", "in_progress");
         statuses[i] = readStatus(taskIds[i]);
-        const { recovered, failureMessage } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds);
-        if (!recovered) stopIncompletePhase(phase, taskIds[i], failureMessage);
+        const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
+        if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
         continue;
       }
     }
@@ -13904,9 +13926,9 @@ async function checkAndRoute(phase, taskIds, specReviewEntry) {
         setExitReason(reason);
         process.exit(2);
       }
-      const { recovered, failureMessage } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, specReviewEntry);
+      const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
       if (phase === "code_review" && recovered) recoveredReview = true;
-      if (!recovered) stopIncompletePhase(phase, taskIds[i], failureMessage);
+      if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
     }
   }
   statuses = taskIds.map(readStatus);
@@ -14299,7 +14321,7 @@ async function main() {
           const sessionId = cliArgs.interactive || !lastSessionId ? null : usableSessionId(taskIds, "reviewer", assignmentForTasks(taskIds));
           await fixUpReviewArtifactRefs(taskIds, getActiveCwd(taskIds), sessionId);
         }
-        await checkAndRoute(currentPhase, taskIds, phaseResult?.specReviewEntry);
+        await checkAndRoute(currentPhase, taskIds, phaseResult ?? void 0);
       }
     });
     if (cliArgs.step) {
