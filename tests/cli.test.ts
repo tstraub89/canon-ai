@@ -63,7 +63,6 @@ import { COMMAND_REGISTRY } from '../src/cli/registry.js';
 
 const WORKTREE_ROOT = process.cwd();
 const CLI_ENTRYPOINT = path.join(WORKTREE_ROOT, 'src', 'cli', 'index.ts');
-const EXPECTED_DOCTOR_STATUS = Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1;
 
 function withTempDir(fn: (dir: string) => void): void {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-cli-'));
@@ -1941,7 +1940,7 @@ void test('doctor provider gating hides Codex sandbox check in Claude mode on ev
         writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
         const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
         const claude = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'claude' } });
-        assert.equal(claude.status, EXPECTED_DOCTOR_STATUS, claude.stderr);
+        assert.equal(claude.status, 0, claude.stderr);
         assert.doesNotMatch(claude.stdout, /codex sandbox network/);
     });
 });
@@ -1956,7 +1955,7 @@ void test('doctor mixed provider warns about Codex sandbox network on Linux', { 
         writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
         const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
         const mixed = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'mixed' } });
-        assert.equal(mixed.status, EXPECTED_DOCTOR_STATUS, mixed.stderr);
+        assert.equal(mixed.status, 0, mixed.stderr);
         assert.match(mixed.stdout, /!.*codex sandbox network \(Linux\)/);
     });
 });
@@ -4573,7 +4572,7 @@ void test('doctor and init resolve provider dependencies without Codex and repor
         const init = runDistCli(['init'], { cwd: dir, env });
         assert.equal(init.status, 0, init.stdout + init.stderr);
         const doctor = runDistCli(['doctor'], { cwd: dir, env });
-        assert.equal(doctor.status, EXPECTED_DOCTOR_STATUS, doctor.stdout + doctor.stderr);
+        assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
         assert.match(doctor.stdout, /Provider \(CANON_PROVIDER setting\).*claude/);
         assert.match(doctor.stdout, /✓.*claude/);
         assert.doesNotMatch(doctor.stdout, /codex project trust|✗ codex|✗.*codex/);
@@ -4664,14 +4663,14 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         assert.equal(init.status, 0, init.stdout + init.stderr);
         const doctor = (strong?: string) => runDistCli(['doctor'], { cwd: dir, env: { ...env, AGY_MODEL_STRONG: strong } });
         const listed = doctor();
-        assert.equal(listed.status, EXPECTED_DOCTOR_STATUS, listed.stdout + listed.stderr);
+        assert.equal(listed.status, 0, listed.stdout + listed.stderr);
         assert.match(listed.stdout, /✓ agy model catalog.*listed in agy's model catalog.*sign in once with an interactive `agy` session/);
         assert.doesNotMatch(listed.stdout + listed.stderr, /not logged in|codex project trust|Codex sandbox network|✗ codex/i);
         const configFile = path.join(dir, '.canon/config.json');
         const savedConfig = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
         fs.writeFileSync(configFile, JSON.stringify({ codex: { implement_effort: { M: 'ultra' } } }));
         const invalidCodex = doctor();
-        assert.equal(invalidCodex.status, EXPECTED_DOCTOR_STATUS, invalidCodex.stdout + invalidCodex.stderr);
+        assert.equal(invalidCodex.status, 0, invalidCodex.stdout + invalidCodex.stderr);
         assert.doesNotMatch(invalidCodex.stdout + invalidCodex.stderr, /Codex config|codex\.implement_effort/);
         assert.match(invalidCodex.stdout, /Code review config/);
         if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);

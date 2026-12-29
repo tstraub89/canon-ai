@@ -8,3 +8,4 @@ Raw observations from any phase. Prefix with phase name. Distilled into the task
 - [plan] Spec gap in AC-10: it doesn't say what happens when Stage 2 didn't run and the foreman would dismiss every Stage 1 gap, which leaves no finding but forbids approval. Interpretation used: keep the lens's Stage 1 gaps as `code-bug` findings, so the verdict is `changes_requested`.
 - [plan] AC-11 keeps the return format, so the foreman needs a way to tell "Stage 2 ran clean" from "Stage 2 skipped". The plan uses `STAGE_2_FINDINGS: (none)` for the first and an omitted section (or a statement that it was not run) for the second.
 - [implement] The runner uses Node 22 although the package supports Node 24 and 26; doctor correctly fails its version check, so CLI doctor tests now expect that environment-dependent exit status while still asserting the provider and config results.
+- [operator] Restored the strict doctor exit-status assertions; the shell Codex uses now runs Node 24.

@@ -62,7 +62,7 @@ The setting is parsed independently from docs freshness, validated from the main
 
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| Made existing doctor CLI tests accept the doctor’s version-check failure on Node 22 while still asserting provider/config results. | The execution environment is Node 22, while the package supports Node 24 and 26; without this test adjustment, valid doctor assertions failed solely on the environment’s unsupported runtime. | No product behavior change; AC-4 checks still run. |
+| Operator edit: the Node 22 allowance first added to the existing doctor CLI tests was removed. | The runner now uses Node 24, so the original exit-status assertions hold unchanged; `tests/cli.test.ts` passes 238 of 238 on Node 24. |
 
 ## AC Coverage
 
