@@ -37,7 +37,7 @@ If the message is a usage limit (plan limit, out of credits, spend cap, quota, o
 4. Once the limit clears, run the printed command. Expected: canon says it is resuming the earlier Codex session, and the work continues to code review.
 5. Repeat step 1 for spec review. Expected: the stop is the same, and the printed command reaches Codex again. It does not hit the review-loop cap, even if the interrupted round had already recorded a verdict.
 6. Make a non-limit Codex error happen (for example, a bad login). Expected: routing is unchanged, but the stop reason now includes Codex's message.
-7. For a delicate full-send task, the printed command has no `--force`. Expected: startup asks for `--force`. Fix any Affected Files problem before adding it, since `--force` also skips the manifest check and the change gate.
+7. For a delicate full-send task, the printed command has no `--force`. Expected: startup asks for `--force`. Fix any Affected Files problem before adding it, since `--force` lets implement continue past Affected Files problems and skips the change gate for the affected tasks.
 
 ## Test Results
 
@@ -96,7 +96,7 @@ No `human_pending` checks remain in the latest validation tables.
 ## Open Questions
 
 1. **Manifest pre-flight during a pending usage-limit continuation.** If the printed re-run stops at the implement manifest pre-flight before Codex is called, the newer escalation replaces the usage-limit one. The next run then starts fresh on the partial work. This follows spec Known Risks and AC-20, and the reviewer asked for a spec amendment in rounds 4–5. Decide: keep this as an accepted risk (recommended, since the cost is a fresh start on partial work), or amend the spec.
-2. **Delicate full-send note wording.** The spec's *Re-run command* term says `--force` "also skips the manifest check for every task." The shipped note says Canon still checks every manifest, and `--force` lets implement continue past problems and skips the change gate for affected tasks. Decide: amend the spec's wording to match the shipped behavior (recommended).
+2. **Delicate full-send note wording.** Resolved at human review: the spec's *Re-run command* wording was corrected to match the shipped note.
 
 ## Follow-ups
 
