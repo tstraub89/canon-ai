@@ -1,7 +1,7 @@
 {
   "id": "test-only-review-findings",
   "title": "Let projects carry test-only code review findings to QA",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-29",
   "updated": "2026-12-29",
   "branch": "task/test-only-review-findings",
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
