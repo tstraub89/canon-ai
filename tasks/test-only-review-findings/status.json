@@ -1,7 +1,7 @@
 {
   "id": "test-only-review-findings",
   "title": "Let projects carry test-only code review findings to QA",
-  "status": "implement",
+  "status": "code_review",
   "created": "2026-12-29",
   "updated": "2026-12-29",
   "branch": "task/test-only-review-findings",
@@ -42,18 +42,18 @@
       "auto_block_count": 1
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "blocked",
       "agent": "claude",
       "verdict": "",
       "iterations": 0,
       "iterations_current_loop": 0,
       "iterations_total": 0,
       "changes_requested_total": 1,
-      "auto_block_count": 0,
+      "auto_block_count": 1,
       "preflight_rejections_current_loop": 1,
       "preflight_rejections_total": 1
     },
@@ -73,6 +73,13 @@
       "iteration_count": 0,
       "reason": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET). Fix the cause (auth, budget — raise `CLAUDE_BUDGET`, network), then re-run `canon run test-only-review-findings`.",
       "cause": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET)"
+    },
+    {
+      "date": "2026-12-29",
+      "phase": "code_review",
+      "iteration_count": 0,
+      "reason": "cold-Codex review could not be obtained for task(s) test-only-review-findings (no findings output / spawn error / stall / signal). Re-run when Codex is available — the code_review phase has not advanced.. Fix the cause (auth, credits/quota, network), then re-run `canon run test-only-review-findings`.",
+      "cause": "cold-Codex review could not be obtained for task(s) test-only-review-findings (no findings output / spawn error / stall / signal). Re-run when Codex is available — the code_review phase has not advanced."
     }
   ],
   "sessions": {
