@@ -1,6 +1,6 @@
 # Implementation Plan: [TASK-ID]
 
-> Written by: Claude | Implements: `tasks/[TASK-ID]/spec.md`
+> Written by: author | Implements: `tasks/[TASK-ID]/spec.md`
 
 ## Approach
 

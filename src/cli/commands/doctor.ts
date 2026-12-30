@@ -1,5 +1,6 @@
-import { AGY_ENV, loadAgyConfig, requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, PROVIDER_SETTING_NAME, type Provider } from '../../orchestrator/policy.js';
-import { agyResolvableModels, PROVIDERS } from '../../lib/pipeline-policy.js';
+import { loadRolesSection } from '../../orchestrator/docs-freshness.js';
+import { AGY_ENV, loadAgyConfig, requiredAgentBackends, roleConfigFor, resolveProviderSetting, PROVIDER_SETTING_NAME, type Provider } from '../../orchestrator/policy.js';
+import { agyResolvableModels, agyReachablePhases, type AgyPhase } from '../../lib/pipeline-policy.js';
 import { loadCodexSection, loadCodeReviewSection, loadDocsFreshnessConfig, resolveDocsFreshness, matchesDocsGlob, formatUnknownKeysWarning } from '../../orchestrator/docs-freshness.js';
 import { execSync, spawnSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
@@ -925,7 +926,7 @@ export function checkCodeReviewConfig(root: string): Check {
         : `main checkout's .canon/config.json: test_findings is "${loaded.section.testFindings}"` };
 }
 
-function checkAgyModels(root: string, config: Parameters<typeof agyResolvableModels>[0]): Check {
+function checkAgyModels(root: string, config: Parameters<typeof agyResolvableModels>[0], phases: readonly AgyPhase[]): Check {
     const label = 'agy model catalog';
     const listing = spawnSync('agy', ['models'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     if (listing.error) return { label, status: 'fail', detail: `agy models could not run: ${listing.error.message}` };
@@ -935,7 +936,7 @@ function checkAgyModels(root: string, config: Parameters<typeof agyResolvableMod
         return { label, status: 'fail', detail: `agy models exited with status ${status}${detail ? `: ${detail}` : ''}` };
     }
     const catalog = new Set(listing.stdout.split(/\r?\n/).map(line => line.trim().split(/\s+/, 1)[0]));
-    const models = agyResolvableModels(config);
+    const models = agyResolvableModels(config, phases);
     const missing = new Map<string, string[]>();
     for (const { model, tier } of models) {
         if (catalog.has(model)) continue;
@@ -951,7 +952,7 @@ function checkAgyModels(root: string, config: Parameters<typeof agyResolvableMod
     return { label, status: 'pass', detail: `All ${count} Gemini model ids canon resolves are listed in agy's model catalog (listing does not confirm sign-in; sign in once with an interactive \`agy\` session).` };
 }
 
-function checkAgy(root: string): Check[] {
+function checkAgy(root: string, phases: readonly AgyPhase[]): Check[] {
     const label = 'agy config';
     const loaded = loadAgyConfig(root);
     if (!loaded.ok) return [{ label, status: 'fail', detail: loaded.message }];
@@ -961,12 +962,7 @@ function checkAgy(root: string): Check[] {
             : loaded.source === 'defaults' ? 'canon defaults and any environment overrides (no config file)'
                 : "main checkout's .canon/config.json agy section is valid",
     };
-    return isAvailable('agy') ? [configCheck, checkAgyModels(root, loaded.config)] : [configCheck];
-}
-
-function agentBackendsEveryProviderNeeds(): Set<string> {
-    const perProvider = PROVIDERS.map(p => new Set<string>(requiredAgentBackends(roleAssignmentFor(p))));
-    return new Set([...perProvider[0]].filter(backend => perProvider.every(set => set.has(backend))));
+    return isAvailable('agy') ? [configCheck, checkAgyModels(root, loaded.config, phases)] : [configCheck];
 }
 
 export function doctorCmd(args: string[]): void {
@@ -978,9 +974,14 @@ export function doctorCmd(args: string[]): void {
     try { provider = resolveProviderSetting(); }
     catch (error) { providerError = error instanceof Error ? error.message : String(error); }
     const providerCheck: Check = { label: `Provider (${PROVIDER_SETTING_NAME} setting)`, status: providerError ? 'fail' : 'pass', detail: providerError ?? provider };
-    // An unparseable setting names no provider, so require only what every supported provider needs.
-    const requiredAgents = providerError ? agentBackendsEveryProviderNeeds() : new Set(requiredAgentBackends(roleAssignmentFor(provider)));
-    const checkClaudeConfig = shouldCheckClaudeConfig(cwd, requiredAgents);
+    const loadedRoles = loadRolesSection(cwd);
+    const roles = { ...roleConfigFor(provider), ...(loadedRoles.ok ? loadedRoles.section : null) };
+    const rolesCheck: Check = !loadedRoles.ok ? { label: 'Roles config', status: 'fail', detail: loadedRoles.message }
+        : loadedRoles.unknownKeys.length ? { label: 'Roles config', status: 'warn', detail: formatUnknownKeysWarning(loadedRoles.unknownKeys) }
+        : { label: 'Roles config', status: 'pass', detail: providerError ? 'roles section is valid' :
+            Object.entries(roles).map(([role, value]) => `${role}=${Array.isArray(value) ? JSON.stringify(value) : String(value)}`).join(', ') };
+    const requiredAgents = new Set(providerError ? [] : requiredAgentBackends(roles));
+    const checkClaudeConfig = !providerError && shouldCheckClaudeConfig(cwd, requiredAgents);
     const envChecks: Check[] = [
         providerCheck,
         checkPlatform(),
@@ -1011,9 +1012,9 @@ export function doctorCmd(args: string[]): void {
         checkRuntimeFilesGitignored(cwd),
         checkDocsFreshness(cwd),
         checkCodeReviewConfig(cwd),
-        // gemini never reads the codex section, so skip it there; mixed, claude and an unparseable provider keep the check.
-        ...(requiredAgents.has('codex') || !requiredAgents.has('agy') ? [checkCodexConfig(cwd)] : []),
-        ...(requiredAgents.has('agy') ? checkAgy(cwd) : []),
+        rolesCheck,
+        ...(!providerError && (requiredAgents.has('codex') || !requiredAgents.has('agy')) ? [checkCodexConfig(cwd)] : []),
+        ...(requiredAgents.has('agy') ? checkAgy(cwd, agyReachablePhases(roles)) : []),
     ];
 
     // Active-orchestrator section is conditional — only shows when at least

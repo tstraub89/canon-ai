@@ -6,7 +6,7 @@ import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { getAgyConfig } from '../policy.js';
 import { CODEX_HEADLESS, LENS_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { promptColdReviewAgy, type ColdReviewRange } from '../prompts/index.js';
-import type { AgentBackend, AgentMetricsContext, AgentRunResult, ColdReviewResult } from './backend.js';
+import type { AgentBackend, AgentMetricsContext, AgentRunRequest, AgentRunResult, ColdReviewResult } from './backend.js';
 import { AgentSessionError } from './errors.js';
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { SessionHealth } from '../types.js';
@@ -66,6 +66,28 @@ async function streamAgy(command: string, prompt: string, model: string, resumeI
     return { ...processResult, sessionId, sawResult, resultStatus, response, tokens, health: health.snapshot() };
 }
 
+export function agyPromptArg(
+    prompt: string,
+    { interactive, resumeId, wrapForResume = true, headlessMode }:
+        Pick<AgentRunRequest, 'interactive' | 'resumeId' | 'wrapForResume' | 'headlessMode'>,
+): string {
+    const safePrompt = makePromptArgSafe(prompt);
+    const rendered = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+    return interactive ? rendered : `${headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${rendered}`;
+}
+
+function agyFailureMessage(stderr: string, fallback: string): string {
+    const maxLength = 500;
+    const text = stderr.replace(/\s+/g, ' ').trim();
+    if (!text) return fallback;
+    return text.length > maxLength ? `…${text.slice(-(maxLength - 1))}` : text;
+}
+
+function missingSuccessMessage(result: Pick<Awaited<ReturnType<typeof streamAgy>>, 'sawResult' | 'resultStatus'>): string {
+    const detail = result.sawResult ? `status ${result.resultStatus ?? 'unreadable'}` : 'no result event';
+    return `agy exited 0 without a SUCCESS result (${detail})`;
+}
+
 export async function runAgy(
     prompt: string,
     interactive: boolean,
@@ -75,23 +97,22 @@ export async function runAgy(
     metricsContext?: AgentMetricsContext,
     cwd = REPO_ROOT,
     wrapForResume = true,
-    options: { agyBinary?: string; hasTerminal?: () => boolean; headlessMode?: 'lens' } = {},
+    options: { agyBinary?: string; hasTerminal?: () => boolean; headlessMode?: 'lens'; metricAgent?: AgentRunRequest['metricAgent'] } = {},
 ): Promise<AgentRunResult> {
     if (interactive && !(options.hasTerminal?.() ?? (process.stdin.isTTY && process.stdout.isTTY))) {
         die('Interactive agy requires a terminal on stdin and stdout. Re-run from a terminal or omit --interactive for headless mode.');
     }
     const command = options.agyBinary ?? 'agy';
-    const safePrompt = makePromptArgSafe(prompt);
-    const renderedPrompt = resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+    const promptArg = agyPromptArg(prompt, { interactive, resumeId, wrapForResume, headlessMode: options.headlessMode });
     info(resumeId ? `Calling Gemini (agy, resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Gemini (agy)...');
     info(`Model: ${model} | Effort: ${effort}`);
 
     const startMs = Date.now();
     if (interactive) {
         info(`Check that agy shows model ${model}. agy can fall back to another model in interactive mode.`);
-        runCommandOrDie(command, ['--model', model, '--prompt-interactive', renderedPrompt], { cwd });
+        runCommandOrDie(command, ['--model', model, '--prompt-interactive', promptArg], { cwd });
         if (metricsContext) recordMetric({
-            ...metricsContext, agent: 'agy', model, effort, durationMs: Date.now() - startMs, status: 'ok',
+            ...metricsContext, agent: options.metricAgent ?? 'agy', model, effort, durationMs: Date.now() - startMs, status: 'ok',
         });
         return { backend: 'agy', exitCode: 0, sessionId: null, capturedStdout: '', text: '' };
     }
@@ -100,7 +121,7 @@ export async function runAgy(
     let tokens: number | undefined;
     let health: SessionHealth | undefined;
     try {
-        const result = await streamAgy(command, `${options.headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${renderedPrompt}`, model, resumeId, cwd, 'agy');
+        const result = await streamAgy(command, promptArg, model, resumeId, cwd, 'agy');
         tokens = result.tokens;
         health = result.health;
         if (result.response) process.stdout.write(`${result.response}\n`);
@@ -116,21 +137,26 @@ export async function runAgy(
         }
 
         let exitCode = result.exitCode ?? 1;
+        let failureMessage: string | undefined;
         if (exitCode !== 0) {
-            warn(`agy exited with status ${exitCode} — will verify phase completion via status.json.`);
+            const fallback = `agy exited with status ${exitCode}`;
+            failureMessage = agyFailureMessage(result.capturedStderr, fallback);
+            warn(`${fallback} — will verify phase completion via status.json.`);
         } else if (result.resultStatus !== 'SUCCESS') {
-            const detail = result.sawResult ? `status ${result.resultStatus ?? 'unreadable'}` : 'no result event';
-            warn(`agy exited 0 without a SUCCESS result (${detail}) — treating the run as failed; will verify phase completion via status.json.`);
+            const fallback = missingSuccessMessage(result);
+            failureMessage = agyFailureMessage(result.capturedStderr, fallback);
+            warn(`${fallback} — treating the run as failed; will verify phase completion via status.json.`);
             exitCode = 1;
         }
         success = exitCode === 0;
         return {
             backend: 'agy', exitCode, sessionId: result.sessionId,
             capturedStdout: result.capturedStdout, text: result.response, health,
+            ...(failureMessage ? { failureMessage } : {}),
         };
     } finally {
         if (metricsContext) recordMetric({
-            ...metricsContext, agent: 'agy', model, effort, durationMs: Date.now() - startMs,
+            ...metricsContext, agent: options.metricAgent ?? 'agy', model, effort, durationMs: Date.now() - startMs,
             status: success ? 'ok' : 'failed', tokens, health,
         });
     }
@@ -142,7 +168,7 @@ export async function runColdAgyReview(
     effort: string,
     cwd: string,
     metricsContext?: AgentMetricsContext,
-    options: { agyBinary?: string } = {},
+    options: { agyBinary?: string; metricAgent?: AgentRunRequest['metricAgent'] } = {},
 ): Promise<ColdReviewResult> {
     const startMs = Date.now();
     info(`Model: ${model} | Effort: ${effort}`);
@@ -152,17 +178,24 @@ export async function runColdAgyReview(
         result.response.trim() !== '' && !result.spawnError && !result.stalled && !result.signal;
     const durationMs = Date.now() - startMs;
     if (metricsContext) recordMetric({
-        ...metricsContext, agent: 'agy', model, effort, durationMs,
+        ...metricsContext, agent: options.metricAgent ?? 'agy', model, effort, durationMs,
         status: success ? 'ok' : 'failed', tokens: result.tokens,
     });
-    return { success, findings: result.response, durationMs };
+    const summary = result.spawnError?.message ?? (result.stalled ? 'agy cold review stalled'
+        : result.signal ? `agy cold review received signal ${result.signal}`
+        : result.exitCode !== 0 ? `agy exited with status ${result.exitCode ?? 1}`
+        : result.resultStatus !== 'SUCCESS' ? missingSuccessMessage(result) : 'agy cold review returned an empty response');
+    return {
+        success, findings: result.response, durationMs,
+        ...(success ? {} : { failureMessage: agyFailureMessage(result.capturedStderr, summary) }),
+    };
 }
 
 export const agyBackend: AgentBackend = {
     id: 'agy',
     displayName: BACKEND_DISPLAY_NAMES.agy,
     resolveConfig(phase, tasks) {
-        if (phase !== 'spec_review' && phase !== 'implement' && phase !== 'code_review') {
+        if (phase === 'human_review') {
             throw new Error(`agy has no config for phase ${phase}`);
         }
         return getAgyConfig(phase, tasks);
@@ -170,11 +203,11 @@ export const agyBackend: AgentBackend = {
     run(request) {
         const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
         return runAgy(request.prompt, request.interactive, request.resumeId, model, effort,
-            request.metricsContext, request.cwd, request.wrapForResume, { headlessMode: request.headlessMode });
+            request.metricsContext, request.cwd, request.wrapForResume, { headlessMode: request.headlessMode, metricAgent: request.metricAgent });
     },
     async coldReview(request) {
         if (!request.range) return { success: false, findings: '', durationMs: 0 };
         const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
-        return runColdAgyReview(request.range, model, effort, request.cwd, request.metricsContext);
+        return runColdAgyReview(request.range, model, effort, request.cwd, request.metricsContext, { metricAgent: request.metricAgent });
     },
 };

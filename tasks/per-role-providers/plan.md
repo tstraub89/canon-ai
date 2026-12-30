@@ -410,3 +410,155 @@ See Testing Plan for the full list. Update existing call sites first (renames, `
 ## Rollback Plan
 
 Revert the merge commit and rebuild `dist/`. No `status.json` schema change, so existing tasks keep working after a revert, except tasks whose `status.provider` was set to `codex`, `agy` or `agy-codex`: the reverted parser rejects those values, so set them back with `canon task set <id> provider mixed` (or edit `status.json`). A `.canon/config.json` `roles` section becomes an unknown top-level key after revert and only warns. Session IDs stored under the new presets are cleared by `clearMismatchedSessions` on the provider change. Review artifacts written by the new code (`review-round-N.md`, `review-cold-*.md`) are already readable by the old `review-archive.ts`.
+
+## Reroute Plan
+
+### Round Scope
+
+This round covers the `## Amendment` items (F1/S1, S2, N1 → AC-16, AC-17, AC-18) and finishes AC-11 (full `npm test` green). It also re-runs every check, because this round's dist and goldens may change.
+
+**Already implemented. Do not re-plan.** Iteration 2 lives in the uncommitted worktree diff on top of `b9acc68`, and its handoff section "Iteration 2 — addressing review round 1" records the work. That section fixes the following archived findings from `review-prior-1.md`:
+- F2: reviewer-set `blocked` beats the crashed-foreman park.
+- F3: failed incomplete spec/plan/qa runs park before stale-artifact recovery.
+- F4 and F5: patterns/decisions restatements.
+- F6: `--force` note in the crash and pinned-HEAD parks.
+- F7: merge-base error attribution.
+
+Each fix has red-first evidence recorded. The code-review round still has to verify them. Planning them again is out of scope.
+
+**Not in scope:**
+- S3 (partial-bundle counters). The amendment keeps it unchanged.
+- N2–N6. The amendment skips them.
+- The cold-Codex P2 on whole-bundle retry crash checks. `review-prior-1.md` dismissed it.
+- The QA-owned docs (`docs/architecture.md`, `docs/product-context.md`, `docs/codebase-map.md`).
+
+**N1 overrides an earlier deferral.** Iteration 2 deferred N1 "to preserve existing external cold-lens telemetry labels". The amendment overrides that deferral, so N1 is now required.
+
+**Feasibility:**
+- **Exists:** All verified by search:
+  - `implementationStartup(roles: RoleConfig)` is at `src/orchestrator/prompts/helpers.ts:33`. Its callers are in `src/orchestrator/prompts/index.ts`:
+    - `:289`: `spec-review-reroute.md`, in `promptSpecReview`
+    - `:306`: `spec-review.md`, in `promptSpecReview`
+    - `:387`: `promptImplement`
+    - `:483`: `promptImplementRevisions`
+    - `:550`: `promptImplementReroute`
+  - `runCold` is at `src/orchestrator/phases/code-review.ts:638-668`. The non-Claude call at `:648` has no `metricAgent`.
+  - The Codex and agy adapters already forward `request.metricAgent` (`codex.ts:343`, `agy.ts:211`) and fall back to bare `'codex'`/`'agy'`.
+  - The loop-cap text is at `src/orchestrator/review-loop.ts:82` (`buildSpecReviewReason`).
+  - The F1 test is in `tests/recovery-hints.test.ts:998-1079`. The `agentBackendFor` stub is at `:1038-1052`.
+  - The recovery skill is at `.agents/skills/canon-pipeline/recovery.md`. Its "parked before synthesis" section is at `:87-93`, and the "bookkeeping retry could not resume" section is at `:95-97`.
+  - `lensOptions` carries `headlessMode: 'lens'` (`code-review.ts:619`) and spreads into the anchored `backend.run` (`:672-675`).
+- **Real path:**
+  - **F1.** The path is `runCodeReviewPhase` → pre-flight (first run blocks on the `blocked` validation row, before the lenses run) → `reset-code-review` → second run → `Promise.allSettled` of `runValidatedLens('anchored', …, backend.run({...lensOptions, role:'reviewer'}))` plus a Codex cold lens through the stub's `coldReview`. Then the pinned check: `pin` is null for `mixed`+Claude, so the guard does not fire. Then the foreman calls `backend.run` (non-lens), which writes `agent-called.txt`.
+  - **S2.** Only prompt rendering is involved. `rolesOf(state)` already resolves `state.roles` over the preset.
+  - **N1.** `runCold` → `coldBackend.coldReview(request)` → the adapter's `recordMetric` call with `agent: request.metricAgent ?? id`.
+- **Callers:**
+  - `implementationStartup` has 5 callers, all listed above. No test imports it, so its signature can change.
+  - The `review-loop.ts` reason string is consumed only as escalation text. A test-tree grep for "stored Claude session" and "drop the stored" found no test that pins this wording.
+  - Metric labels: the only `src/` consumer is the `METRICS_SKELETON` prose (`metrics.ts:12`), which already documents `<backend>:code-review-cold`. No `src/` code branches on a bare `codex`/`agy` agent label.
+- **Tests that can fail:**
+  - **AC-16.** The unmodified fixture fails on its own (`resumed.status` `1 !== 0`). The run() stub returns no `text`, so `isValidAnchoredLensReturn('')` is false twice.
+  - **AC-17.** Use `state.roles = { ...roles, spec_reviewer: 'codex', implementer: 'agy' }`. Pre-fix, `promptSpecReview` serves `CLAUDE_IMPLEMENTER_STARTUP`, so `/sandbox blocks/` does not match. Use `spec_reviewer: 'agy', implementer: 'codex'`. Pre-fix, it serves `CODEX_STARTUP`, so `/sandbox blocks/` matches. Assert both directions, for both the fresh (`baseState`) and reroute (`rerouteState`) spec-review prompts. Also assert that `promptImplement` under each split still keys on the implementer, so the test is two-sided.
+  - **AC-18.** A wrapped cold backend records `request.metricAgent`. Run it under `roles.cold_reviewers: ['codex']` and `['agy']`. Pre-fix it is `undefined`.
+- **Predicates:**
+  - Startup selection is a three-valued backend check: `=== 'codex'` → `CODEX_STARTUP`. `'claude'` and `'agy'` → `CLAUDE_IMPLEMENTER_STARTUP`.
+  - Every shipped preset has `spec_reviewer === implementer` (`ROLE_CONFIGS`, `pipeline-policy.ts:543-555`). So preset output, and therefore `tests/run-task-prompts.golden.json`, should not change. Only a `roles` override can show the difference. If a golden entry does change, treat it as a bug in the change, not a reason to regenerate.
+  - The resumed-session check in reroute (`index.ts:550`, `implementer !== 'claude'`) stays on the implementer.
+- **Scope:** All edited files are in the amendment's Affected Files table or in the original `## Design` Affected Files table:
+  - Amendment table: `tests/recovery-hints.test.ts`, `src/orchestrator/review-loop.ts`, and the four `recovery.md` copies.
+  - Original table: `helpers.ts`, `index.ts`, `code-review.ts`, `tests/run-task-prompts.test.ts`, `tests/run-task-prompts.golden.json`, `tests/run-task-code-review.test.ts`, `dist/orchestrator/run-task.js`, and the handoff.
+  - The build also rewrites `dist/cli/index.js` if the CLI bundle includes these modules. That file is already in Affected Files from round 1.
+- **Async/stateful:**
+  - **F1.** The stub's `run()` serves two callers: the anchored lens and the foreman. It must branch on `request.headlessMode === 'lens'`, and only the non-lens branch may write `agent-called.txt`. Otherwise the final assertion would pass even if the foreman never ran.
+  - **N1.** `Promise.allSettled` gives each lens its own request object, so lenses share no state.
+  - **S2.** The change is pure and has no state.
+
+### Step R1: F1: fix the recovery-hints fixture (AC-16, closes AC-11)
+
+File: `tests/recovery-hints.test.ts`
+
+1. Run the test red-first, unmodified, and record the result (expected `1 !== 0`):
+   `node --test --test-name-pattern='code_review pre-flight auto-block' --import ./tests/md-loader-register.mjs --import tsx tests/recovery-hints.test.ts`
+2. In the `agentBackendFor` stub:
+   - Make `run(request)` return `{ backend: 'claude', sessionId: 'fixture', exitCode: 0, text: <anchored reply> }` when `request.headlessMode === 'lens'`. Use the same valid anchored string the reviewer branch of `coldReview` returns today: `STAGE_1: pass` / `AC_TABLE:` with one `| AC-1 | Met | ok |` row / `STAGE_1_GAPS: (none)` / `STAGE_2_FINDINGS: (none)` / `OVERALL_SIGNAL: approve`.
+   - Keep the `agent-called.txt` write and the bare `exitCode: 0` return for the non-lens (foreman) call only.
+   - Remove the now-dead `request.role === 'reviewer'` branch from `coldReview`. The only cold lens is Codex, which returns the `COLD_FINDINGS` reply.
+   - Check `isValidAnchoredLensReturn` (`code-review.ts:69`) to confirm the reply satisfies it. Check how `ANCHORED_MARKER` and `readLensSections` require the string to start. If it requires a marker line, copy the anchored reply shape used in `tests/run-task-code-review.test.ts` (`ANCHORED_LENS_RETURN` or the `makeDeps` lens reply) instead of the legacy string.
+3. Re-run the focused test. It must pass, including the final `agent-called.txt === 'yes'` assertion, which proves the foreman (non-lens) call ran.
+   - If the test passes the lenses and then fails on a new assertion, diagnose before editing. A new failure would come from round-2 park changes in `runCodeReviewPhase`, or from a dep that `runCodeReviewPhase` now calls and the stub lacks, such as `getScopedDiffInRange` returning null for a Claude cold prompt (not applicable here; the cold lens is Codex).
+   - Change only the fixture, unless the failure exposes a real product bug. In that case, record it as a Blocker rather than widening scope.
+
+### Step R2: F1/S1: wording in loop-cap text and recovery skill (AC-16)
+
+1. `src/orchestrator/review-loop.ts:82`: change `drop the stored Claude session` to `drop the stored author session` (the amendment's exact wording).
+   - Before editing, confirm what `canon task reset-spec-review` actually drops. Read the reset in `src/task/index.ts`, and the `reset-spec-review` row in `docs/pipeline-orchestrator.md:133`, which says it drops `sessions.author` and any Claude `spec_reviewer` pair. That makes "author session" accurate.
+   - Leave the rest of the sentence unchanged.
+2. `.agents/skills/canon-pipeline/recovery.md` (edit only the root copy):
+   - **§"Code review parked before synthesis":**
+     - Name the anchored lens as running on the configured code reviewer's backend, and the cold lenses as those configured in `roles.cold_reviewers` (any of cold-Claude, cold-Codex, cold-Gemini, or none).
+     - Change "It may report a Claude lens that returned an invalid or empty response twice" to "any lens that returned an invalid or empty response twice". Only anchored and Claude lenses retry. Wording: "the anchored lens or a cold-Claude lens".
+     - Keep the `CLAUDE_BUDGET` hint, and add "(when a Claude lens failed)".
+   - **Line 5** (cold-Gemini intro): leave it as is. It is still accurate when an agy cold lens is configured.
+   - **New section "Code review foreman crashed (non-zero exit without a verdict)":** add it to Contents after "parked before synthesis". The behavior it describes is in `docs/pipeline-orchestrator.md:567` and `parkCrashedReview`, `src/orchestrator/main.ts`. Re-read both before writing.
+     - A Codex or agy foreman (or its bookkeeping retry) that exits non-zero with incomplete bookkeeping parks every bundle member as `blocked`, with the exit and diagnostic.
+     - Canon does not read a verdict from the artifact.
+     - The stored reviewer session is cleared on every member, so the fix is: address the named cause, then re-run `canon run <ids>` with every member. That re-runs the lenses and starts a fresh foreman.
+     - Do not use `reset-code-review`.
+     - A reviewer that set `blocked` itself still follows the "stopped without a verdict" section.
+     - The same delicate full-send `--force` caveat applies.
+   - **§"Code review bookkeeping retry could not resume" (`:97`):** change "If Claude cannot resume it" to "If the reviewer's backend cannot resume it". The resume-miss stop is backend-neutral. Check that the no-session stop is backend-neutral in `main.ts`.
+   - Scan the file for other fixed-holder claims about code review and fix only those that touch anchored-lens and crashed-foreman recovery, per the amendment.
+   - Do not touch `:64` (`reset-spec-review`). It is outside the amendment's stated scope, and it already says "any Claude reviewer session".
+3. Run `npm run sync-templates` to regenerate `.claude/skills/canon-pipeline/recovery.md`, `templates/.agents/skills/canon-pipeline/recovery.md` and `templates/.claude/skills/canon-pipeline/recovery.md`. Then run `npm run sync-templates:check` and `npm run docs-refs-check`.
+4. Adopter-scope check: the recovery skill ships to adopters, so it must not cite `src/` paths, canon-ai function names, or `review-prior` files. Describe behavior instead.
+
+### Step R3: S2: role-keyed startup (AC-17)
+
+Files: `src/orchestrator/prompts/helpers.ts`, `src/orchestrator/prompts/index.ts`, `tests/run-task-prompts.test.ts`
+
+1. Write the regression test first, and run it red against the current code. Record the failing assertion.
+   - Location: near the other startup tests (`tests/run-task-prompts.test.ts`, around `:1681-1700`).
+   - For each split in `[{spec_reviewer:'codex', implementer:'agy'}, {spec_reviewer:'agy', implementer:'codex'}]`, set `roles = { ...roleConfigFor('mixed'), ...split }` on `baseState` and on `rerouteState`.
+   - Assert that `promptSpecReview(...)` matches `/sandbox blocks/` iff `spec_reviewer === 'codex'`, and matches `/orchestrator owns commits/` otherwise.
+   - Assert the inverse keying for `promptImplement(...)` and `promptImplementRevisions(...)`, which follow `implementer`.
+   - Follow the file's existing pattern for building role overrides: `{ ...baseState, roles }`, as at `:1866`.
+2. Change the helper to take the backend of the role being prompted: `export function startupFor(backend: AgentBackendId): string` (`=== 'codex'` → `CODEX_STARTUP`, else `CLAUDE_IMPLEMENTER_STARTUP`). Either rename it or keep the name `implementationStartup` with the new parameter. Keeping the name is acceptable but misleading for spec review, so prefer the rename and update the import in `index.ts:14`. Use a required parameter, not a defaulted role, so a new caller cannot silently key on the wrong role.
+3. Callers:
+   - `:289` and `:306` (spec review): pass `rolesOf(state).spec_reviewer`.
+   - `:387`, `:483` and `:550` (implement, revisions, reroute): pass `rolesOf(state).implementer`.
+   - Leave the resumed-session check at `:550` unchanged.
+4. Re-run the new test (it should pass) and the whole `tests/run-task-prompts.test.ts`. The golden must be byte-identical, because every preset has `spec_reviewer === implementer`.
+   - If the golden check fails, investigate rather than regenerate. `tests/run-task-prompts.golden.json` is in scope only to absorb an intended change, and none is expected.
+
+### Step R4: N1: cold-lens metric tags (AC-18)
+
+Files: `src/orchestrator/phases/code-review.ts`, `tests/run-task-code-review.test.ts`
+
+1. Write the regression test first, and run it red.
+   - Using the existing `makeDeps` fixture, wrap `deps.agentBackendById(id).coldReview` for `codex` and `agy` to capture `request.metricAgent`. The pattern is already at `:1613-1614` and `:2271-2273`.
+   - Use one case with `roles.cold_reviewers: ['agy', 'codex']`, or two cases, one per backend. Under `agy`, the round must have a valid pin/range, so reuse the existing Gemini-reviewer or `agy-codex` fixtures that already run an agy cold lens.
+   - Assert `metricAgent === 'codex:code-review-cold'` and `=== 'agy:code-review-cold'`. Pre-fix, both are `undefined`.
+   - Optionally assert that the cold-Claude call still passes `'claude:code-review-cold'`.
+2. Change `code-review.ts:648` to:
+   `coldBackend.coldReview({ ...(id === 'agy' ? { ...coldRequest, range: agyRange } : coldRequest), metricAgent: \`${id}:code-review-cold\` })`
+   - This matches the anchored call's `${backend.id}:code-review-anchored` form at `:674`.
+   - The Claude branch keeps its explicit `'claude:code-review-cold'`. Optionally fold both branches into one template-literal value for consistency.
+3. Re-run the test and the whole `tests/run-task-code-review.test.ts`, plus `tests/agent-backend.test.ts` and `tests/claude-subagent-metrics.test.ts`. Their metric-label assertions must not depend on bare cold `codex`/`agy`. If one does, update only an in-scope test file, and record any out-of-scope hit as a Blocker.
+
+### Step R5: Build, validate, handoff
+
+1. Run `npm run build` (rebuilds `dist/orchestrator/run-task.js`, and `dist/cli/index.js` if it is affected). Then run `npm run lint`, `npm run type-check`, `npm test`, `npm run sync-templates:check`, `npm run docs-refs-check` and `git diff --check`.
+   - `npm test` must report 0 failures, which closes AC-11.
+   - Report any other failure with its real output. Do not label a failure "unrelated" without a baseline run against `b9acc68` or the round-2 tree.
+2. In `handoff.md`, append an "Iteration 3 — reroute round 1" section with:
+   - the Changes table for this round
+   - a Red-First Evidence row per AC-16, AC-17 and AC-18, with the command, the tree it ran against, the pre-fix failure, and the post-fix pass
+   - a Validation table
+   - AC deltas: AC-11, AC-16, AC-17 and AC-18 Met; AC-10 now Met for the recovery skill
+   - Blockers cleared: F1/S1 and S2 are resolved. S3 stays as the amendment left it.
+   - Leave the round-1 and round-2 sections intact.
+
+### Reroute risks
+
+- **Anchored stub string (R1).** If the legacy anchored string does not satisfy the current `isValidAnchoredLensReturn`, the fixture still fails with the same symptom. Step R1.2 says to verify this against the validator before re-running.
+- **Golden drift (R3).** Every preset has `spec_reviewer === implementer`, so any change to `run-task-prompts.golden.json` points to a mistake in a caller, not an expected update.

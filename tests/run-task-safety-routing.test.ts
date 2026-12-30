@@ -1768,7 +1768,7 @@ assert.equal(await retryAgentForPhase('retry-parity',phase,'fixture evidence'),'
 const prompt = [
     "PIPELINE GUARDRAIL: phases."+phase+".status for task retry-parity is still 'in_progress'.",
     'Evidence check: fixture evidence.', '',
-    'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:',
+    'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:',
     '  canon task phase retry-parity '+phase+' done'+(phase === 'code_review' ? ' <verdict>' : ''), '',
     'Reply with tool calls only. No summary, no explanation.',
 ].join('\n');
@@ -1930,5 +1930,31 @@ void test('Gemini implement saves the failed conversation and resumes it once wi
         const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
         assert.equal(after.sessions?.implementer, 'agy-impl-1');
         assert.equal(after.session_backends?.implementer, 'agy');
+    });
+});
+
+void test('agy-codex foreman retry resumes Gemini and leaves commits to canon', () => {
+    withTempDir('agy-codex-retry-', dir => {
+        const fixture = prepareReviewEntryMainFixture(dir, 'agy-codex-retry', true, false);
+        const id = 'agy-codex-retry';
+        const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        status.provider = 'agy-codex';
+        status.sessions = { reviewer: 'agy-foreman' };
+        status.session_backends = { reviewer: 'agy' };
+        writeTaskStatus(fixture.tasksRoot, id, status);
+        const log = path.join(dir, 'argv.jsonl');
+        const result = runNodeInline(`
+            import { retryAgentForPhase } from ${JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href)};
+            await retryAgentForPhase('${id}', 'code_review', 'review required');
+        `, {
+            ...process.env, PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
+            CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot, FAKE_AGENT_LOG: path.join(dir, 'agents.log'), FAKE_AGENT_ARGV_LOG: log,
+        }, fixture.localDir);
+        assert.equal(result.status, 0, combinedOutput(result));
+        const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { agent: string; argv: string[] });
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].agent, 'agy');
+        assert.ok(calls[0].argv.includes('agy-foreman'));
+        assert.match(calls[0].argv.at(-1) ?? '', /the orchestrator owns commits/);
     });
 });

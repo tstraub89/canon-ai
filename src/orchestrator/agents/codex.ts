@@ -1,6 +1,6 @@
 import { BACKEND_DISPLAY_NAMES, VALID_CODEX_EFFORTS } from '../../lib/pipeline-policy.js';
 export { VALID_CODEX_EFFORTS } from '../../lib/pipeline-policy.js';
-import type { AgentBackend, ColdReviewResult } from './backend.js';
+import type { AgentBackend, AgentRunRequest, ColdReviewResult } from './backend.js';
 import { getCodexConfig } from '../policy.js';
 import { AgentSessionError } from './errors.js';
 import { REPO_ROOT } from '../env.js';
@@ -71,6 +71,16 @@ export function codexLaunchResumeId(resumeId: string | null, interactive: boolea
     return interactive ? null : resumeId;
 }
 
+export function codexPromptArg(
+    prompt: string,
+    { interactive, resumeId, wrapForResume = true, headlessMode }:
+        Pick<AgentRunRequest, 'interactive' | 'resumeId' | 'wrapForResume' | 'headlessMode'>,
+): string {
+    const safePrompt = makePromptArgSafe(prompt);
+    const rendered = codexLaunchResumeId(resumeId, interactive) && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
+    return interactive ? rendered : `${headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${rendered}`;
+}
+
 export async function runCodex(
     prompt: string,
     interactive: boolean,
@@ -81,14 +91,13 @@ export async function runCodex(
     cwd = REPO_ROOT,
     wrapForResume = true, // set false when the prompt is already purpose-built for a resumed session
     headlessMode?: 'lens',
+    metricAgent?: AgentRunRequest['metricAgent'],
 ): Promise<CodexRunResult> {
     const invalidEffort = invalidCodexEffortMessage(effort);
     if (invalidEffort) die(invalidEffort);
 
-    const safePrompt = makePromptArgSafe(prompt);
     const launchResumeId = codexLaunchResumeId(resumeId, interactive);
-    const renderedPrompt = launchResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
-    const effectivePrompt = interactive ? renderedPrompt : `${headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${renderedPrompt}`;
+    const effectivePrompt = codexPromptArg(prompt, { interactive, resumeId, wrapForResume, headlessMode });
     info(launchResumeId ? `Calling Codex (resuming ${launchResumeId.slice(0, 8)}...)...` : 'Calling Codex...');
     info(`Model: ${model} | Effort: ${effort}`);
 
@@ -120,11 +129,11 @@ export async function runCodex(
             };
         }
 
-        const sandboxFlags = ['--sandbox', 'workspace-write'];
+        const sandbox = headlessMode === 'lens' ? 'read-only' : 'workspace-write';
         const args = launchResumeId
             // `codex exec resume` has no --sandbox flag, so preserve the mode through config.
-            ? ['exec', 'resume', launchResumeId, '--json', ...effortFlag, '-c', 'sandbox_mode="workspace-write"', effectivePrompt, '-m', model]
-            : ['exec', '--json', ...effortFlag, ...sandboxFlags, effectivePrompt, '-m', model, '-C', cwd];
+            ? ['exec', 'resume', launchResumeId, '--json', ...effortFlag, '-c', `sandbox_mode="${sandbox}"`, effectivePrompt, '-m', model]
+            : ['exec', '--json', ...effortFlag, '--sandbox', sandbox, effectivePrompt, '-m', model, '-C', cwd];
 
         const displayChunks: string[] = [];
         let tokenTotal = 0;
@@ -200,7 +209,7 @@ export async function runCodex(
         status = 'failed';
         throw err;
     } finally {
-        if (metricsContext) recordMetric({ ...metricsContext, agent: 'codex', model, effort, durationMs: Date.now() - startMs,
+        if (metricsContext) recordMetric({ ...metricsContext, agent: metricAgent ?? 'codex', model, effort, durationMs: Date.now() - startMs,
             status, tokens, health: interactive ? undefined : health.snapshot() });
     }
 }
@@ -211,7 +220,7 @@ export async function runColdCodexReview(
     effort: string,
     activeCwd: string,
     metricsContext?: { taskId: string; phase: string; iteration?: number; activeCwd?: string },
-    options: { codexBinary?: string } = {},
+    options: { codexBinary?: string; metricAgent?: AgentRunRequest['metricAgent'] } = {},
 ): Promise<ColdReviewResult> {
     const startMs = Date.now();
     const invalidEffort = invalidCodexEffortMessage(effort);
@@ -219,7 +228,7 @@ export async function runColdCodexReview(
         if (metricsContext) {
             recordMetric({
                 ...metricsContext,
-                agent: 'codex',
+                agent: options.metricAgent ?? 'codex',
                 model,
                 effort,
                 durationMs: Date.now() - startMs,
@@ -231,7 +240,7 @@ export async function runColdCodexReview(
 
     info(`Model: ${model} | Effort: ${effort}`);
     const command = options.codexBinary ?? 'codex';
-    const args = ['exec', 'review', '--json', '-c', `model_reasoning_effort=${effort}`, '--base', baseBranch, '-m', model];
+    const args = ['exec', 'review', '--json', '-c', `model_reasoning_effort=${effort}`, '-c', 'sandbox_mode="read-only"', '--base', baseBranch, '-m', model];
     const displayChunks: string[] = [];
     let sawTurnCompleted = false;
     let tokenTotal = 0;
@@ -298,7 +307,7 @@ export async function runColdCodexReview(
         if (metricsContext) {
             recordMetric({
                 ...metricsContext,
-                agent: 'codex',
+                agent: options.metricAgent ?? 'codex',
                 model,
                 effort,
                 durationMs: Date.now() - startMs,
@@ -314,7 +323,7 @@ export const codexBackend: AgentBackend = {
     id: 'codex',
     displayName: BACKEND_DISPLAY_NAMES.codex,
     resolveConfig(phase, tasks) {
-        if (phase !== 'spec_review' && phase !== 'implement' && phase !== 'code_review') {
+        if (phase === 'human_review') {
             throw new Error(`Codex has no config for phase ${phase}`);
         }
         return getCodexConfig(phase, tasks);
@@ -322,7 +331,7 @@ export const codexBackend: AgentBackend = {
     async run(request) {
         const cfg = codexBackend.resolveConfig(request.phase, request.tasks);
         const result = await runCodex(request.prompt, request.interactive, request.resumeId,
-            cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume, request.headlessMode);
+            cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume, request.headlessMode, request.metricAgent);
         return { backend: codexBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
             capturedStdout: result.capturedStdout, text: result.text, health: result.health,
             ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
@@ -331,6 +340,6 @@ export const codexBackend: AgentBackend = {
     },
     coldReview(request) {
         const cfg = codexBackend.resolveConfig(request.phase, request.tasks);
-        return runColdCodexReview(request.baseBranch, cfg.model, cfg.effort, request.cwd, request.metricsContext);
+        return runColdCodexReview(request.baseBranch, cfg.model, cfg.effort, request.cwd, request.metricsContext, { metricAgent: request.metricAgent });
     },
 };

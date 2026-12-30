@@ -1,10 +1,10 @@
 # Code Review: [TASK-ID]
 
-> Reviewer: Claude | Spec: `tasks/[TASK-ID]/spec.md`
+> Reviewer: code reviewer | Spec: `tasks/[TASK-ID]/spec.md`
 >
 > **Per-round sections.** This file is cumulative across review rounds. The Stage 1 / Stage 2 structure below covers Round 1 (initial review). On re-review, append a new `## Round N` section near the bottom rather than rewriting earlier rounds — the implementer reads only the latest round's section to know what to address.
 
-The orchestrator runs an anchored Claude lens and a spec-blind cold-Claude lens in parallel. Mixed and Gemini modes also run an external cold lens from a different model family (Codex or Gemini). The foreman adjudicates the supplied findings and writes this consolidated artifact and verdict.
+The orchestrator runs one anchored lens on the code reviewer's backend and zero or more configured spec-blind cold lenses. The foreman adjudicates the supplied findings and writes the review and verdict.
 
 The anchored review runs in two stages on the first round. **Stage 1 is a gate.** If it fails, skip Stage 2 entirely and send back — do not write code-quality findings against code that's about to change. Only when the reviewer's instructions allow carrying test gaps, Stage 2 still runs and a round with only test gaps marks Stage 1 Pass.
 
@@ -78,7 +78,7 @@ One paragraph: overall code quality of the implementation.
 
 ### Dismissed Cold Findings
 
-> Cold-lens findings dropped after verification. Use `Dismissed (cold-Claude): <finding> - <reason>` or use `Dismissed (cold-Codex): <finding> - <reason>` in mixed mode and `Dismissed (cold-Gemini): <finding> - <reason>` in Gemini mode. Include the reason; verified cold findings are not dismissed merely for being off-AC.
+> Label each dismissed cold finding with the lens that raised it: `Dismissed (cold-Claude): <finding> - <reason>`, `Dismissed (cold-Codex): <finding> - <reason>`, or `Dismissed (cold-Gemini): <finding> - <reason>`. Include the reason. Verify cold findings against the code regardless of AC scope.
 
 (none / list items)
 

@@ -79,7 +79,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
         const result = spawnSync(process.execPath, ['--import', './tests/md-loader-register.mjs', '--import', 'tsx', '--input-type=module', '-e', `
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { MIXED_ROLE_ASSIGNMENT } from './src/lib/pipeline-policy.ts';
+import { MIXED_ROLE_CONFIG } from './src/lib/pipeline-policy.ts';
 import { agentBackendFor } from './src/orchestrator/agents/backend.ts';
 import { getClaudeConfig, getCodexConfig } from './src/orchestrator/policy.ts';
 import { CLAUDE_HEADLESS, CODEX_HEADLESS, toResumePrompt } from './src/orchestrator/prompts/helpers.ts';
@@ -90,7 +90,7 @@ for (const [name, role, phase, resumeId, wrapForResume] of ${JSON.stringify(pari
     const cfg = claude ? getClaudeConfig(phase, tasks) : getCodexConfig(phase, tasks);
     const prompt = 'Complete ' + name + '\\nfrom disk.';
     const cwd = ${JSON.stringify(dir)};
-    const result = await agentBackendFor(role, MIXED_ROLE_ASSIGNMENT).run({ role, phase, tasks, prompt, interactive: false, resumeId, cwd, wrapForResume });
+    const result = await agentBackendFor(role, MIXED_ROLE_CONFIG).run({ role, phase, tasks, prompt, interactive: false, resumeId, cwd, wrapForResume });
     assert.equal(result.text, 'plain text', name);
     assert.equal(result.backend, claude ? 'claude' : 'codex', name);
     const actual = JSON.parse(fs.readFileSync(process.env.PARITY_LOG, 'utf8').trim().split('\\n').at(-1));
@@ -163,10 +163,10 @@ void test('init probes both required agent binaries', async () => {
 void test('author config preserves distinct spec and plan model pins', () => {
     const result = spawnSync(process.execPath, ['--import', './tests/md-loader-register.mjs', '--import', 'tsx', '--input-type=module', '-e', `
 import assert from 'node:assert/strict';
-import { MIXED_ROLE_ASSIGNMENT } from './src/lib/pipeline-policy.ts';
+import { MIXED_ROLE_CONFIG } from './src/lib/pipeline-policy.ts';
 import { agentBackendFor } from './src/orchestrator/agents/backend.ts';
 const tasks = [{status:{task_size:'L'}}];
-const author = agentBackendFor('author', MIXED_ROLE_ASSIGNMENT);
+const author = agentBackendFor('author', MIXED_ROLE_CONFIG);
 assert.equal(author.resolveConfig('spec',tasks).model,'spec-pin');
 assert.equal(author.resolveConfig('plan',tasks).model,'plan-pin');
 await assert.rejects(author.coldReview({role:'author',phase:'spec',tasks,baseBranch:'main',cwd:process.cwd()}),/only supported for code_review/);
@@ -193,16 +193,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { usableSessionId, storeSessionId, clearSessionPair, readStatus, clearMismatchedSessions } from './src/orchestrator/state.ts';
-import { roleAssignmentFor, MIXED_ROLE_ASSIGNMENT } from './src/lib/pipeline-policy.ts';
+import { roleConfigFor, MIXED_ROLE_CONFIG } from './src/lib/pipeline-policy.ts';
 const root = process.env.CANON_TASKS_DIR_OVERRIDE;
 const pairs = { author:'claude_spec',spec_reviewer:'codex_spec_review',implementer:'codex',reviewer:'claude_review' };
 for (const [slot,legacy] of Object.entries(pairs)) {
     for (const provider of ['mixed','claude','gemini']) for (const form of ['role','legacy','both']) for (const tag of [undefined,'claude','codex','agy','invalid']) {
-        const assignment = roleAssignmentFor(provider);
+        const assignment = roleConfigFor(provider);
         const status = {id:'task',worktree:false,phases:{},sessions:{unrelated:'keep',...(form !== 'legacy' ? {[slot]:'session'} : {}),...(form !== 'role' ? {[legacy]:'session'} : {})},session_backends:tag ? {[slot]:tag} : {}};
         fs.mkdirSync(path.join(root,'task'),{recursive:true});
         fs.writeFileSync(path.join(root,'task','status.json'),JSON.stringify(status));
-        const expected = (tag ?? MIXED_ROLE_ASSIGNMENT[slot]) === assignment[slot];
+        const expected = (tag ?? MIXED_ROLE_CONFIG[slot]) === assignment[slot];
         const warnings = []; const old = console.error; console.error = (...args)=>warnings.push(args.join(' '));
         let actual;
         try { actual = usableSessionId(['task'],slot,assignment); } finally { console.error = old; }
@@ -210,7 +210,7 @@ for (const [slot,legacy] of Object.entries(pairs)) {
         if (!expected) {
             const after = readStatus('task');
             assert.equal(after.sessions[slot],undefined); assert.equal(after.sessions[legacy],undefined); assert.equal(after.session_backends[slot],undefined);
-            assert.match(warnings.join(' '),new RegExp(slot+'.*stored backend '+(tag ?? MIXED_ROLE_ASSIGNMENT[slot])+'.*current backend '+assignment[slot]));
+            assert.match(warnings.join(' '),new RegExp(slot+'.*stored backend '+(tag ?? MIXED_ROLE_CONFIG[slot])+'.*current backend '+assignment[slot]));
         } else assert.equal(warnings.length,0);
         storeSessionId(['task'],slot,'new',assignment[slot]);
         const after = readStatus('task');
@@ -219,9 +219,9 @@ for (const [slot,legacy] of Object.entries(pairs)) {
     }
 }
 const switchable = {sessions:{author:'author',implementer:'impl',codex:'legacy',spec_reviewer:'spec'},session_backends:{author:'claude',implementer:'codex',spec_reviewer:'codex'}};
-assert.deepEqual(clearMismatchedSessions(switchable,roleAssignmentFor('claude')),['spec_reviewer','implementer']);
+assert.deepEqual(clearMismatchedSessions(switchable,roleConfigFor('claude')),['spec_reviewer','implementer']);
 assert.deepEqual(switchable.sessions,{author:'author'});
-assert.deepEqual(clearMismatchedSessions(switchable,roleAssignmentFor('mixed')),[]);
+assert.deepEqual(clearMismatchedSessions(switchable,roleConfigFor('mixed')),[]);
 `], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CANON_TASKS_DIR_OVERRIDE: dir } });
         assert.equal(result.status, 0, result.stdout + result.stderr);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -251,10 +251,10 @@ console.log(JSON.stringify({type:'result',session_id:'resumed-session',result:'d
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { agentBackendFor } from './src/orchestrator/agents/backend.ts';
-import { roleAssignmentFor } from './src/lib/pipeline-policy.ts';
+import { roleConfigFor } from './src/lib/pipeline-policy.ts';
 import { CLAUDE_IMPLEMENTER_STARTUP } from './src/orchestrator/prompts/helpers.ts';
 const prompt = 'Purpose-built resume\\n\\n'+CLAUDE_IMPLEMENTER_STARTUP+'\\n\\nDo the requested fix.';
-await agentBackendFor('implementer',roleAssignmentFor('claude')).run({role:'implementer',phase:'implement',tasks:[{status:{provider:'claude',task_size:'S'}}],prompt,interactive:${interactive},resumeId:'stored-session',cwd:${JSON.stringify(dir)},wrapForResume:false});
+await agentBackendFor('implementer',roleConfigFor('claude')).run({role:'implementer',phase:'implement',tasks:[{status:{provider:'claude',task_size:'S'}}],prompt,interactive:${interactive},resumeId:'stored-session',cwd:${JSON.stringify(dir)},wrapForResume:false});
 const args = JSON.parse(fs.readFileSync(${JSON.stringify(log)},'utf8').trim());
 const sent = args.includes('-p') ? args[args.indexOf('-p')+1] : args.at(-1);
 assert.doesNotMatch(sent,/\\[Resumed session|Skip startup boilerplate/);
@@ -305,13 +305,13 @@ await assert.rejects(()=>runClaude('Complete the phase',false,${scenario.startsW
 
 void test('Gemini dispatches each role to the expected backend and display name', async () => {
     const { agentBackendFor } = await import('../src/orchestrator/agents/backend.js');
-    const { roleAssignmentFor } = await import('../src/lib/pipeline-policy.js');
-    const assignment = roleAssignmentFor('gemini');
+    const { roleConfigFor } = await import('../src/lib/pipeline-policy.js');
+    const assignment = roleConfigFor('gemini');
     for (const role of ['author', 'reviewer', 'qa'] as const) {
         assert.equal(agentBackendFor(role, assignment).id, 'claude');
         assert.equal(agentBackendFor(role, assignment).displayName, 'Claude');
     }
-    for (const role of ['spec_reviewer', 'implementer', 'cold_reviewer'] as const) {
+    for (const role of ['spec_reviewer', 'implementer'] as const) {
         assert.equal(agentBackendFor(role, assignment).id, 'agy');
         assert.equal(agentBackendFor(role, assignment).displayName, 'Gemini');
     }
@@ -629,3 +629,92 @@ for (const binary of ['codex', 'agy'] as const) {
         });
     });
 }
+
+void test('Codex and agy resolve all six active phase configs', async () => {
+    const { agentBackendById } = await import('../src/orchestrator/agents/backend.js');
+    const { getCodexConfig, getAgyConfig } = await import('../src/orchestrator/policy.js');
+    for (const [id, config] of [['codex', getCodexConfig], ['agy', getAgyConfig]] as const) {
+        const backend = agentBackendById(id);
+        for (const phase of ['spec', 'spec_review', 'plan', 'implement', 'code_review', 'qa'] as const) {
+            assert.deepEqual(backend.resolveConfig(phase, []), config(phase, []));
+        }
+        assert.throws(() => backend.resolveConfig('human_review', []), /no config for phase human_review/);
+    }
+});
+
+void test('headless Claude and Codex lens argv restrict edits on fresh and resumed calls', async () => {
+    const { runNodeInline, withTempDir } = await import('./run-task-safety-helpers.js');
+    withTempDir('backend-lens-argv-', root => {
+        const argvFile = path.join(root, 'lens-argv.jsonl');
+        for (const id of ['claude', 'codex']) {
+            fs.writeFileSync(path.join(root, id), [
+                `#!${process.execPath}`,
+                `require('fs').appendFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+                'console.log(JSON.stringify({type:"result", result:"OK", session_id:"claude-id"}));',
+                'console.log(JSON.stringify({type:"item.completed", item:{type:"agent_message",text:"OK"}}));',
+                'console.log(JSON.stringify({type:"turn.completed"}));',
+            ].join('\n'), { mode: 0o755 });
+        }
+        const result = runNodeInline(`
+            import { agentBackendById } from './src/orchestrator/agents/backend.ts';
+            for (const id of ['claude', 'codex']) {
+                const agent = agentBackendById(id);
+                for (const resumeId of [null, 'resume-id']) {
+                    await agent.run({role:'reviewer', phase:'code_review', tasks:[], prompt:'Review', interactive:false, resumeId, headlessMode:'lens'});
+                    await agent.run({role:'reviewer', phase:'code_review', tasks:[], prompt:'Review', interactive:false, resumeId});
+                }
+            }
+            await agentBackendById('codex').coldReview({role:'cold_reviewer',phase:'code_review',tasks:[],baseBranch:'main',cwd:process.cwd()});
+        `, { ...process.env, PATH: root + path.delimiter + process.env.PATH });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const calls = fs.readFileSync(argvFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+        assert.equal(calls.length, 9);
+        for (const [lens, regular] of [[calls[0], calls[1]], [calls[2], calls[3]]]) {
+            const flag = lens.indexOf('--disallowedTools');
+            assert.ok(flag >= 0);
+            assert.equal(lens[flag + 1], 'Edit,Write,NotebookEdit');
+            assert.ok(!regular.includes('--disallowedTools'));
+        }
+        assert.deepEqual(calls[2].slice(-2), ['--resume', 'resume-id']);
+        assert.equal(calls[4][calls[4].indexOf('--sandbox') + 1], 'read-only');
+        assert.equal(calls[5][calls[5].indexOf('--sandbox') + 1], 'workspace-write');
+        assert.deepEqual(calls[6].slice(0, 3), ['exec', 'resume', 'resume-id']);
+        assert.ok(calls[6].includes('sandbox_mode="read-only"'));
+        assert.ok(calls[7].includes('sandbox_mode="workspace-write"'));
+        assert.deepEqual(calls[8].slice(0, 2), ['exec', 'review']);
+        assert.ok(calls[8].includes('sandbox_mode="read-only"'));
+        assert.ok(!calls[8].some(arg => arg.includes('workspace-write')));
+    });
+});
+
+void test('agy returns a bounded stderr diagnostic or result-specific fallback on failures', async () => {
+    const { runAgy, runColdAgyReview } = await import('../src/orchestrator/agents/agy.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-diagnostic-'));
+    try {
+        const binary = path.join(dir, 'agy');
+        for (const [body, expected] of [
+            ['console.error(" ".repeat(4) + "x".repeat(600) + "  sign in first "); process.exitCode = 7;', /^(?=.{500}$)…x+ sign in first$/],
+            ['process.exitCode = 7;', /^agy exited with status 7$/],
+            ['', /^agy exited 0 without a SUCCESS result \(no result event\)$/],
+            ['console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:"reviewed"}}));', undefined],
+        ] as const) {
+            fs.writeFileSync(binary, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+            const result = await runAgy('prompt', false, null, 'gemini-helium-medium', 'medium', undefined, dir, true, { agyBinary: binary });
+            const cold = await runColdAgyReview({ baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), files: [] },
+                'gemini-helium-medium', 'medium', dir, undefined, { agyBinary: binary });
+            if (expected) {
+                assert.match(result.failureMessage ?? '', expected);
+                assert.match(cold.failureMessage ?? '', expected);
+                assert.notEqual(result.exitCode, 0);
+                assert.equal(cold.success, false);
+            } else {
+                assert.equal(result.failureMessage, undefined);
+                assert.equal(cold.failureMessage, undefined);
+                assert.equal(result.exitCode, 0);
+                assert.equal(cold.success, true);
+            }
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

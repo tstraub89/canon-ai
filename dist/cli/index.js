@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 
+// src/orchestrator/docs-freshness.ts
+import fs8 from "fs";
+import path7 from "path";
+
 // src/lib/pipeline-policy.ts
 var VALID_CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 var AGY_DEFAULT_FAMILIES = { light: "gemini-helium", strong: "gemini-4-neon" };
@@ -11,6 +15,27 @@ function isPlanCombined(task) {
   return task.task_size === "XS" && !(task.delicate ?? false);
 }
 var AGY_CELLS = {
+  spec: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "medium" },
+    M: { tier: "strong", effort: "medium" },
+    L: { tier: "strong", effort: "medium" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  plan: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "medium" },
+    M: { tier: "strong", effort: "medium" },
+    L: { tier: "strong", effort: "medium" },
+    XL: { tier: "strong", effort: "high" }
+  },
+  qa: {
+    XS: { tier: "light", effort: "medium" },
+    S: { tier: "light", effort: "medium" },
+    M: { tier: "light", effort: "medium" },
+    L: { tier: "light", effort: "medium" },
+    XL: { tier: "light", effort: "medium" }
+  },
   spec_review: {
     XS: { tier: "light", effort: "medium" },
     S: { tier: "light", effort: "high" },
@@ -37,65 +62,82 @@ function resolveAgyCell({ tier, effort }, config3) {
   const family = tier === "light" ? config3.agyFamilyLight : config3.agyFamilyStrong;
   return { model: `${family ?? AGY_DEFAULT_FAMILIES[tier]}-${effort}`, effort };
 }
-function agyResolvableModels(config3) {
+function agyResolvableModels(config3, phases) {
   const models = /* @__PURE__ */ new Map();
-  for (const cells of Object.values(AGY_CELLS)) {
-    for (const cell of Object.values(cells)) {
+  for (const phase of phases) {
+    for (const cell of Object.values(AGY_CELLS[phase])) {
       const { model } = resolveAgyCell(cell, config3);
       models.set(`${cell.tier}:${model}`, { model, tier: cell.tier });
     }
   }
   return [...models.values()].sort((a, b) => a.model.localeCompare(b.model));
 }
-var AGENT_ROLES = ["author", "spec_reviewer", "implementer", "reviewer", "cold_reviewer", "qa"];
-var MIXED_ROLE_ASSIGNMENT = {
+var AGENT_BACKENDS = ["claude", "codex", "agy"];
+var PRIMARY_AGENT_ROLES = ["author", "spec_reviewer", "implementer", "reviewer", "qa"];
+var MIXED_ROLE_CONFIG = {
   author: "claude",
   spec_reviewer: "codex",
   implementer: "codex",
   reviewer: "claude",
-  cold_reviewer: "codex",
-  qa: "claude"
+  qa: "claude",
+  cold_reviewers: ["claude", "codex"]
 };
-function roleBackendId(role, assignment) {
-  return assignment[role];
-}
-function requiredAgentBackends(assignment) {
-  return [...new Set(AGENT_ROLES.map((role) => roleBackendId(role, assignment)))];
-}
-var PROVIDERS = ["mixed", "claude", "gemini"];
-var CLAUDE_ROLE_ASSIGNMENT = {
-  author: "claude",
-  spec_reviewer: "claude",
-  implementer: "claude",
-  reviewer: "claude",
-  cold_reviewer: "claude",
-  qa: "claude"
+var PHASE_PRIMARY_ROLE = {
+  spec: "author",
+  spec_review: "spec_reviewer",
+  plan: "author",
+  implement: "implementer",
+  code_review: "reviewer",
+  qa: "qa"
 };
-var ROLE_ASSIGNMENTS = {
-  mixed: MIXED_ROLE_ASSIGNMENT,
-  claude: CLAUDE_ROLE_ASSIGNMENT,
+function requiredAgentBackends(roles) {
+  return [.../* @__PURE__ */ new Set([...PRIMARY_AGENT_ROLES.map((role) => roles[role]), ...roles.cold_reviewers])];
+}
+function agyReachablePhases(roles) {
+  const phases = Object.keys(PHASE_PRIMARY_ROLE);
+  return phases.filter((phase) => roles[PHASE_PRIMARY_ROLE[phase]] === "agy" || phase === "code_review" && roles.cold_reviewers.includes("agy"));
+}
+var PROVIDERS = ["mixed", "claude", "gemini", "codex", "agy", "agy-codex"];
+function singleBackendRoles(backend) {
+  return {
+    author: backend,
+    spec_reviewer: backend,
+    implementer: backend,
+    reviewer: backend,
+    qa: backend,
+    cold_reviewers: [backend]
+  };
+}
+var ROLE_CONFIGS = {
+  mixed: MIXED_ROLE_CONFIG,
+  claude: singleBackendRoles("claude"),
   gemini: {
     author: "claude",
     spec_reviewer: "agy",
     implementer: "agy",
     reviewer: "claude",
-    cold_reviewer: "agy",
-    qa: "claude"
+    qa: "claude",
+    cold_reviewers: ["claude", "agy"]
+  },
+  codex: singleBackendRoles("codex"),
+  agy: singleBackendRoles("agy"),
+  "agy-codex": {
+    author: "agy",
+    spec_reviewer: "codex",
+    implementer: "codex",
+    reviewer: "agy",
+    qa: "agy",
+    cold_reviewers: ["codex"]
   }
 };
 function parseProvider(value) {
   const provider = PROVIDERS.find((candidate) => candidate === value);
   if (provider) return provider;
-  throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(", ")}.${value === "codex" ? " Codex-only mode is not supported yet." : ""}`);
+  throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(", ")}.`);
 }
-function roleAssignmentFor(provider) {
-  return ROLE_ASSIGNMENTS[provider];
+function roleConfigFor(provider) {
+  return ROLE_CONFIGS[provider];
 }
-
-// src/orchestrator/env.ts
-import fs3 from "fs";
-import path2 from "path";
-import { fileURLToPath } from "url";
 
 // src/orchestrator/cli.ts
 import fs from "fs";
@@ -252,6 +294,15 @@ function warn(message) {
   console.error(`\u26A0\uFE0F  ${message}`);
 }
 
+// src/orchestrator/worktree.ts
+import fs7 from "fs";
+import path6 from "path";
+
+// src/orchestrator/env.ts
+import fs3 from "fs";
+import path2 from "path";
+import { fileURLToPath } from "url";
+
 // src/lib/project-root.ts
 import { spawnSync } from "child_process";
 import fs2 from "fs";
@@ -348,14 +399,6 @@ var config = {
   projectName: resolveProjectName(),
   maxContextBytes: Number.parseInt(process.env.MAX_CONTEXT_BYTES ?? String(64 * 1024), 10)
 };
-
-// src/orchestrator/docs-freshness.ts
-import fs8 from "fs";
-import path7 from "path";
-
-// src/orchestrator/worktree.ts
-import fs7 from "fs";
-import path6 from "path";
 
 // src/orchestrator/git.ts
 import { spawnSync as spawnSync3 } from "child_process";
@@ -703,7 +746,7 @@ function clearSessionPair(status, slot) {
   delete status.sessions[LEGACY_SESSION_SLOTS[slot]];
 }
 function storedSessionBackend(status, slot) {
-  return status.session_backends?.[slot] ?? MIXED_ROLE_ASSIGNMENT[slot];
+  return status.session_backends?.[slot] ?? MIXED_ROLE_CONFIG[slot];
 }
 function clearMismatchedSessions(status, assignment) {
   const cleared = [];
@@ -1060,7 +1103,7 @@ function parseDocsFreshnessConfig(raw) {
     return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
   }
   if (!isObject(value)) return invalid("the top level must be a JSON object.");
-  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy", "code_review"].includes(key));
+  const unknownKeys = Object.keys(value).filter((key) => !["docs_freshness", "ship", "codex", "agy", "code_review", "roles"].includes(key));
   let shipMergeMethod = "squash";
   if (Object.hasOwn(value, "ship")) {
     const ship = value.ship;
@@ -1330,6 +1373,56 @@ function resolveDocsFreshness(config3, diff) {
     unevaluatedMappedDocs: diff === null ? mapped.filter((doc) => !protectedDocs.includes(doc)) : []
   };
 }
+function invalidRoles(problem) {
+  return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "roles" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+function isAgentBackend(value) {
+  return AGENT_BACKENDS.some((backend) => backend === value);
+}
+function parseRolesSection(raw) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout is not valid JSON, so its policy sections (including roles, codex, agy and code_review) cannot be read (${String(error)}). Fix the JSON, then re-run.` };
+  }
+  if (!isObject(value)) return invalidRoles(`the top level must be a JSON object; received ${JSON.stringify(value)}.`);
+  if (!Object.hasOwn(value, "roles")) return { ok: true, section: null, unknownKeys: [] };
+  if (!isObject(value.roles)) return invalidRoles(`"roles" must be a JSON object; received ${JSON.stringify(value.roles)}.`);
+  const roles = value.roles;
+  const allowed = AGENT_BACKENDS.join(", ");
+  const section = {};
+  for (const role of PRIMARY_AGENT_ROLES) {
+    if (!Object.hasOwn(roles, role)) continue;
+    const backend = roles[role];
+    if (!isAgentBackend(backend)) {
+      return invalidRoles(`roles.${role} must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
+    }
+    section[role] = backend;
+  }
+  let coldReviewers;
+  if (Object.hasOwn(roles, "cold_reviewers")) {
+    const cold = roles.cold_reviewers;
+    if (!Array.isArray(cold)) return invalidRoles(`roles.cold_reviewers must be an array of ${allowed}; received ${JSON.stringify(cold)}.`);
+    coldReviewers = [];
+    const entries = cold;
+    for (const [index, backend] of entries.entries()) {
+      if (!isAgentBackend(backend)) return invalidRoles(`roles.cold_reviewers[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
+      if (coldReviewers.includes(backend)) return invalidRoles(`roles.cold_reviewers contains a duplicate; received ${JSON.stringify(cold)}. Allowed values: ${allowed}, each at most once.`);
+      coldReviewers.push(backend);
+    }
+  }
+  const unknownKeys = Object.keys(roles).filter((key) => key !== "cold_reviewers" && !PRIMARY_AGENT_ROLES.some((role) => role === key)).map((key) => `roles.${key}`);
+  return { ok: true, section: coldReviewers ? { ...section, cold_reviewers: coldReviewers } : section, unknownKeys };
+}
+function loadRolesSection(root) {
+  try {
+    return parseRolesSection(fs8.readFileSync(path7.join(root, DOCS_FRESHNESS_CONFIG_PATH), "utf8"));
+  } catch (error) {
+    if (isObject(error) && error.code === "ENOENT") return { ok: true, section: null, unknownKeys: [] };
+    return invalidRoles(`the file could not be read (${String(error)}).`);
+  }
+}
 
 // src/orchestrator/policy.ts
 var config2 = {
@@ -1392,6 +1485,21 @@ var PROVIDER_SETTING_NAME = "CANON_PROVIDER";
 function resolveProviderSetting() {
   const value = process.env[PROVIDER_SETTING_NAME];
   return value === void 0 || value === "" ? "mixed" : parseProvider(value);
+}
+function resolveTaskProvider(status) {
+  try {
+    return status.provider === void 0 ? "mixed" : parseProvider(status.provider);
+  } catch (error) {
+    throw new Error(`Task '${status.id}' status.json: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+function resolveProviderRoles(provider, root = REPO_ROOT) {
+  const loaded = loadRolesSection(root);
+  if (!loaded.ok) throw new Error(loaded.message);
+  return { ...roleConfigFor(provider), ...loaded.section };
+}
+function resolveTaskRoles(status, root = REPO_ROOT) {
+  return resolveProviderRoles(resolveTaskProvider(status), root);
 }
 
 // src/cli/commands/doctor.ts
@@ -2195,10 +2303,10 @@ var INSTALL_HINTS = {
   codex: "npm install -g @openai/codex",
   agy: "Install the Antigravity CLI (agy) from Google, then sign in once with an interactive `agy` session."
 };
-function hardDeps(provider) {
+function hardDeps(roles) {
   return [
     { cmd: "git", installHint: "https://git-scm.com/downloads" },
-    ...requiredAgentBackends(roleAssignmentFor(provider)).map((cmd) => ({ cmd, installHint: INSTALL_HINTS[cmd] }))
+    ...requiredAgentBackends(roles).map((cmd) => ({ cmd, installHint: INSTALL_HINTS[cmd] }))
   ];
 }
 var SOFT_DEPS = [
@@ -2208,10 +2316,10 @@ function isAvailable(cmd) {
   const result = spawnSync4("which", [cmd], { stdio: "ignore" });
   return result.status === 0;
 }
-function checkDeps(available = isAvailable, provider) {
+function checkDeps(available = isAvailable, provider, root = resolveProjectRoot()) {
   let resolved;
   try {
-    resolved = provider ?? resolveProviderSetting();
+    resolved = resolveProviderRoles(provider ?? resolveProviderSetting(), root);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
@@ -2966,7 +3074,7 @@ function checkCodeReviewConfig(root) {
   if (loaded.unknownKeys.length) return { label, status: "warn", detail: formatUnknownKeysWarning(loaded.unknownKeys) };
   return { label, status: "pass", detail: loaded.section.testFindings === void 0 ? "canon defaults (test_findings: block)" : `main checkout's .canon/config.json: test_findings is "${loaded.section.testFindings}"` };
 }
-function checkAgyModels(root, config3) {
+function checkAgyModels(root, config3, phases) {
   const label = "agy model catalog";
   const listing = spawnSync5("agy", ["models"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (listing.error) return { label, status: "fail", detail: `agy models could not run: ${listing.error.message}` };
@@ -2976,7 +3084,7 @@ function checkAgyModels(root, config3) {
     return { label, status: "fail", detail: `agy models exited with status ${status}${detail ? `: ${detail}` : ""}` };
   }
   const catalog = new Set(listing.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/, 1)[0]));
-  const models = agyResolvableModels(config3);
+  const models = agyResolvableModels(config3, phases);
   const missing = /* @__PURE__ */ new Map();
   for (const { model, tier } of models) {
     if (catalog.has(model)) continue;
@@ -2991,7 +3099,7 @@ function checkAgyModels(root, config3) {
   const count = new Set(models.map(({ model }) => model)).size;
   return { label, status: "pass", detail: `All ${count} Gemini model ids canon resolves are listed in agy's model catalog (listing does not confirm sign-in; sign in once with an interactive \`agy\` session).` };
 }
-function checkAgy(root) {
+function checkAgy(root, phases) {
   const label = "agy config";
   const loaded = loadAgyConfig(root);
   if (!loaded.ok) return [{ label, status: "fail", detail: loaded.message }];
@@ -3000,11 +3108,7 @@ function checkAgy(root) {
     status: loaded.unknownKeys.length ? "warn" : "pass",
     detail: loaded.unknownKeys.length ? formatUnknownKeysWarning(loaded.unknownKeys) : loaded.source === "defaults" ? "canon defaults and any environment overrides (no config file)" : "main checkout's .canon/config.json agy section is valid"
   };
-  return isAvailable("agy") ? [configCheck, checkAgyModels(root, loaded.config)] : [configCheck];
-}
-function agentBackendsEveryProviderNeeds() {
-  const perProvider = PROVIDERS.map((p) => new Set(requiredAgentBackends(roleAssignmentFor(p))));
-  return new Set([...perProvider[0]].filter((backend) => perProvider.every((set) => set.has(backend))));
+  return isAvailable("agy") ? [configCheck, checkAgyModels(root, loaded.config, phases)] : [configCheck];
 }
 function doctorCmd(args2) {
   handlePreScan(DOCTOR_ARGS, args2, { out: console.log, err: console.error, exit: (code) => process.exit(code) });
@@ -3017,8 +3121,11 @@ function doctorCmd(args2) {
     providerError = error instanceof Error ? error.message : String(error);
   }
   const providerCheck = { label: `Provider (${PROVIDER_SETTING_NAME} setting)`, status: providerError ? "fail" : "pass", detail: providerError ?? provider };
-  const requiredAgents = providerError ? agentBackendsEveryProviderNeeds() : new Set(requiredAgentBackends(roleAssignmentFor(provider)));
-  const checkClaudeConfig = shouldCheckClaudeConfig(cwd, requiredAgents);
+  const loadedRoles = loadRolesSection(cwd);
+  const roles = { ...roleConfigFor(provider), ...loadedRoles.ok ? loadedRoles.section : null };
+  const rolesCheck = !loadedRoles.ok ? { label: "Roles config", status: "fail", detail: loadedRoles.message } : loadedRoles.unknownKeys.length ? { label: "Roles config", status: "warn", detail: formatUnknownKeysWarning(loadedRoles.unknownKeys) } : { label: "Roles config", status: "pass", detail: providerError ? "roles section is valid" : Object.entries(roles).map(([role, value]) => `${role}=${Array.isArray(value) ? JSON.stringify(value) : String(value)}`).join(", ") };
+  const requiredAgents = new Set(providerError ? [] : requiredAgentBackends(roles));
+  const checkClaudeConfig = !providerError && shouldCheckClaudeConfig(cwd, requiredAgents);
   const envChecks = [
     providerCheck,
     checkPlatform(),
@@ -3047,9 +3154,9 @@ function doctorCmd(args2) {
     checkRuntimeFilesGitignored(cwd),
     checkDocsFreshness(cwd),
     checkCodeReviewConfig(cwd),
-    // gemini never reads the codex section, so skip it there; mixed, claude and an unparseable provider keep the check.
-    ...requiredAgents.has("codex") || !requiredAgents.has("agy") ? [checkCodexConfig(cwd)] : [],
-    ...requiredAgents.has("agy") ? checkAgy(cwd) : []
+    rolesCheck,
+    ...!providerError && (requiredAgents.has("codex") || !requiredAgents.has("agy")) ? [checkCodexConfig(cwd)] : [],
+    ...requiredAgents.has("agy") ? checkAgy(cwd, agyReachablePhases(roles)) : []
   ];
   const orchestratorChecks = checkActiveOrchestrators(cwd);
   console.log("\ncanon doctor\n");
@@ -5158,7 +5265,7 @@ var REDIRECT_MESSAGES = {
   status: "derived from phase states. Use `canon task phase <id> <phase> <status>`.",
   branch: "load-bearing git identity; retargeting it desyncs the worktree. Not settable via `canon task set`.",
   phases: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.",
-  session_backends: "nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude|gemini>` to switch providers and clear incompatible sessions.",
+  session_backends: `nested orchestrator-owned state. Use \`canon task set <id> provider <${PROVIDERS.join("|")}>\` to switch providers and clear incompatible sessions.`,
   sessions: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.",
   canon: "nested orchestrator-owned state. `status.json.canon` is stamped by canon snapshot; use `CANON_UPSTREAM_REPO` to override the upstream slug, not `canon task set`.",
   escalations: "nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead."
@@ -6218,7 +6325,7 @@ function taskSetValue(taskId, field, value, status) {
   switch (field) {
     case "provider": {
       const provider = parseProvider(value);
-      const cleared = clearMismatchedSessions(status, roleAssignmentFor(provider));
+      const cleared = clearMismatchedSessions(status, resolveTaskRoles({ ...status, provider }, resolveProjectRoot()));
       status.provider = provider;
       return cleared.length ? [`Cleared sessions: ${cleared.join(", ")}.`] : [];
     }

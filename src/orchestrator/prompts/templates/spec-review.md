@@ -6,7 +6,7 @@ Tasks to review:
 {{{taskLines}}}
 
 {{#fullSendActive}}
-**Full-send mode active**: The human grilled Claude to resolve the decision tree but did not read this spec before pipeline execution, so your review is the primary rigor layer before implementation. The silence default, scope boundary, and verdict rules this prompt sets out still apply — don't manufacture findings. What full-send changes is *where you look*, not how much you flag: give extra attention to (1) missed cases the spec's ACs might overlook, (2) scope drift between the Decision section and the ACs, and (3) ambiguity in AC verification steps, since no human will catch a gap there before implementation.
+**Full-send mode active**: The human grilled {{author}} to resolve the decision tree but did not read this spec before pipeline execution, so your review is the primary rigor layer before implementation. The silence default, scope boundary, and verdict rules this prompt sets out still apply — don't manufacture findings. What full-send changes is *where you look*, not how much you flag: give extra attention to (1) missed cases the spec's ACs might overlook, (2) scope drift between the Decision section and the ACs, and (3) ambiguity in AC verification steps, since no human will catch a gap there before implementation.
 {{/fullSendActive}}
 Grounding rule: if a finding depends on code, a symbol, or a validation result, verify the current file or diff before you claim it exists. If you did not re-open it, do not infer it from memory.
 
@@ -23,7 +23,7 @@ Grounding rule: if a finding depends on code, a symbol, or a validation result, 
 
 **Silence is the default — for this whole review, Shape Check and implementability alike.** Only write a finding where something is actually off; do not manufacture one to fill a section or satisfy an obligation. A real shape concern becomes the lead reason for a `changes_requested` verdict; write it under the Shape Check section in spec-review.md. If none, leave that section as "no concerns" and proceed.
 
-Then for each task, apply that same default while probing implementability: Can this be implemented as written? Are ACs testable and unambiguous? Are edge cases handled? Are there type safety gaps? Are there file/interaction dependencies Claude missed? Does this conflict with existing patterns in the codebase? An empty list here is a valid result, not a gap in your review.{{#isBundle}}
+Then for each task, apply that same default while probing implementability: Can this be implemented as written? Are ACs testable and unambiguous? Are edge cases handled? Are there type safety gaps? Are there file/interaction dependencies {{author}} missed? Does this conflict with existing patterns in the codebase? An empty list here is a valid result, not a gap in your review.{{#isBundle}}
 Also probe for cross-task conflicts or missing dependencies between tasks.{{/isBundle}}
 {{#combined}}
 Review plan.md for each task as well — flag if the approach is unsound.{{/combined}}
@@ -42,7 +42,7 @@ Review plan.md for each task as well — flag if the approach is unsound.{{/comb
 
 **Batch related nits.** If you have multiple non-blocking observations, include them all in one `approved_with_nits` verdict rather than raising one per round.
 
-{{#crossFamily}}**Cross-review rule**: No agent reviews its own output. Claude writes specs → {{specReviewer}} reviews specs. {{implementer}} writes code → Claude reviews code.{{/crossFamily}}{{^crossFamily}}**Cross-review rule**: Separate Claude sessions write specs, review specs, implement code and review code. Reviewers use independent sessions; cold code-review lenses remain spec-blind.{{/crossFamily}}
+{{{crossReviewRule}}}
 
 If you encounter surprising codebase behavior, append to tasks/<id>/notes.md (prefix: [spec_review]).
 

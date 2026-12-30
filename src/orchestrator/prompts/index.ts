@@ -1,4 +1,4 @@
-import { roleAssignmentFor, providerRunsColdLens, type AgentRole, type Provider } from '../policy.js';
+import { rolesOf, requiredAgentBackends, type AgentBackendId, type RoleConfig } from '../policy.js';
 import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
 import { DEFAULT_PROTECTED_DOCS } from '../docs-freshness.js';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { buildContextBlock, buildImplementStateHeader, buildKnownRisks } from '.
 import { buildRelevantPitfalls } from '../pitfalls.js';
 import { taskDirFor } from '../state.js';
 import { findNewestReviewArchive } from '../review-archive.js';
-import { CLAUDE_STARTUP, implementationStartup, QA_STARTUP, phaseCommands, taskList } from './helpers.js';
+import { CLAUDE_STARTUP, startupFor, QA_STARTUP, phaseCommands, taskList } from './helpers.js';
 import { renderTemplate } from './render.js';
 import type { PipelineState, TaskContext } from '../types.js';
 import codeReviewAnchoredTemplate from './templates/code-review-anchored.md';
@@ -137,21 +137,32 @@ function buildDocsMapBlock(paths?: Readonly<Record<string, readonly string[]>>):
     ].join('\n');
 }
 
-function roleHolder(state: PipelineState, role: AgentRole): string {
-    return BACKEND_DISPLAY_NAMES[roleAssignmentFor(state.provider)[role]];
+function crossReviewRule(roles: RoleConfig): string {
+    const { author, spec_reviewer: specReviewer, implementer, reviewer } = roles;
+    const name = (id: AgentBackendId) => BACKEND_DISPLAY_NAMES[id];
+    const specBlind = 'Reviewers use independent sessions; cold code-review lenses remain spec-blind.';
+    if (author === specReviewer && author === implementer && author === reviewer) {
+        return `**Cross-review rule**: Separate ${name(author)} sessions write specs, review specs, implement code and review code. ${specBlind}`;
+    }
+    const spec = author === specReviewer
+        ? `Separate ${name(author)} sessions write specs and review specs.`
+        : `${name(author)} writes specs → ${name(specReviewer)} reviews specs.`;
+    const code = implementer === reviewer
+        ? `Separate ${name(implementer)} sessions implement code and review code.`
+        : `${name(implementer)} writes code → ${name(reviewer)} reviews code.`;
+    const separation = author === specReviewer || implementer === reviewer ? ` ${specBlind}` : '';
+    return `**Cross-review rule**: No agent reviews its own output. ${spec} ${code}${separation}`;
 }
-const TOOL_EXAMPLES: Record<Provider, string> = {
-    mixed: 'Claude, Codex, canon, an LLM',
-    claude: 'Claude, canon, an LLM',
-    gemini: 'Claude, Gemini, canon, an LLM',
-};
-const RESUME_DROPS_REROUTE_STARTUP: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
 
 function roleView(state: PipelineState): object {
+    const roles = rolesOf(state);
     return {
-        implementer: roleHolder(state, 'implementer'), specReviewer: roleHolder(state, 'spec_reviewer'),
-        crossFamily: providerRunsColdLens(state.provider),
-        toolExamples: TOOL_EXAMPLES[state.provider],
+        author: BACKEND_DISPLAY_NAMES[roles.author],
+        specReviewer: BACKEND_DISPLAY_NAMES[roles.spec_reviewer],
+        implementer: BACKEND_DISPLAY_NAMES[roles.implementer],
+        reviewer: BACKEND_DISPLAY_NAMES[roles.reviewer],
+        crossReviewRule: crossReviewRule(roles),
+        toolExamples: `${requiredAgentBackends(roles).map(id => BACKEND_DISPLAY_NAMES[id]).join(', ')}, canon, an LLM`,
     };
 }
 
@@ -173,7 +184,7 @@ export function promptSpec(state: PipelineState, docsPaths?: Readonly<Record<str
                 `**Task \`${t.taskId}\`**: Write tasks/${t.taskId}/spec.md using the template.` +
                 (combined ? ` Also write tasks/${t.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns.` : '')
             ).join('\n\n') + (combined ? `\n\n${planFeasibilityCheck("in each plan.md's Approach section")}` : '')
-            : `Write tasks/${task.taskId}/spec.md using the template in .canon/templates/spec.md. Be concrete — ${roleHolder(state, 'implementer')} implements directly from this.` +
+            : `Write tasks/${task.taskId}/spec.md using the template in .canon/templates/spec.md. Be concrete — ${BACKEND_DISPLAY_NAMES[rolesOf(state).implementer]} implements directly from this.` +
               (combined ? `\n\nAlso write tasks/${task.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns to use.\n\n${planFeasibilityCheck("in plan.md's Approach section")}` : ''),
         bundleNote: isBundle ? '\nThese tasks are related — consider cross-task interactions while speccing.' : '',
         doneNote: combined
@@ -275,7 +286,7 @@ export function promptSpecReview(state: PipelineState): string {
         return render('spec-review-reroute.md', {
             ...roleView(state),
             projectName: config.projectName,
-            startup: implementationStartup(state.provider),
+            startup: startupFor(rolesOf(state).spec_reviewer),
             taskScope: tasks.length > 1 ? 'a bundle of amended specs' : 'an amended spec',
             roundBanner,
             taskLines,
@@ -292,7 +303,7 @@ export function promptSpecReview(state: PipelineState): string {
     return render('spec-review.md', {
         ...roleView(state),
         projectName: config.projectName,
-        startup: implementationStartup(state.provider),
+        startup: startupFor(rolesOf(state).spec_reviewer),
         taskScope: tasks.length > 1 ? 'a bundle of specs' : 'a spec',
         taskLines,
         combined,
@@ -373,7 +384,7 @@ export function promptImplement(
         projectName: config.projectName,
         taskScope: tasks.length > 1 ? 'a bundle of related tasks' : `task "${tasks[0].taskId}"`,
         stateHeader: buildImplementStateHeader(state, mode),
-        startup: implementationStartup(state.provider),
+        startup: startupFor(rolesOf(state).implementer),
         risksBlock: buildKnownRisks(taskIds),
         pitfallsBlock: buildRelevantPitfalls(taskIds),
         contextBlock: buildContextBlock(taskIds),
@@ -469,7 +480,7 @@ export function promptImplementRevisions(
         projectName: config.projectName,
         taskScope: tasks.length > 1 ? 'a bundle of related tasks' : `task "${tasks[0].taskId}"`,
         stateHeader,
-        startup: implementationStartup(state.provider),
+        startup: startupFor(rolesOf(state).implementer),
         affectedFilesBlock: buildAffectedFilesBlock(affectedFiles, baseBranch),
         iterBanner,
         handoffAppend,
@@ -536,7 +547,7 @@ export function promptImplementReroute(
         : isInteractiveContinuation
             ? 'A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds.'
             : 'A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place — new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session — that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.';
-    const startup = isResumedSession && RESUME_DROPS_REROUTE_STARTUP[state.provider] ? '' : implementationStartup(state.provider);
+    const startup = isResumedSession && rolesOf(state).implementer !== 'claude' ? '' : startupFor(rolesOf(state).implementer);
     const groundingRule = isResumedSession
         ? 'Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements — do not assume your prior memory of the spec is complete.'
         : isInteractiveContinuation
@@ -635,20 +646,16 @@ export type CodeReviewScopeForPrompt = {
     deltaDiff: ScopedDiff | null;
 };
 
-const CODEX_COLD_LENS = {
-    coldLabel: 'cold-Codex', coldHeading: 'Cold-Codex', coldName: 'Codex',
-    coldFile: 'review-cold-codex.md', coldArchiveIsRecord: true,
-};
-const COLD_LENS_VIEW: Record<Provider, typeof CODEX_COLD_LENS> = {
-    mixed: CODEX_COLD_LENS,
-    claude: { ...CODEX_COLD_LENS, coldArchiveIsRecord: false },
-    gemini: {
-        coldLabel: 'cold-Gemini', coldHeading: 'Cold-Gemini', coldName: 'Gemini',
-        coldFile: 'review-cold-agy.md', coldArchiveIsRecord: false,
-    },
-};
+export function coldLensLabel(id: AgentBackendId): string {
+    return `cold-${BACKEND_DISPLAY_NAMES[id]}`;
+}
 
-export const PINS_REVIEW_ROUND: Readonly<Record<Provider, boolean>> = { mixed: false, claude: false, gemini: true };
+export type ColdLensInput = { backend: AgentBackendId; label: string; findings?: string; path?: string; range?: string };
+
+export function pinsReviewRound(roles: RoleConfig): boolean {
+    return roles.reviewer === 'agy' || roles.cold_reviewers.includes('agy');
+}
+
 export type PinnedReviewRound = { headSha: string; coldRange: string };
 export type ColdReviewRange = { baseSha: string; headSha: string; files: readonly string[] };
 
@@ -733,6 +740,7 @@ export function promptColdReviewClaude(input: {
     diff: ScopedDiff | null; coldRange: string; scopeWord: 'Full' | 'Delta'; pinned: boolean;
 }): string {
     return render('code-review-cold.md', {
+        coldLabel: coldLensLabel('claude'),
         coldRange: input.coldRange,
         scopeWord: input.scopeWord,
         pinned: input.pinned,
@@ -747,16 +755,16 @@ export function promptCodeReview(
     state: PipelineState,
     baseBranch?: string,
     scopedDiff: ScopedDiff | null = null,
-    coldFindings: string | null = null,
+    coldLenses: readonly ColdLensInput[] | null = null,
     scopeInfo: CodeReviewScopeForPrompt | null = null,
     outOfScopeFiles: readonly string[] = [],
     pin: PinnedReviewRound | null = null,
     carryTestGaps = false,
     anchoredFindings: string | null = null,
-    coldClaudeFindings: string | null = null,
     lensEvidence: 'inline' | 'by_path' = 'inline',
 ): string {
-    if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error('gemini code_review prompts need the pinned head SHA');
+    const roles = rolesOf(state);
+    if (pinsReviewRound(roles) && !pin) throw new Error('Pinned code_review prompts need the pinned head SHA');
     const { tasks } = state;
     // Force Round 1 if any task's review.md lacks a real prior Stage 1 review —
     // see bundleHasRealPriorReview docstring for the bug class this prevents.
@@ -791,14 +799,31 @@ export function promptCodeReview(
         ? `**Round ${roundN} synthesis discipline.** The lenses report all findings by charter. At synthesis, drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.${carryTestGaps ? ' Test gaps are not nits: keep every `test-gap` finding and, when this round carries gaps, record it under "Test Gaps Carried to QA". A test problem that is not a test gap is a `code-bug` and still drives the verdict.' : ''}`
         : '';
 
-    const coldLens = COLD_LENS_VIEW[state.provider];
     const evidenceDir = `tasks/${tasks[0].taskId}`;
+    const inputs: readonly ColdLensInput[] = coldLenses ?? roles.cold_reviewers.map(backend => ({ backend, label: coldLensLabel(backend) }));
+    const lenses = roles.cold_reviewers.length > 0 ? inputs.map(lens => ({
+        ...lens,
+        heading: `Cold-${BACKEND_DISPLAY_NAMES[lens.backend]}`,
+        hasFindings: lens.findings !== undefined,
+        path: lens.path ?? `${evidenceDir}/review-cold-${lens.backend}.md`,
+        range: lens.range ?? (lens.backend === 'agy' ? pin?.coldRange
+            : lens.backend === 'codex' && isDeltaScope ? `${scopeInfo.base}..HEAD` : undefined),
+        reviewedFullDiff: lens.backend === 'codex' && !isDeltaScope,
+    })) : [];
+    const lensNames = ['anchored', ...lenses.map(lens => lens.label)];
+    const lensList = lensNames.length === 1 ? 'the anchored lens'
+        : `the ${lensNames.slice(0, -1).join(', ')} and ${lensNames.at(-1)} lenses`;
     return render('code-review-foreman.md', {
         ...roleView(state),
-        ...coldLens,
+        lensList,
+        coldLenses: lenses,
+        coldLabelList: lenses.map(lens => lens.label).join(', '),
+        hasColdLenses: roles.cold_reviewers.length > 0,
+        hasColdClaudeLens: roles.cold_reviewers.includes('claude'),
+        coldArchiveIsRecord: roles.cold_reviewers.includes('codex'),
+        lensCountPhrase: ['Use the anchored lens input', 'Use both lens inputs', 'Use the three lens inputs', 'Use the four lens inputs'][lenses.length],
         rangeEnd: pin?.headSha ?? 'HEAD',
         coldRangePinned: pin !== null,
-        coldRange: pin?.coldRange ?? '',
         projectName: config.projectName,
         startup: CLAUDE_STARTUP,
         taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
@@ -824,13 +849,7 @@ export function promptCodeReview(
         lensInline: lensEvidence === 'inline',
         anchoredFindings: anchoredFindings ?? '',
         hasAnchoredFindings: anchoredFindings !== null,
-        coldClaudeFindings: coldClaudeFindings ?? '',
-        hasColdClaudeFindings: coldClaudeFindings !== null,
         anchoredPath: `${evidenceDir}/review-anchored.md`,
-        coldClaudePath: `${evidenceDir}/review-cold-claude.md`,
-        externalColdPath: `${evidenceDir}/${coldLens.coldFile}`,
-        coldFindings: coldFindings ?? '',
-        hasColdFindings: coldFindings !== null,
         hasOutOfScopeFiles: outOfScopeFiles.length > 0,
         outOfScopeFilesList: outOfScopeFiles.map(file => `- \`${file}\``).join('\n'),
         phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'code_review', 'done', '<verdict>'),

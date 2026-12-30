@@ -15,7 +15,7 @@
 - **Test runner**: Node built-in `node --test` with `tsx` import hook for direct TS execution
 - **Type checker**: `tsc --noEmit` for fast validation; `tsup` (via `npm run build`) emits the published CLI bundle in `dist/` from `src/`. `canon run` spawns the built `dist/orchestrator/run-task.js`; `tsx` is used for tests and `scripts/sync-canon-templates.mjs`.
 - **Task management CLI**: `canon task` subcommands (`src/task/index.ts`) for status.json updates and phase transitions
-- **External CLIs the orchestrator drives**: `claude` (Anthropic CLI), `codex` (OpenAI Codex CLI, mixed mode), `agy` (Google Antigravity CLI, Gemini mode), `git`, `gh`
+- **External CLIs the orchestrator drives**: `claude` (Anthropic CLI), `codex` (OpenAI Codex CLI), `agy` (Google Antigravity CLI), `git`, `gh`. A CLI is required only when a role resolves to it (preset or `.canon/config.json` `roles`)
 - **Persistence**: filesystem only — `status.json` files and markdown artifacts under `tasks/<id>/`
 - **State machine**: `status.json` per task, with phases as nodes (see `.canon/templates/status.json`)
 - **Concurrency model**: one live orchestrator per task (`guardConcurrentRun()` checks the task's pid file and heartbeat). Tasks that must share a review loop run in `bundle mode` (multiple task IDs to one orchestrator invocation).
@@ -60,7 +60,7 @@
 └─────────────────┘  └─────────────────┘   └─────────────────┘  └─────────────────┘
 ```
 
-The Codex CLI box applies in mixed mode. Gemini mode uses the same roles through agy and pins the code-review head. In `claude` mode every role runs on Claude Code. See [Gemini settings](pipeline-orchestrator.md#gemini-settings).
+Each role (author, spec reviewer, implementer, reviewer, QA, and cold lenses) runs on the backend its preset or the `.canon/config.json` `roles` section names. The Codex CLI box applies when Codex holds a role (`mixed`, `codex`, `agy-codex`). The Gemini box applies when agy holds one (`gemini`, `agy`, `agy-codex`), and agy holding the code reviewer or a cold lens pins the code-review head. Headless lens runs are read-only where the CLI supports it (`--disallowedTools` on Claude, `--sandbox read-only` on Codex); agy lenses remain read-only by prompt only. In `claude` mode every role runs on Claude Code. See [Gemini settings](pipeline-orchestrator.md#gemini-settings).
 
 The orchestrator is a long-running TypeScript process. It spawns agent CLIs as subprocesses, reads their stdout/stderr, parses structured artifacts they wrote to disk, advances phase state, and loops until the task reaches `human_review`. It detaches by default when stdout is not a TTY (the normal case in the operator session); use `canon watch <id>` to block and stream phase transitions.
 
@@ -96,7 +96,7 @@ Every artifact in `tasks/<id>/` is markdown for human consumption; `status.json`
 
 - Top-level `status` is **derived** — it points at the first non-`done` phase. Hand-editing it produces inconsistent state. Use `canon task phase` instead.
 - Each phase has at least `{ status, agent }`. Review phases also have `{ verdict, iterations }`.
-- Optional `provider` (`mixed | claude | gemini`) pins role routing; absence means mixed. `canon run` resolves it once per run and refuses mixed-provider bundles (`--ship` without `--dry-run` skips this resolution). Optional `session_backends` records the creating backend for each stored role session; absent tags inherit the mixed assignment. `state.ts` writes and clears tags with session pairs and checks compatibility at slot use. The status template deliberately omits these optional fields; task creation stamps the provider.
+- Optional `provider` (`mixed | claude | gemini | codex | agy | agy-codex`) pins the preset for role routing; absence means mixed. `canon run` overlays main-checkout `.canon/config.json` `roles` overrides live once per run and refuses mixed-provider bundles (`--ship` without `--dry-run` skips this resolution). Optional `session_backends` records the creating backend for each stored role session; absent tags inherit the mixed assignment. `state.ts` writes and clears tags with session pairs and checks compatibility at slot use. The status template deliberately omits these optional fields; task creation stamps the provider.
 - `task_size` (`XS | S | M | L | XL`) and `delicate` (boolean) are set at task creation; both feed `pipeline-policy.ts` to choose tier, model, and loop cap.
 - A Codex usage-limit park marks its `escalations` entry with `usage_limit`, and an implement usage-limit park can add `implement_resume` (session id, commit ranges, review round); the implement re-run reads both.
 
@@ -111,7 +111,7 @@ This is deliberate. File-based handoff means:
 
 ### Agent CLI subprocess contract
 
-The orchestrator drives agent CLIs as subprocesses (`claude`, plus `codex` in mixed mode or `agy` in Gemini mode). It does not call APIs directly. This means:
+The orchestrator drives agent CLIs as subprocesses (`claude`, `codex` or `agy`, each only when a role holds it). It does not call APIs directly. This means:
 - Agent prompt construction is the orchestrator's job.
 - Agent output goes to disk; the orchestrator parses files, not stdout.
 - The CLIs handle session continuity, model selection at the CLI level, and credentials.

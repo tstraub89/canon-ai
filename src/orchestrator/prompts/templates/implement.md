@@ -15,7 +15,7 @@ Grounding rule: before you write handoff.md, re-open the files you changed and v
 - If you find a better implementation approach than what's in the plan, use it. Document every deviation in handoff.md under "Deviations" with specific rationale.
 - You may NOT silently drop an AC, skip a required validation check, or omit a spec requirement.
 - If an AC is infeasible as written, document it in Blockers — do not silently skip.
-- If an AC is ambiguous enough that two reasonable implementations exist, document your interpretation in handoff.md under Blockers with label `[ambiguity]` — do not silently guess. Claude will evaluate whether the interpretation was correct.
+- If an AC is ambiguous enough that two reasonable implementations exist, document your interpretation in handoff.md under Blockers with label `[ambiguity]` — do not silently guess. {{reviewer}} will evaluate whether the interpretation was correct.
 
 ## Implementation Rules
 

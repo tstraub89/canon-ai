@@ -1,4 +1,4 @@
-import { agyResolvableModels, codeReviewColdBackends, isGeminiFamily, providerRunsColdLens, requiredAgentBackends, MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
+import { roleConfigFor, agyResolvableModels, agyReachablePhases, isGeminiFamily, requiredAgentBackends, MIXED_ROLE_CONFIG } from '../src/lib/pipeline-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -652,8 +652,8 @@ void test('role assignment and phase continuity maps cover every pipeline phase'
     const { roleBackendId, phasePrimaryRole, phaseSessionSlot, requiredAgentBackends } = await import('../src/lib/pipeline-policy.js');
     for (const [role, backend] of [
         ['author', 'claude'], ['spec_reviewer', 'codex'], ['implementer', 'codex'],
-        ['reviewer', 'claude'], ['cold_reviewer', 'codex'], ['qa', 'claude'],
-    ] as const) assert.equal(roleBackendId(role, MIXED_ROLE_ASSIGNMENT), backend);
+        ['reviewer', 'claude'], ['qa', 'claude'],
+    ] as const) assert.equal(roleBackendId(role, MIXED_ROLE_CONFIG), backend);
     for (const [phase, role, slot] of [
         ['spec', 'author', 'author'], ['spec_review', 'spec_reviewer', 'spec_reviewer'],
         ['plan', 'author', null], ['implement', 'implementer', 'implementer'],
@@ -662,29 +662,38 @@ void test('role assignment and phase continuity maps cover every pipeline phase'
         assert.equal(phasePrimaryRole(phase), role, phase);
         assert.equal(phaseSessionSlot(phase), slot, phase);
     }
-    assert.deepEqual(new Set(requiredAgentBackends(MIXED_ROLE_ASSIGNMENT)), new Set(['claude', 'codex']));
+    assert.deepEqual(new Set(requiredAgentBackends(MIXED_ROLE_CONFIG)), new Set(['claude', 'codex']));
     assert.deepEqual(requiredAgentBackends({ author: 'claude', spec_reviewer: 'claude', implementer: 'claude',
-        reviewer: 'claude', cold_reviewer: 'claude', qa: 'claude' }), ['claude']);
+        reviewer: 'claude', cold_reviewers: ['agy', 'claude'], qa: 'claude' }), ['claude', 'agy']);
 });
 
 void test('provider setting is resolved at call time and rejects unsupported values', async () => {
-    const { resolveProviderSetting, resolveTaskProvider, roleAssignmentFor, parseProvider } = await import('../src/orchestrator/policy.js');
+    const { resolveProviderSetting, resolveTaskProvider, roleConfigFor, parseProvider } = await import('../src/orchestrator/policy.js');
     const previous = process.env.CANON_PROVIDER;
     try {
-        for (const [value, expected] of [[undefined, 'mixed'], ['', 'mixed'], ['mixed', 'mixed'], ['claude', 'claude'], ['gemini', 'gemini']] as const) {
+        for (const [value, expected] of [[undefined, 'mixed'], ['', 'mixed'], ['mixed', 'mixed'], ['claude', 'claude'], ['gemini', 'gemini'], ['codex', 'codex'], ['agy', 'agy'], ['agy-codex', 'agy-codex']] as const) {
             if (value === undefined) delete process.env.CANON_PROVIDER;
             else process.env.CANON_PROVIDER = value;
             assert.equal(resolveProviderSetting(), expected);
         }
-        for (const value of ['codex', 'bogus', 'Claude', ' claude', 'MIXED']) {
+        for (const value of ['bogus', 'Claude', ' claude', 'MIXED']) {
             process.env.CANON_PROVIDER = value;
             assert.throws(resolveProviderSetting, /Accepted values: mixed, claude, gemini/);
-            if (value === 'codex') assert.throws(resolveProviderSetting, /Codex-only mode is not supported yet/);
         }
-        for (const value of [null, '', 42, {}, 'codex', 'Claude']) assert.throws(() => parseProvider(value), /mixed, claude/);
+        for (const value of [null, '', 42, {}, 'Claude']) assert.throws(() => parseProvider(value), /mixed, claude/);
         assert.equal(resolveTaskProvider({ id: 'old', phases: {} }), 'mixed');
-        assert.deepEqual(roleAssignmentFor('mixed'), MIXED_ROLE_ASSIGNMENT);
-        assert.deepEqual(Object.values(roleAssignmentFor('claude')), Array(6).fill('claude'));
+        assert.deepEqual(roleConfigFor('mixed'), MIXED_ROLE_CONFIG);
+        assert.deepEqual(roleConfigFor('claude'), {
+            author: 'claude', spec_reviewer: 'claude', implementer: 'claude', reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude'],
+        });
+        for (const backend of ['codex', 'agy'] as const) {
+            assert.deepEqual(roleConfigFor(backend), {
+                author: backend, spec_reviewer: backend, implementer: backend, reviewer: backend, qa: backend, cold_reviewers: [backend],
+            });
+        }
+        assert.deepEqual(roleConfigFor('agy-codex'), {
+            author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'agy', qa: 'agy', cold_reviewers: ['codex'],
+        });
         const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./src/orchestrator/policy.ts');"], {
             cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CANON_PROVIDER: 'bogus' },
         });
@@ -775,27 +784,26 @@ for (const tier of ['mini', 'full'] as const) {
 }
 
 void test('Gemini provider uses the literal cross-family preset', async () => {
-    const { parseProvider, roleAssignmentFor } = await import('../src/orchestrator/policy.js');
+    const { parseProvider, roleConfigFor } = await import('../src/orchestrator/policy.js');
     assert.equal(parseProvider('gemini'), 'gemini');
-    const assignment = roleAssignmentFor('gemini');
+    const assignment = roleConfigFor('gemini');
     assert.deepEqual(assignment, {
         author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
-        reviewer: 'claude', cold_reviewer: 'agy', qa: 'claude',
+        reviewer: 'claude', cold_reviewers: ['claude', 'agy'], qa: 'claude',
     });
     assert.deepEqual(requiredAgentBackends(assignment), ['claude', 'agy']);
-    assert.equal(providerRunsColdLens('gemini'), true);
-    assert.equal(providerRunsColdLens('mixed'), true);
-    assert.equal(providerRunsColdLens('claude'), false);
 });
 
 void test('Gemini matrix resolves every phase and size independently of Codex effort', () => {
     const sizes = ['XS', 'S', 'M', 'L', 'XL'] as const;
+    const author = ['gemini-helium-medium', 'gemini-helium-medium', 'gemini-4-neon-medium', 'gemini-4-neon-medium', 'gemini-4-neon-high'];
     const expected = {
+        spec: author, plan: author, qa: Array<string>(5).fill('gemini-helium-medium'),
         spec_review: ['gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high'],
         implement: ['gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high'],
         code_review: ['gemini-helium-high', 'gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high', 'gemini-4-neon-high'],
     };
-    for (const phase of ['spec_review', 'implement', 'code_review'] as const) {
+    for (const phase of ['spec', 'plan', 'qa', 'spec_review', 'implement', 'code_review'] as const) {
         for (const [index, task_size] of sizes.entries()) {
             const model = expected[phase][index];
             const effort = model.split('-').at(-1);
@@ -806,21 +814,40 @@ void test('Gemini matrix resolves every phase and size independently of Codex ef
             }).agy(phase), { model, effort });
         }
         assert.deepEqual(getPipelinePolicy([{ task_size: 'M', delicate: true }], TEST_CONFIG).agy(phase),
-            { model: 'gemini-4-neon-high', effort: 'high' });
+            phase === 'qa' ? { model: 'gemini-helium-medium', effort: 'medium' } : { model: 'gemini-4-neon-high', effort: 'high' });
     }
-    assert.deepEqual(agyResolvableModels(TEST_CONFIG), [
+    const gemini = agyResolvableModels(TEST_CONFIG, agyReachablePhases(roleConfigFor('gemini')));
+    assert.deepEqual(gemini, [
         { model: 'gemini-4-neon-high', tier: 'strong' },
         { model: 'gemini-helium-high', tier: 'light' },
         { model: 'gemini-helium-medium', tier: 'light' },
     ]);
+    for (const provider of ['agy', 'agy-codex'] as const) {
+        assert.deepEqual(agyResolvableModels(TEST_CONFIG, agyReachablePhases(roleConfigFor(provider))),
+            [gemini[0], { model: 'gemini-4-neon-medium', tier: 'strong' }, ...gemini.slice(1)]);
+    }
     for (const invalid of ['', ' ', 'gemini-', 'Gemini-4-neon', ' gemini-4-neon', 'gemini-4-neon ', 'claude-opus-5-5', 42]) {
         assert.equal(isGeminiFamily(invalid), false, JSON.stringify(invalid));
     }
     assert.equal(isGeminiFamily('gemini-4-neon'), true);
 });
 
-void test('code-review cold backends include Claude and the provider-specific external lens', () => {
-    assert.deepEqual(codeReviewColdBackends('mixed'), ['claude', 'codex']);
-    assert.deepEqual(codeReviewColdBackends('gemini'), ['claude', 'agy']);
-    assert.deepEqual(codeReviewColdBackends('claude'), ['claude']);
+void test('existing presets retain their ordered cold reviewers', () => {
+    assert.deepEqual(roleConfigFor('mixed').cold_reviewers, ['claude', 'codex']);
+    assert.deepEqual(roleConfigFor('gemini').cold_reviewers, ['claude', 'agy']);
+    assert.deepEqual(roleConfigFor('claude').cold_reviewers, ['claude']);
+});
+
+void test('Codex spec, plan and QA cells select the expected models and effort', () => {
+    for (const task_size of ['XS', 'S', 'M', 'L', 'XL'] as const) {
+        for (const delicate of [false, true]) {
+            const policy = getPipelinePolicy([{ task_size, delicate }], TEST_CONFIG);
+            const strong = delicate || task_size === 'M' || task_size === 'L' || task_size === 'XL';
+            const model = strong ? TEST_CONFIG.codexModelFull : TEST_CONFIG.codexModelMini;
+            const effort = delicate || task_size === 'XL' ? 'high' : 'medium';
+            assert.deepEqual(policy.codex('spec'), { model, effort });
+            assert.deepEqual(policy.codex('plan'), { model, effort });
+            assert.deepEqual(policy.codex('qa'), { model: TEST_CONFIG.codexModelMini, effort: 'medium' });
+        }
+    }
 });

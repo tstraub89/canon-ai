@@ -1,4 +1,4 @@
-import type { AgentBackendId } from '../../lib/pipeline-policy.js';
+import type { AgentBackendId, ClaudePhase } from '../../lib/pipeline-policy.js';
 import type { ImplementAttempt } from '../types.js';
 
 // Non-interactive session failures propagate to main's durable park boundary.
@@ -9,6 +9,7 @@ export class AgentSessionError extends Error {
     readonly exitCode: number | null;
     readonly signal: NodeJS.Signals | null;
     readonly reason: string;
+    readonly recovery?: string;
     readonly failureMessage: string | null;
     readonly sessionId: string | null;
     readonly implementAttempt: ImplementAttempt | undefined;
@@ -19,6 +20,7 @@ export class AgentSessionError extends Error {
         agent: AgentSessionError['agent'];
         kind: AgentSessionError['kind'];
         reason: string;
+        recovery?: string;
         failureMessage?: string | null;
         exitCode?: number | null;
         signal?: NodeJS.Signals | null;
@@ -28,6 +30,7 @@ export class AgentSessionError extends Error {
         this.agent = options.agent;
         this.kind = options.kind;
         this.reason = options.reason;
+        this.recovery = options.recovery;
         this.failureMessage = options.failureMessage ?? null;
         this.sessionId = options.sessionId ?? null;
         this.implementAttempt = options.implementAttempt;
@@ -45,7 +48,7 @@ export function endSentence(text: string): string {
 }
 
 export function usageLimitError(
-    phase: 'implement' | 'spec_review', message: string, sessionId: string | null, implementAttempt?: ImplementAttempt,
+    phase: ClaudePhase, message: string, sessionId: string | null, implementAttempt?: ImplementAttempt,
 ): AgentSessionError {
     return new AgentSessionError({
         agent: 'codex',

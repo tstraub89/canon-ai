@@ -1,8 +1,8 @@
-import { roleBackendId, type AgentRole, type AgentBackendId, type PipelinePhase, type RoleAssignment } from '../../lib/pipeline-policy.js';
+import { roleBackendId, type AgentRole, type PrimaryAgentRole, type AgentBackendId, type PipelinePhase, type RoleConfig } from '../../lib/pipeline-policy.js';
 import type { SessionHealth, TaskContext } from '../types.js';
-import { claudeBackend } from './claude.js';
-import { codexBackend } from './codex.js';
-import { agyBackend } from './agy.js';
+import { claudeBackend, claudePromptArg } from './claude.js';
+import { codexBackend, codexPromptArg } from './codex.js';
+import { agyBackend, agyPromptArg } from './agy.js';
 import type { ColdReviewRange } from '../prompts/index.js';
 
 export type AgentMetricsContext = { taskId: string; phase: string; iteration?: number; activeCwd?: string };
@@ -17,6 +17,7 @@ export type AgentRunRequest = {
     cwd?: string;
     wrapForResume?: boolean;
     headlessMode?: 'lens';
+    metricAgent?: `${AgentBackendId}:${string}`;
     /** False stops a Claude resume miss without a fresh attempt. Other backends do not fall back. */
     freshOnResumeMiss?: boolean;
 };
@@ -38,7 +39,7 @@ export type ColdReviewRequest = {
     baseBranch: string;
     range?: ColdReviewRange;
     prompt?: string;
-    metricAgent?: `claude:${string}`;
+    metricAgent?: `${AgentBackendId}:${string}`;
     cwd: string;
     metricsContext?: AgentMetricsContext;
 };
@@ -72,6 +73,17 @@ const BACKENDS: Record<AgentBackendId, AgentBackend> = {
 export function agentBackendById(id: AgentBackendId): AgentBackend {
     return BACKENDS[id];
 }
-export function agentBackendFor(role: AgentRole, assignment: RoleAssignment): AgentBackend {
-    return agentBackendById(roleBackendId(role, assignment));
+export function agentBackendFor(role: PrimaryAgentRole, roles: RoleConfig): AgentBackend {
+    return agentBackendById(roleBackendId(role, roles));
+}
+
+export function promptArgFor(
+    id: AgentBackendId, prompt: string,
+    options: Pick<AgentRunRequest, 'interactive' | 'resumeId' | 'wrapForResume' | 'headlessMode'>,
+): string {
+    switch (id) {
+        case 'claude': return claudePromptArg(prompt, options);
+        case 'codex': return codexPromptArg(prompt, options);
+        case 'agy': return agyPromptArg(prompt, options);
+    }
 }

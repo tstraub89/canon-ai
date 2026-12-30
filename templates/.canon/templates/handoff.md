@@ -30,7 +30,7 @@ The authoritative provenance stamp for this task lives in `status.json.canon`. R
 | Claude Code | `status.json.canon.claude_code` |
 | Canon version | `status.json.canon.canon_version` |
 
-The Codex CLI row applies in mixed mode. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+Each CLI version row applies when that tool holds any role for the task. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
 
 ## Intent & Rationale
 

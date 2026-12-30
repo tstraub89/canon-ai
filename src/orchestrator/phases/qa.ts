@@ -1,4 +1,5 @@
-import { roleAssignmentFor } from '../policy.js';
+import { usageLimitError } from '../agents/errors.js';
+import { rolesOf } from '../policy.js';
 import { requireDocsFreshnessConfig, resolveDocsFreshness } from '../docs-freshness.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,9 +33,9 @@ export async function runQaPhase(
     const taskIds = tasks.map(t => t.taskId);
 
     verifyBranch(taskIds);
-    info(`Phase: qa (Claude writes QA${state.isBundle ? ' for bundle' : ''})`);
+    const backend = agentBackendFor('qa', rolesOf(state));
+    info(`Phase: qa (${backend.displayName} writes QA${state.isBundle ? ' for bundle' : ''})`);
     for (const t of tasks) taskPhase(t.taskId, 'qa', 'in_progress');
-    const backend = agentBackendFor('qa', roleAssignmentFor(state.provider));
     const activeCwd = getActiveCwd(taskIds);
     const result = await backend.run({ role: 'qa', phase: 'qa', tasks, prompt: promptQa(state, resolvedPrTemplate, resolveQaDocsFreshness(taskIds, activeCwd)), interactive: interactive, resumeId: null, metricsContext: {
         taskId: taskIds.join('+'),
@@ -44,8 +45,11 @@ export async function runQaPhase(
             ?? 0,
         activeCwd,
     }, cwd: activeCwd });
+    if (result.usageLimit && result.failureMessage && !taskIds.every(id => readStatus(id).phases.qa?.status === 'done')) {
+        throw usageLimitError('qa', result.failureMessage, result.sessionId);
+    }
 
-    if (!state.isBundle && (result.text || result.capturedStdout)) {
+    if (result.exitCode === 0 && !state.isBundle && (result.text || result.capturedStdout)) {
         const taskId = taskIds[0];
         // Use the active cwd so the salvage write lands in the same tree Claude wrote to.
         const donePath = path.join(activeCwd, 'tasks', taskId, 'done.md');
@@ -72,5 +76,5 @@ export async function runQaPhase(
         }
     }
 
-    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };
 }

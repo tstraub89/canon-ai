@@ -13,25 +13,25 @@ For interactive operator sessions (any coding agent). Headless pipeline sessions
 
 | Agent | Primary Role | Writes | Reviews |
 |---|---|---|---|
-| Claude | Architect, code reviewer, QA | Specs, plans, code reviews, QA summaries | Code |
-| Codex (mixed mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
-| Gemini via agy (gemini mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
-| Human | Product owner, final arbiter | Product decisions, priorities | Specs, previews, test plans |
+| Configured author | Architect and planner | Specs and plans | Code |
+| Configured spec reviewer | Independent spec review | Spec review findings and verdict | Specs |
+| Configured implementer | Implementation | Code and handoffs | Specs |
+| Configured reviewer | Anchored review and synthesis | Code review findings and verdict | Implementation |
+| Configured QA | Completion and human test plan | QA summaries | Implementation |
+| Human | Product owner and final arbiter | Product decisions and priorities | Specs, previews and test plans |
 
-In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See [Gemini settings](pipeline-orchestrator.md#gemini-settings) for model defaults, configuration and permissions.
-
-In `claude` mode (`CANON_PROVIDER=claude`) every role runs on Claude Code, and code review uses two Claude lenses; see `docs/pipeline-orchestrator.md` §"Provider Selection".
+`mixed` uses Claude and Codex. `gemini` uses Claude and Gemini. `claude`, `codex` and `agy` use one backend. `agy-codex` uses Gemini for author, reviewer and QA, with Codex for spec review, implementation and the cold lens. The main checkout's .canon/config.json `roles` section can override any role, including the cold lens list. [Provider Selection](pipeline-orchestrator.md#provider-selection)
 
 ## Shared Norms
 
-- Cross-review: no agent reviews its own output. In mixed mode, Claude writes specs and Codex reviews them; Codex writes code and Claude reviews it. Gemini mode gives Gemini the same cross-review roles. In `claude` mode separate Claude sessions hold each side.
+- **Cross-review.** Each review boundary uses independent sessions. Configured cold lenses review without spec context.
 - Communication: lead with the finding, surface real disagreement, and make risks and tradeoffs visible to the human. Tone is project taste; honest signal is canon discipline.
 
 ## Workflow
 
 canon-ai runs a phase pipeline: `spec -> spec_review -> plan -> implement -> code_review -> qa -> human_review`.
 
-- Fast tier collapses spec and plan into one Claude session.
+- Fast tier collapses spec and plan into one author session.
 - Full tier keeps spec, review, plan, implement, code review, and QA separate.
 - `canon task phase` and `canon task accept` manage task state; prefer them over hand-editing `status.json`.
 - `canon run` drives the pipeline, `canon watch` observes detached runs, and `canon stop` terminates them when needed.

@@ -998,10 +998,73 @@ void test('checkAndRoute still auto-advances a clean-exit spec_review from its f
     });
 });
 
-void test('crashed-review park is spec_review-only and code_review recovery remains unchanged', () => {
+void test('a crashed code_review foreman cannot advance from a prior verdict', () => {
+    withTempDir('code-review-crash-park-', dir => {
+        const tasksRoot = path.join(dir, 'tasks');
+        const taskId = 'task-crash';
+        writeReviewRecoveryTask(tasksRoot, taskId, 'code_review', 'in_progress', 'changes_requested', {
+            current: 1,
+            total: 2,
+            changesRequested: 1,
+        });
+        const result = runNodeInline([
+            "import { checkAndRoute, setLastCodexExitStatusForTest } from './src/orchestrator/main.ts';",
+            'setLastCodexExitStatusForTest(1);',
+            `await checkAndRoute('code_review', [${JSON.stringify(taskId)}]);`,
+        ].join('\n'), {
+            ...process.env,
+            CANON_TASKS_DIR_OVERRIDE: tasksRoot,
+        });
+        assert.equal(result.status, 2, result.stderr);
+        const updated = JSON.parse(fs.readFileSync(path.join(tasksRoot, taskId, 'status.json'), 'utf8')) as StatusJson;
+        assert.equal(updated.phases.code_review?.status, 'blocked');
+        assert.equal(updated.phases.code_review?.iterations_current_loop, 1);
+        assert.equal(updated.phases.code_review?.iterations_total, 2);
+        assert.equal(updated.phases.code_review?.changes_requested_total, 1);
+    });
+});
+
+for (const backend of ['codex', 'agy'] as const) {
+    void test(`a crashed ${backend} foreman parks all bundle members and clears only reviewer continuity`, () => {
+        withTempDir('bundle-foreman-crash-', dir => {
+            const tasksRoot = path.join(dir, 'tasks');
+            const ids = ['bundle-a', 'bundle-b'];
+            const counters = { current: 1, total: 2, changesRequested: 1 };
+            for (const id of ids) {
+                writeReviewRecoveryTask(tasksRoot, id, 'code_review', 'in_progress', 'changes_requested', counters);
+                const status = JSON.parse(fs.readFileSync(path.join(tasksRoot, id, 'status.json'), 'utf8')) as StatusJson;
+                status.sessions = { reviewer: 'stale', implementer: 'keep' };
+                status.session_backends = { reviewer: backend, implementer: 'codex' };
+                writeTaskStatus(tasksRoot, id, status);
+            }
+            const result = runNodeInline([
+                "import { checkAndRoute, setLastCodexExitStatusForTest } from './src/orchestrator/main.ts';",
+                `setLastCodexExitStatusForTest(7, ${JSON.stringify(backend)}, 'foreman test diagnostic');`,
+                `await checkAndRoute('code_review', ${JSON.stringify(ids)});`,
+            ].join('\n'), { ...process.env, CANON_TASKS_DIR_OVERRIDE: tasksRoot });
+            assert.equal(result.status, 2, result.stderr);
+            assert.doesNotMatch(result.stderr, /Auto-advanced|Attempting one-shot retry/);
+            for (const id of ids) {
+                const status = JSON.parse(fs.readFileSync(path.join(tasksRoot, id, 'status.json'), 'utf8')) as StatusJson;
+                assert.equal(status.phases.code_review?.status, 'blocked');
+                assert.equal(status.phases.code_review?.iterations, 1);
+                assert.equal(status.phases.code_review?.iterations_current_loop, 1);
+                assert.equal(status.phases.code_review?.iterations_total, 2);
+                assert.equal(status.phases.code_review?.changes_requested_total, 1);
+                assert.match(status.escalations?.at(-1)?.reason ?? '', /status 7.*foreman test diagnostic.*canon run bundle-a bundle-b/);
+                assert.deepEqual(status.sessions, { implementer: 'keep' });
+                assert.deepEqual(status.session_backends, { implementer: 'codex' });
+            }
+        });
+    });
+}
+
+void test('both review phases park on crashes and code_review still recovers after clean exits', () => {
     assert.equal(shouldParkCrashedReview('spec_review', 1), true);
     assert.equal(shouldParkCrashedReview('spec_review', 0), false);
-    for (const phase of ['code_review', 'plan', 'implement', 'qa'] as const) {
+    assert.equal(shouldParkCrashedReview('code_review', 1), true);
+    assert.equal(shouldParkCrashedReview('code_review', 0), false);
+    for (const phase of ['plan', 'implement', 'qa'] as const) {
         assert.equal(shouldParkCrashedReview(phase, 1), false);
     }
 

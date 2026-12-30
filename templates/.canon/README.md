@@ -30,20 +30,23 @@ diff .canon/templates/spec.md tasks/_templates/spec.md
 
 Real checks should live in project scripts such as `package.json` commands (or
 the local equivalent), not in canon-side policy modules.
-In mixed mode, headless Codex runs, fresh or resumed, use the workspace-write sandbox
+Ordinary headless Codex sessions use the workspace-write sandbox
 (writes confined to the worktree and temp directories; network off unless your Codex config enables it)
 — appropriate for the checks an `implement` phase typically runs (lint,
-type-check, unit tests, build). In `claude` mode these checks run in Claude
-sessions without that sandbox. On Linux, network off also blocks Unix-domain
+type-check, unit tests, build). Other backends follow their own permissions. On Linux, network off also blocks Unix-domain
 sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail
 with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in
-`~/.codex/config.toml` to fix this; that also enables network access. The
-`codex exec review` cold-review lens has no sandbox override and follows your
-own Codex sandbox settings.
+`~/.codex/config.toml` to fix this; that also enables network access. Codex lenses use a read-only sandbox, including the `codex exec review` cold lens.
+
+## Provider presets and review lenses
+
+Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The last three default to zero-Claude operation. The optional main-checkout `roles` section overrides `author`, `spec_reviewer`, `implementer`, `reviewer` and `qa` with `claude`, `codex` or `agy`. Use an ordered list of unique backend IDs for `cold_reviewers`. An empty list leaves the anchored lens on the reviewer's backend. Canon resolves this `RoleConfig` on each run. [Provider Selection](../docs/pipeline-orchestrator.md#provider-selection)
+
+Claude lenses deny `Edit`, `Write` and `NotebookEdit` and use prompt restrictions for Bash. Codex lenses use a read-only sandbox. Gemini lenses use the prompt and your saved settings.
 
 ## Gemini runs
 
-In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Headless runs pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. The cold lens is read-only by prompt only. Every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) remains yours. Keep canon, git and the project's test commands allowed.
+Gemini roles use the Antigravity CLI (`agy`). Headless runs pin the model and pass `--dangerously-skip-permissions` and `--mode accept-edits`. There is no enforced sandbox. Gemini lenses rely on the read-only prompt. Every other saved agy setting (sandbox, agent, MCP servers, plugins and deny rules) remains yours. Keep canon, git and the project's test commands allowed.
 
 Interactive agy requires a terminal on stdin and stdout and uses your saved permission and mode. Check the model agy shows because it can fall back to another model. Doctor checks the model catalog. Sign in once in an interactive `agy` session. Gemini code-review diff ranges end at the reviewed head SHA.
 
@@ -58,10 +61,10 @@ optional `ship.merge_method` field selects `squash`, `rebase`, or `merge` for
 configured method against the repository's allowed methods when an open PR exists.
 The optional `codex` section sets `models.mini`/`models.full` and per-size
 `implement_effort`; only the main checkout's copy is read, at startup and each
-Codex resolution. Plain `--ship` and Gemini runs skip it. See "Codex settings" in
+Codex resolution. Startup and doctor check it when Codex holds a role or agy holds none. Plain `--ship` skips it. See "Codex settings" in
 `docs/pipeline-orchestrator.md` for precedence and validation.
 
-Gemini validates the optional `agy` section in the main checkout. Defaults are `gemini-helium` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
+Canon validates the optional `agy` section in the main checkout when Gemini holds any role. Defaults are `gemini-helium` (light) and `gemini-4-neon` (strong). Nonblank `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` override `agy.models.light` and `agy.models.strong`. Use `gemini-` families. Canon appends the effort.
 
 The optional `code_review.test_findings` setting accepts `"block"` (default) or
 `"carry"`; delicate runs stay strict. See "Code review settings" in
@@ -76,6 +79,7 @@ in every provider.
     "flag_only": ["AGENTS.md"]
   },
   "ship": { "merge_method": "rebase" },
+  "roles": { "cold_reviewers": ["codex"] },
   "codex": { "implement_effort": { "S": "medium" } },
   "agy": { "models": { "strong": "gemini-helium" } },
   "code_review": { "test_findings": "block" }

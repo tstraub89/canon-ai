@@ -39,7 +39,7 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | State I/O and session storage | `src/orchestrator/state.ts` | `status.json`, backend-tagged session writes/clears and use-time compatibility, derived status, task/worktree path helpers; exports `validateStatus`, `readStatusFromPath`, and the `--reroute` admission predicate `isRerouteAdmitted` |
 | Shared run-context resolver | `src/orchestrator/run-context.ts` | Orphan-tolerant task-dir lookup, EPERM-tolerant PID probe, `gatherRunContext()` — consumed by `watch`, `doctor`, `stop`; injectable seams for tests |
 | Git plumbing and porcelain parsing | `src/orchestrator/git.ts` | Branch helpers, commits, porcelain parsers |
-| Docs-freshness config | `src/orchestrator/docs-freshness.ts` | Project config loader/validator (also `ship.merge_method` and the main-checkout `codex`, `agy` and `code_review` sections), pure set resolver, dot-aware glob matcher |
+| Docs-freshness config | `src/orchestrator/docs-freshness.ts` | Project config loader/validator (also `ship.merge_method`, the main-checkout `codex`, `agy` and `code_review` sections, and the optional `roles` section via `parseRolesSection` / `loadRolesSection`), pure set resolver, dot-aware glob matcher |
 | Worktree management | `src/orchestrator/worktree.ts` | Worktree lifecycle, cleanup/detect helpers, `findExistingWorktreeForBranch`, and pipeline file registries |
 | Validation gates and diff checks | `src/orchestrator/validation.ts` | Handoff validation, diff cross-checks, done.md salvage helpers |
 | `canon watch` command | `src/cli/commands/watch.ts` | Blocking observer for detached runs — attach-time + idle classification, `--until`, `--timeout`, `--follow` |
@@ -52,7 +52,7 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | CLI command registry | `src/cli/registry.ts` | Side-effect-free command declarations and global flags |
 | CLI argument declarations | `src/lib/cli-args.ts` | Argument declarations, help/unknown pre-scan, and shared message builders |
 | Canon-managed template sync | `scripts/sync-canon-templates.mjs` | Root → `templates/` sync command; `--stage` re-stages changed templates files |
-| Pure routing policy (tier, sizing, model/effort, loop caps) | `src/lib/pipeline-policy.ts` | Side-effect-free provider presets, model cells and budgets; table-driven; tested in isolation |
+| Pure routing policy (tier, sizing, model/effort, loop caps) | `src/lib/pipeline-policy.ts` | Side-effect-free provider presets (`PROVIDERS`, `ROLE_CONFIGS`, `RoleConfig`), model cells and budgets; table-driven; tested in isolation |
 | Project root / tasks dir resolution | `src/lib/project-root.ts` | `resolveProjectRoot()`, `tasksDir()`, `templatesDir()`, `isValidTaskId()`, `isTaskEntry()`; side-effect-free, no task/orchestrator imports |
 | Task management helper (status.json updates, phase transitions) | `src/task/index.ts` | `taskCmd()` implementation; `src/cli/commands/task.ts` is the thin CLI wrapper |
 | `canon run` CLI dispatch wrapper | `src/cli/commands/run-task.ts` | Spawns the compiled `dist/orchestrator/run-task.js` via `spawnSync`; the installed-package entry point for `canon run` |
@@ -75,7 +75,7 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | Type definitions | `src/orchestrator/types.ts` | `Phase`, `PhaseStatus`, `Verdict`, `PHASE_ORDER`, `StatusJson`, `CliArgs` |
 | Environment constants | `src/orchestrator/env.ts` | `REPO_ROOT` from `src/lib/project-root.ts`, `WORKTREES_ROOT`, shared environment helpers, and legacy warnings |
 | Init dependency checks | `src/cli/deps.ts` | Computes required binaries at check time from the provider setting or explicit provider |
-| Policy config wrappers | `src/orchestrator/policy.ts` | Sole provider-setting resolver; validates task/bundle pins; merges env > main-checkout Codex and agy config > defaults on the corresponding backend paths; model and size getters wrapping `src/lib/pipeline-policy.ts` |
+| Policy config wrappers | `src/orchestrator/policy.ts` | Sole provider-setting resolver; validates task/bundle pins; `resolveTaskRoles` / `resolveBundleRoles` overlay the main-checkout `.canon/config.json` `roles` section onto the preset's `RoleConfig`; merges env > main-checkout Codex and agy config > defaults on the corresponding backend paths; model and size getters wrapping `src/lib/pipeline-policy.ts` |
 | Task context extractors | `src/orchestrator/context.ts` | `extractAffectedFiles()`, `extractAcSummary()`, `extractValidationChecks()` — feeds prompt builders |
 | Blast-radius map | `src/orchestrator/blast-radius.ts` | `buildBlastRadiusBlock()` — referrers of Affected Files and spec-named identifiers for implement prompts (git grep, fail-open) |
 | Relevant pitfalls and lessons | `src/orchestrator/pitfalls.ts` | `buildRelevantPitfalls()` — selects matching pitfalls, Trigger Table sections, and lessons for implement prompts; a Known Pitfalls section with no `###` entries is included whole (minus blockquotes and index tables) regardless of Affected Files; output capped at `PITFALLS_BYTE_CAP` (24 KiB) |
@@ -88,7 +88,7 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 | Header-only table merge | `src/lib/markdown-table.ts` | `mergeHeaderOnly`; used by `canon upgrade` and `metrics.ts` to widen older metrics headers |
 | done.md Follow-ups parser | `src/orchestrator/followups.ts` | Parses and classifies `## Follow-ups`; used by the QA phase gate and `--ship` listing |
 | Prompt rendering | `src/orchestrator/prompts/render.ts` | Mustache rendering with LLM-safe escape-disable; consumed by `src/orchestrator/prompts/index.ts` |
-| Prompt startup constants | `src/orchestrator/prompts/helpers.ts` | Startup and headless strings for Claude, Codex and agy, `implementationStartup(provider)`, `PHASE_ARTIFACT_COMPLETION`, `toResumePrompt()`, `makePromptArgSafe()` (NUL-byte escaping for prompt args) |
+| Prompt startup constants | `src/orchestrator/prompts/helpers.ts` | Startup and headless strings for Claude, Codex and agy, `startupFor(backend)`, `PHASE_ARTIFACT_COMPLETION`, `toResumePrompt()`, `makePromptArgSafe()` (NUL-byte escaping for prompt args) |
 | Agent stream handler | `src/orchestrator/agents/stream.ts` | Child process stdout/stderr muxer with stall detection and graceful kill; shared by `claude.ts`, `codex.ts` and `agy.ts` |
 | Scaffold destination safety | `src/lib/scaffold-paths.ts` | Rejects symlinks in init/upgrade destination paths before writes, including dangling links and parent directories |
 | Telemetry writer | `src/orchestrator/metrics.ts` | Per-task metrics fragment (duration, tokens, effort, session health); widens stale headers on the next row write |

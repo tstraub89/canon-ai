@@ -1,4 +1,5 @@
-import { requiredAgentBackends, roleAssignmentFor, resolveProviderSetting, type Provider, type AgentBackendId } from '../orchestrator/policy.js';
+import { resolveProjectRoot } from '../lib/project-root.js';
+import { requiredAgentBackends, resolveProviderRoles, resolveProviderSetting, type Provider, type AgentBackendId, type RoleConfig } from '../orchestrator/policy.js';
 import { spawnSync } from 'node:child_process';
 
 interface Dep {
@@ -12,9 +13,9 @@ export const INSTALL_HINTS: Record<AgentBackendId, string> = {
     agy: 'Install the Antigravity CLI (agy) from Google, then sign in once with an interactive `agy` session.',
 };
 
-function hardDeps(provider: Provider): Dep[] { return [
+function hardDeps(roles: RoleConfig): Dep[] { return [
     { cmd: 'git', installHint: 'https://git-scm.com/downloads' },
-    ...requiredAgentBackends(roleAssignmentFor(provider)).map(cmd => ({ cmd, installHint: INSTALL_HINTS[cmd] })),
+    ...requiredAgentBackends(roles).map(cmd => ({ cmd, installHint: INSTALL_HINTS[cmd] })),
 ]; }
 
 const SOFT_DEPS: Dep[] = [
@@ -26,9 +27,9 @@ export function isAvailable(cmd: string): boolean {
     return result.status === 0;
 }
 
-export function checkDeps(available: (cmd: string) => boolean = isAvailable, provider?: Provider): void {
-    let resolved: Provider;
-    try { resolved = provider ?? resolveProviderSetting(); }
+export function checkDeps(available: (cmd: string) => boolean = isAvailable, provider?: Provider, root = resolveProjectRoot()): void {
+    let resolved: RoleConfig;
+    try { resolved = resolveProviderRoles(provider ?? resolveProviderSetting(), root); }
     catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
     const missing = hardDeps(resolved).filter(d => !available(d.cmd));
     if (missing.length > 0) {

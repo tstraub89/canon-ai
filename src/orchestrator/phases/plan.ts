@@ -1,11 +1,12 @@
+import { usageLimitError } from '../agents/errors.js';
 import { lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
-import { roleAssignmentFor } from '../policy.js';
+import { rolesOf } from '../policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { info, warn } from '../cli.js';
 import { agentBackendFor } from '../agents/backend.js';
-import { autoBlockPhase, taskDirFor } from '../state.js';
+import { readStatus, autoBlockPhase, taskDirFor } from '../state.js';
 import { getActiveCwd } from '../worktree.js';
 import type { PipelineState, PhaseRunResult } from '../types.js';
 import { promptPlan } from '../prompts/index.js';
@@ -30,9 +31,9 @@ export async function runPlanPhase(
     }
 
 
-    info(`Phase: plan (Claude writes plan${state.isBundle ? 's' : ''})`);
+    const backend = agentBackendFor('author', rolesOf(state));
+    info(`Phase: plan (${backend.displayName} writes plan${state.isBundle ? 's' : ''})`);
     for (const t of tasks) taskPhase(t.taskId, 'plan', 'in_progress');
-    const backend = agentBackendFor('author', roleAssignmentFor(state.provider));
     const activeCwd = getActiveCwd(taskIds);
     const result = await backend.run({ role: 'author', phase: 'plan', tasks, prompt: promptPlan(state), interactive: interactive, resumeId: null, metricsContext: {
         taskId: taskIds.join('+'),
@@ -42,14 +43,19 @@ export async function runPlanPhase(
             ?? 0,
         activeCwd,
     }, cwd: activeCwd });
-    for (const t of tasks) {
-        const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
-        let planContent: string | null = null;
-        try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }
-        if (isTemplateUnfilled(planContent)) {
-            warn(`[${t.taskId}] plan.md is still the template after plan phase — sub-agent did not write it. Resetting to pending for retry.`);
-            taskPhase(t.taskId, 'plan', 'pending');
+    if (result.usageLimit && result.failureMessage && !taskIds.every(id => readStatus(id).phases.plan?.status === 'done')) {
+        throw usageLimitError('plan', result.failureMessage, result.sessionId);
+    }
+    if (result.exitCode === 0) {
+        for (const t of tasks) {
+            const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
+            let planContent: string | null = null;
+            try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }
+            if (isTemplateUnfilled(planContent)) {
+                warn(`[${t.taskId}] plan.md is still the template after plan phase — sub-agent did not write it. Resetting to pending for retry.`);
+                taskPhase(t.taskId, 'plan', 'pending');
+            }
         }
     }
-    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };
 }
