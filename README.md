@@ -191,7 +191,7 @@ canon task new my-first-feature "Short description"
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your environment. It checks Node and git, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the configured provider, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
+Run `canon doctor` after install to verify your environment. It checks Node and git, Claude Code's version when required, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the configured provider, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
 
 ### Discovery nudge (recommended)
 

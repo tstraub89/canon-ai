@@ -120,6 +120,7 @@ void test('skill mirror drift is planned and a missing source is an error', () =
         syncCanonTemplates.applySync(root);
         assert.equal(fs.readFileSync(path.join(root, '.claude/skills/canon-init/write-guide.md'), 'utf8'), 'placeholder\n');
         fs.rmSync(path.join(root, '.agents/skills/canon-sweep/SKILL.md'));
+        fs.rmSync(path.join(root, 'templates/.agents/skills/canon-sweep/SKILL.md'));
         assert.ok(syncCanonTemplates.findSyncErrors(root).some(error => /no source, no mirror/.test(error) && error.includes('.agents/skills/canon-sweep/SKILL.md')));
     });
 });
@@ -309,6 +310,7 @@ void test('--stage stages generated Claude skill mirrors and both skill template
         git(['add', '.agents/skills/canon-spec/SKILL.md']);
         const result = spawnSync(process.execPath, ['--import', tsxLoader, scriptPath, '--stage'], { cwd: root, encoding: 'utf8' });
         assert.equal(result.status, 0, result.stderr ?? result.stdout);
+        assert.match(result.stderr ?? '', /\[mirror\] regenerated \.claude\/skills\/canon-spec\/SKILL\.md from \.agents\/skills\/canon-spec\/SKILL\.md/);
         const staged = git(['diff', '--cached', '--name-only']).split('\n');
         for (const rel of ['.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.ok(staged.includes(rel), rel);
         for (const rel of ['.agents/skills/canon-spec/SKILL.md', '.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.equal(fs.readFileSync(path.join(root, rel), 'utf8'), 'v2\n');

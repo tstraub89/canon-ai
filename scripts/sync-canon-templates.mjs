@@ -221,7 +221,9 @@ function buildSyncPlan(repoRoot) {
             // and its mirror without updating CANON_OWNED) slipped past
             // the gate.
             if (agentMirror) {
-                errors.push(`[wholesale] canon-managed source ${canonicalRel} is missing (no source, no mirror — likely deleted without removing from CANON_OWNED)`);
+                // The .agents entry owns this source and already reports its
+                // absence. Don't emit a second, mirror-shaped error here.
+                continue;
             } else if (existsSync(targetPath)) {
                 errors.push(`[wholesale] ${targetRel} exists but source ${relPath} is missing — cannot sync`);
             } else {
@@ -393,7 +395,7 @@ function buildSyncPlan(repoRoot) {
 }
 
 function describePlanEntry(entry) {
-    if (entry.kind === 'skill-mirror') return `[mirror] ${entry.targetRel} differs from ${entry.sourceRel}`;
+    if (entry.kind === 'skill-mirror') return `[mirror] ${entry.targetRel} differs from ${entry.sourceRel} — edit ${entry.sourceRel}; the mirror is generated`;
     if (entry.kind === 'wholesale') {
         return `[wholesale] ${entry.targetRel} differs from ${entry.sourceRel}`;
     }
@@ -462,7 +464,7 @@ export function main(argv = process.argv.slice(2)) {
         console.log([
             'Usage: sync-canon-templates [--apply] [--check] [--stage]',
             '',
-            '  --apply   Sync root canon-managed content to templates/ (default).',
+            '  --apply   Sync canon-managed content to templates/ and skill mirrors (default).',
             '  --check   Report drift without writing files.',
             '  --stage   Sync, then stage changed skill mirrors and templates/ files with git add.',
         ].join('\n'));
@@ -490,6 +492,11 @@ export function main(argv = process.argv.slice(2)) {
     const { plan, errors } = buildSyncPlan(repoRoot);
     for (const message of errors) console.error(message);
     const changed = applyPlanToDisk(repoRoot, plan);
+    for (const entry of plan) {
+        if (entry.kind === 'skill-mirror') {
+            console.error(`[mirror] regenerated ${entry.targetRel} from ${entry.sourceRel}`);
+        }
+    }
 
     if (args.has('--stage')) {
         stageChangedFiles(repoRoot, changed);

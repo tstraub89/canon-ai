@@ -1319,6 +1319,7 @@ void test('checkCanonDiscoveryNudge follows the files each agent loads', () => {
         { agents: null, claude: 'canon setup', status: 'pass', target: '' },
         { agents: null, claude: 'Project instructions.', status: 'warn', target: 'CLAUDE.md' },
         { agents: 'canon setup', claude: '  @AGENTS.md  \n\n## Local\nNotes.\n', status: 'pass', target: '' },
+        { agents: 'Agent instructions.', claude: '  @AGENTS.md  \ncanon setup\n', status: 'pass', target: '' },
         { agents: 'Agent instructions.', claude: '  @AGENTS.md  \n\n## Local\nNotes.\n', status: 'warn', target: 'AGENTS.md' },
         { agents: 'Agent instructions.', claude: 'canon setup', status: 'pass', target: '' },
     ] as const;
@@ -1326,7 +1327,7 @@ void test('checkCanonDiscoveryNudge follows the files each agent loads', () => {
         if (row.agents !== null) fs.writeFileSync(path.join(dir, 'AGENTS.md'), row.agents);
         if (row.claude !== null) fs.writeFileSync(path.join(dir, 'CLAUDE.md'), row.claude);
         const check = checkCanonDiscoveryNudge(dir); assert.equal(check.status, row.status);
-        if (row.target) assert.match(check.detail ?? '', new RegExp(row.target));
+        if (row.target) assert.ok((check.detail ?? '').includes(row.target), `expected warning to name ${row.target}`);
         if (row.claude?.includes('@AGENTS.md') && row.status === 'warn') assert.doesNotMatch(check.detail ?? '', /CLAUDE\.md does not import/);
     });
 });

@@ -2504,7 +2504,7 @@ ${RECOMMENDED_NUDGE}` };
   if (agents === null) return mentions(claude) ? { label, status: "pass" } : nudge("CLAUDE.md");
   if (/^\s*@AGENTS\.md\s*$/m.test(claude)) return mentions(agents) || mentions(claude) ? { label, status: "pass" } : nudge("AGENTS.md");
   if (mentions(claude)) return { label, status: "pass" };
-  return { label, status: "warn", detail: `CLAUDE.md does not import AGENTS.md, so Claude Code never loads it \u2014 add this to CLAUDE.md, or replace CLAUDE.md with a single \`@AGENTS.md\` import line and put it in AGENTS.md:
+  return { label, status: "warn", detail: `CLAUDE.md does not import AGENTS.md, so Claude Code never loads it \u2014 add this to CLAUDE.md, or add \`@AGENTS.md\` as its first line, keep any Claude-specific content below it, and put the nudge in AGENTS.md:
 ${RECOMMENDED_NUDGE}` };
 }
 function checkCodexMdDeprecated(cwd) {
