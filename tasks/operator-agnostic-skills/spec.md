@@ -123,6 +123,7 @@ Canon's interactive operator surface is still tied to Claude Code in four places
 | `CLAUDE.md` | Reduce to `@AGENTS.md` only |
 | `docs/operator.md` | New file holding the 4 conversational operator norms from `CLAUDE.md` and the moved workflow/roles/shared-norms/operational-notes sections from `AGENTS.md` |
 | `README.md` | Update `canon init`, `canon doctor`, skill location, and discovery-nudge descriptions |
+| `docs/BACKLOG.md` | Mark cross-harness skill install item superseded and update canon-spec-review path |
 | `tests/sync-canon-templates.test.ts` | Cover `.agents/skills/` → `.claude/skills/` sync, drift detection, missing mirror recreation, missing source error, and `templates/` sync |
 | `tests/docs-refs-check.test.ts` | Cover valid and broken `.agents/skills/...` references |
 | `tests/cli.test.ts` | Update `root AGENTS.md and CLAUDE.md reflect the audience split`, `checkSkills`, `checkCanonDiscoveryNudge`, and add `launchGrill` and `shouldCheckClaudeConfig` tests |

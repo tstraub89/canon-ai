@@ -49,7 +49,7 @@ The thesis: LLMs are excellent at writing code and bad at four specific things â
 | **Reroute** | Human-initiated `canon run <id> --reroute`: after an `## Amendment` section is appended to `spec.md`, resets a task that has begun implementation (full tier re-enters at `spec_review`, fast tier at `implement`). |
 | **Auto-block** | The orchestrator marks the current phase `blocked`, records an escalation, and stops (`canon watch` reason `auto_block`). Triggers include a review phase reaching its loop cap (size-aware default, or `MAX_REVIEW_LOOPS` when set), failed pre-flights, implement sessions with no qualifying Affected File changes, agent-session failures, and a Codex usage limit during an unfinished phase. Requires manual intervention to resume. |
 | **Provider** | Who holds the pipeline roles: `mixed` (default; Claude Code authors, plans, reviews, and QAs, while Codex CLI reviews specs, implements, and supplies the cold code-review lens), `gemini` (the same role split with Gemini via agy in the Codex roles), or `claude` (every role on Claude Code). Set via `CANON_PROVIDER`; pinned per task at creation, changed with `canon task set <id> provider <mixed\|claude\|gemini>`. |
-| **Operator** | The human running `canon`, usually through a Conversational Claude session; the "Human" role in `AGENTS.md`. |
+| **Operator** | The human running `canon`, usually through a conversational coding-agent session; the "Human" role in `docs/operator.md`. |
 | **Conversational Claude** | The Claude session the human chats with directly. Writes specs, invokes the pipeline, monitors progress. Distinct from pipeline Claude sessions, which the orchestrator spawns for plan / review / QA. |
 | **Pipeline Claude** | A Claude session spawned by the orchestrator for a pipeline phase (spec, plan, code_review, qa; also spec_review and implement under the `claude` provider). Does not interact with the human directly. |
 | **The canon** | The accumulated rules in `docs/patterns.md`, `docs/decisions.md`, `docs/lessons-learned.md` â€” the doctrine all agents work under. |
@@ -60,7 +60,7 @@ The thesis: LLMs are excellent at writing code and bad at four specific things â
 
 1. Install the package: `npm install -g canon-ai` (a project-local `-D` install also works; run it as `npx canon`). This pulls in the `canon` CLI plus bundled templates, skills, and orchestrator scripts.
 2. Run `canon init` in the target repo. It scaffolds `.canon/` (templates, README), the canon-owned skills, and the `docs/` stubs with `TODO[canon]` markers.
-3. From Claude Code, run `/canon-init`. The skill grills on project context (stack, domain, delicate surfaces, voice) and fills the scaffolded `docs/` corpus with project-specific content. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex.
+3. In your coding agent (Claude Code, Codex CLI or Antigravity), run `/canon-init`. The skill grills on project context (stack, domain, delicate surfaces, voice) and fills the scaffolded `docs/` corpus with project-specific content. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex.
 4. Create the first task: `canon task new <id> <title>`. Write a spec conversationally with Claude (or invoke `/canon-spec`).
 5. Run the pipeline: `canon run <id>`.
 

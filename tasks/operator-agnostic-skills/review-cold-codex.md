@@ -1,0 +1,1 @@
+No actionable defects were identified in the diff. The updates to the skills, doctor guidance, and template-sync behavior appear consistent with their intended changes.

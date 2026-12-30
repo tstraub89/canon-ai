@@ -1,15 +1,15 @@
 {
   "id": "operator-agnostic-skills",
   "title": "Make canon skills, agent files, and CLI setup operator-agnostic",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-30",
   "updated": "2026-12-30",
-  "branch": "",
+  "branch": "task/operator-agnostic-skills",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "48ff9218105099e7696a94013120ab05b3faf989",
+    "orchestrator_commit": "59c69ae48d15666fb06230e908e4cb4fb98a1d76",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.353 (Claude Code)"
@@ -41,21 +41,22 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 2,
+      "changes_requested_total": 1,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -66,7 +67,9 @@
   "escalations": [],
   "sessions": {
     "spec_reviewer": "01a2c55d-92ea-7c32-a54b-89d7c92ef61d",
-    "author": "0a5611f3-272b-4870-828f-cd439c386580"
+    "author": "0a5611f3-272b-4870-828f-cd439c386580",
+    "implementer": "01a2c567-6ae2-7472-a89c-84337f111a2b",
+    "reviewer": "7445e58d-bca8-4e18-b8c5-607bf240d0c6"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -74,6 +77,8 @@
   "provider": "mixed",
   "session_backends": {
     "spec_reviewer": "codex",
-    "author": "claude"
+    "author": "claude",
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }

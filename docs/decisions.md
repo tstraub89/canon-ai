@@ -377,7 +377,7 @@ Each successful cold-Codex invocation writes a numbered `tasks/<id>/review-cold-
 
 ## JIT rule delivery: canon rules injected per phase, not ambient auto-loaded
 
-**Decision**: Canon's operating rules are delivered just-in-time per consuming phase via injected prompt templates (`implement.md`, `qa.md`, `spec-review.md`, etc.), agent charters (`.claude/agents/`), and skills (`.claude/skills/`) — not via ambient auto-load of `AGENTS.md` / `CLAUDE.md` in every pipeline session.
+**Decision**: Canon's operating rules are delivered just-in-time per consuming phase via injected prompt templates (`implement.md`, `qa.md`, `spec-review.md`, etc.), agent charters (`.claude/agents/`), and skills (`.agents/skills/`, mirrored to `.claude/skills/`) — not via ambient auto-load of `AGENTS.md` / `CLAUDE.md` in every pipeline session.
 
 **Why**: Previously, every phase auto-loaded all rules through `AGENTS.md` / `CLAUDE.md`. That meant code-review lenses carried spec-writing guidance they never use, and the implement prompt carried QA rules. Scoping each rule to the specific phase that consumes it shrinks each phase's prompt to its own job and reduces cross-rule attention dilution.
 
