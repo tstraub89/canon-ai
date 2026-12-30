@@ -225,7 +225,7 @@ This is a default — your project can adopt a stricter or looser bar in `docs/d
 
 ## Codex Model/Effort Matrix
 
-This matrix applies to each Codex phase and the cold-Codex lens.
+This matrix applies to each Codex phase, the cold-Codex lens and Codex spec-review lenses.
 
 Codex models (`mini`, `full`) and default effort come from this phase × size matrix:
 
@@ -239,7 +239,7 @@ Codex models (`mini`, `full`) and default effort come from this phase × size ma
 
 Codex is tuned for token efficiency — the mini model handles most phases; the full model runs XL or delicate work and the cold-Codex review lens at L. Implement effort is configurable per size through the config's `codex.implement_effort` field; spec_review and cold-lens effort remain fixed. There is no Codex effort environment override. XL/delicate defaults to full / high.
 
-Each configured lens runs once per bundle at its effective size. A Codex lens uses the full model when the bundle contains an L, XL or delicate task.
+Each configured lens runs once per bundle at its effective size. A Codex code-review lens uses the full model when the bundle contains an L, XL or delicate task. A Codex spec-review lens uses the `spec_review` cell: mini through L, and full for XL or delicate tasks.
 
 `spec_review` runs at `high` at every size that runs it; `xhigh` and `max` cost 3–5× `high`'s output tokens for marginal gain.
 

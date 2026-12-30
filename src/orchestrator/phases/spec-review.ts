@@ -43,14 +43,14 @@ export function isValidSpecReviewLensReturn(text: string): boolean {
         if (!trimmed) continue;
         const isListItem = LENS_LIST_MARKER.test(trimmed);
         const indent = (line.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
-        const nested = inTaggedItem && isListItem && indent > parentIndent;
         const item = trimmed.replace(LENS_LIST_MARKER, '').replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '');
         if (!item) continue;
         const tag = /^\[(blocking|nit)\]/i.exec(item);
+        const nested = !tag && inTaggedItem && isListItem && indent > parentIndent;
         if (!nested && (isListItem || tag || !inTaggedItem)) {
             if (!tag) return false;
-            inTaggedItem = tag !== null;
-            parentIndent = indent;
+            parentIndent = inTaggedItem ? Math.min(parentIndent, indent) : indent;
+            inTaggedItem = true;
             if (tag?.[1].toLowerCase() === 'blocking') blocking = true;
         }
         if (/\[blocking\]/i.test(item)) mentionsBlocking = true;
