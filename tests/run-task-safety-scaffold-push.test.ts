@@ -561,7 +561,7 @@ void test('review-entry docs-refs fix-up resumes the stored implement session in
         assert.equal(entries.filter(entry => entry.agent === 'codex' && entry.argv.includes('resume') && entry.argv.includes('stored-implement-session')).length, 1);
         const fixup = entries.find(entry => entry.agent === 'codex' && entry.argv.includes('stored-implement-session'));
         assert.deepEqual(fixup, { agent: 'codex', cwd: fs.realpathSync(fixture.worktreeDir), argv: [
-            'exec', 'resume', 'stored-implement-session', '--json', '-c', `model_reasoning_effort=${cfg.effort}`,
+            'exec', 'resume', 'stored-implement-session', '--json', '--effort', cfg.effort,
             '-c', 'sandbox_mode="workspace-write"',
             `${CODEX_HEADLESS}\n\n${expectedPrompt}`, '-m', cfg.model,
         ] });

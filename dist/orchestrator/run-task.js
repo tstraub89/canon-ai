@@ -3736,7 +3736,7 @@ function createCodexFailureTracker() {
 }
 function invalidCodexEffortMessage(effort) {
   if (VALID_CODEX_EFFORTS.includes(effort)) return null;
-  return `Invalid Codex reasoning effort "${effort}" \u2014 canon resolved this value for the current phase/size and passes it via \`-c model_reasoning_effort=${effort}\`, but the Codex CLI only accepts: ${VALID_CODEX_EFFORTS.join("|")}. This is a bug in canon rather than in your setup: config values are validated before resolution. Editing model_reasoning_effort in ~/.codex/config.toml will not help: the per-invocation override supersedes it. Please report this along with the task size and phase.`;
+  return `Invalid Codex reasoning effort "${effort}" \u2014 canon resolved this value for the current phase/size and passes it via \`--effort ${effort}\` (or \`-c model_reasoning_effort=${effort}\` interactively), but the Codex CLI only accepts: ${VALID_CODEX_EFFORTS.join("|")}. This is a bug in canon rather than in your setup: config values are validated before resolution. Editing model_reasoning_effort in ~/.codex/config.toml will not help: the per-invocation override supersedes it. Please report this along with the task size and phase.`;
 }
 function codexLaunchResumeId(resumeId, interactive) {
   return interactive ? null : resumeId;
@@ -3760,7 +3760,8 @@ async function runCodex(prompt, interactive, resumeId, model, effort, metricsCon
   let tokens;
   let sessionId = null;
   const health = createSessionHealthTally();
-  const effortFlag = ["-c", `model_reasoning_effort=${effort}`];
+  const interactiveEffortFlag = ["-c", `model_reasoning_effort=${effort}`];
+  const execEffortFlag = ["--effort", effort];
   try {
     if (interactive) {
       console.log("");
@@ -3768,7 +3769,7 @@ async function runCodex(prompt, interactive, resumeId, model, effort, metricsCon
       console.log("Prompt loaded. You're in the driver's seat.");
       console.log("\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
       console.log("");
-      runCommandOrDie("codex", ["-m", model, ...effortFlag, "-C", cwd, effectivePrompt], { cwd });
+      runCommandOrDie("codex", ["-m", model, ...interactiveEffortFlag, "-C", cwd, effectivePrompt], { cwd });
       return {
         exitCode: 0,
         signal: null,
@@ -3781,7 +3782,7 @@ async function runCodex(prompt, interactive, resumeId, model, effort, metricsCon
       };
     }
     const sandbox = headlessMode === "lens" ? "read-only" : "workspace-write";
-    const args = launchResumeId ? ["exec", "resume", launchResumeId, "--json", ...effortFlag, "-c", `sandbox_mode="${sandbox}"`, effectivePrompt, "-m", model] : ["exec", "--json", ...effortFlag, "--sandbox", sandbox, effectivePrompt, "-m", model, "-C", cwd];
+    const args = launchResumeId ? ["exec", "resume", launchResumeId, "--json", ...execEffortFlag, "-c", `sandbox_mode="${sandbox}"`, effectivePrompt, "-m", model] : ["exec", "--json", ...execEffortFlag, "--sandbox", sandbox, effectivePrompt, "-m", model, "-C", cwd];
     const displayChunks = [];
     let tokenTotal = 0;
     let sawUsage = false;
@@ -3881,7 +3882,7 @@ async function runColdCodexReview(baseBranch, model, effort, activeCwd, metricsC
   }
   info(`Model: ${model} | Effort: ${effort}`);
   const command = options.codexBinary ?? "codex";
-  const args = ["exec", "review", "--json", "-c", `model_reasoning_effort=${effort}`, "-c", 'sandbox_mode="read-only"', "--base", baseBranch, "-m", model];
+  const args = ["exec", "review", "--json", "--effort", effort, "-c", 'sandbox_mode="read-only"', "--base", baseBranch, "-m", model];
   const displayChunks = [];
   let sawTurnCompleted = false;
   let tokenTotal = 0;

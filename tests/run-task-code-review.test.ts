@@ -251,7 +251,7 @@ function assertInvalidEffortMessage(message: string): void {
     assert.match(message, /ultra/);
     assert.match(message, /none\|minimal\|low\|medium\|high\|xhigh\|max/);
     // The actionable negative: editing the user's own Codex config cannot fix
-    // this, because canon's `-c model_reasoning_effort=` supersedes it.
+    // this, because canon's `--effort` / `-c model_reasoning_effort=` override supersedes it.
     assert.match(message, /per-invocation override supersedes it/);
     assert.match(message, /~\/\.codex\/config\.toml/);
     // Config values are validated before resolution; a bad spawn value is a canon bug.
@@ -1046,8 +1046,8 @@ void test('runColdCodexReview captures agent_message findings and uses codex rev
             'exec',
             'review',
             '--json',
-            '-c',
-            'model_reasoning_effort=high',
+            '--effort',
+            'high',
             '-c',
             'sandbox_mode="read-only"',
             '--base',
@@ -1935,7 +1935,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
                 assert.ok(cold);
                 assert.deepEqual(captures[3], captures[4]);
                 assert.deepEqual(cold, captures[5]);
-                assert.deepEqual(cold.argv, ['exec','review','--json','-c','model_reasoning_effort=high','-c','sandbox_mode="read-only"','--base','main','-m',codex.model]);
+                assert.deepEqual(cold.argv, ['exec','review','--json','--effort','high','-c','sandbox_mode="read-only"','--base','main','-m',codex.model]);
                 assert.equal(fs.realpathSync(cold.cwd), fs.realpathSync(activeCwd));
             } finally {
                 if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
@@ -1989,7 +1989,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
         for (const [index, model] of ['cold-lens-test-full', 'cold-lens-test-full', 'cold-lens-test-mini'].entries()) {
             assert.equal(captures[index].binary, 'codex');
             assert.deepEqual(captures[index].argv, [
-                'exec', 'review', '--json', '-c', 'model_reasoning_effort=high', '-c', 'sandbox_mode="read-only"', '--base', 'main', '-m', model,
+                'exec', 'review', '--json', '--effort', 'high', '-c', 'sandbox_mode="read-only"', '--base', 'main', '-m', model,
             ]);
             assert.equal(fs.realpathSync(captures[index].cwd), fs.realpathSync(activeCwd));
         }

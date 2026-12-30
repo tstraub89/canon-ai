@@ -205,8 +205,8 @@ console.log(JSON.stringify({type:'turn.completed'}));
             assert.equal(result.status, 0, result.stderr);
             const args = fs.readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
             assert.deepEqual(args.map(argv => argv[argv.indexOf('-m') + 1]), ['cfg-mini', 'cfg-full']);
-            assert.deepEqual(args.map(argv => argv.find(arg => arg.startsWith('model_reasoning_effort='))),
-                phase === 'implement' ? ['model_reasoning_effort=low', 'model_reasoning_effort=max'] : ['model_reasoning_effort=high', 'model_reasoning_effort=high']);
+            assert.deepEqual(args.map(argv => argv[argv.indexOf('--effort') + 1]),
+                phase === 'implement' ? ['low', 'max'] : ['high', 'high']);
         });
     });
 }

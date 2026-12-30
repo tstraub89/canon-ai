@@ -49,7 +49,7 @@ void test('runCodex resume argv applies the workspace-write sandbox config', asy
         const result = await runCodex(prompt, false, 'resume-id', 'test-model', 'high', undefined, dir, false);
         assert.equal(result.text, 'resumed', JSON.stringify(result));
         assert.deepEqual(JSON.parse(fs.readFileSync(logPath, 'utf8')), [
-            'exec', 'resume', 'resume-id', '--json', '-c', 'model_reasoning_effort=high',
+            'exec', 'resume', 'resume-id', '--json', '--effort', 'high',
             '-c', 'sandbox_mode="workspace-write"', `${CODEX_HEADLESS}\n\n${prompt}`, '-m', 'test-model',
         ]);
     } finally {
@@ -98,8 +98,8 @@ for (const [name, role, phase, resumeId, wrapForResume] of ${JSON.stringify(pari
     const effective = (claude ? CLAUDE_HEADLESS : CODEX_HEADLESS) + '\\n\\n' + rendered;
     const expected = claude
       ? ['-p', effective, '--model', cfg.model, '--effort', cfg.effort, '--add-dir', REPO_ROOT, '--max-budget-usd', cfg.budget, '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', '--add-dir', cwd, ...(resumeId ? ['--resume',resumeId] : [])]
-      : resumeId ? ['exec','resume',resumeId,'--json','-c','model_reasoning_effort='+cfg.effort,'-c','sandbox_mode="workspace-write"',effective,'-m',cfg.model]
-      : ['exec','--json','-c','model_reasoning_effort='+cfg.effort,'--sandbox','workspace-write',effective,'-m',cfg.model,'-C',cwd];
+      : resumeId ? ['exec','resume',resumeId,'--json','--effort',cfg.effort,'-c','sandbox_mode="workspace-write"',effective,'-m',cfg.model]
+      : ['exec','--json','--effort',cfg.effort,'--sandbox','workspace-write',effective,'-m',cfg.model,'-C',cwd];
     assert.deepEqual(actual, { binary: claude ? 'claude' : 'codex', argv: expected, cwd: fs.realpathSync(cwd) }, name);
     assert.equal(cfg.model, claude ? phase === 'qa' ? 'claude-haiku-5-5' : 'opus' : 'gpt-6-luna', name);
     if (claude) assert.equal(cfg.budget, phase === 'code_review' ? '20.00' : '10.00', name);

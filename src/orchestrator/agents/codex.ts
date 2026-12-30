@@ -59,7 +59,7 @@ export function invalidCodexEffortMessage(effort: string): string | null {
     if ((VALID_CODEX_EFFORTS as readonly string[]).includes(effort)) return null;
     return (
         `Invalid Codex reasoning effort "${effort}" — canon resolved this value for the current phase/size ` +
-        `and passes it via \`-c model_reasoning_effort=${effort}\`, but the Codex CLI only accepts: ` +
+        `and passes it via \`--effort ${effort}\` (or \`-c model_reasoning_effort=${effort}\` interactively), but the Codex CLI only accepts: ` +
         `${VALID_CODEX_EFFORTS.join('|')}. This is a bug in canon rather than in your setup: config ` +
         `values are validated before resolution. Editing ` +
         `model_reasoning_effort in ~/.codex/config.toml will not help: the per-invocation override ` +
@@ -107,7 +107,9 @@ export async function runCodex(
     let sessionId: string | null = null;
     const health = createSessionHealthTally();
 
-    const effortFlag = ['-c', `model_reasoning_effort=${effort}`];
+    // Top-level interactive `codex` has no --effort flag; use -c.
+    const interactiveEffortFlag = ['-c', `model_reasoning_effort=${effort}`];
+    const execEffortFlag = ['--effort', effort];
 
     try {
         if (interactive) {
@@ -116,7 +118,7 @@ export async function runCodex(
             console.log("Prompt loaded. You're in the driver's seat.");
             console.log('───────────────────────────────────────────');
             console.log('');
-            runCommandOrDie('codex', ['-m', model, ...effortFlag, '-C', cwd, effectivePrompt], { cwd });
+            runCommandOrDie('codex', ['-m', model, ...interactiveEffortFlag, '-C', cwd, effectivePrompt], { cwd });
             return {
                 exitCode: 0,
                 signal: null,
@@ -132,8 +134,8 @@ export async function runCodex(
         const sandbox = headlessMode === 'lens' ? 'read-only' : 'workspace-write';
         const args = launchResumeId
             // `codex exec resume` has no --sandbox flag, so preserve the mode through config.
-            ? ['exec', 'resume', launchResumeId, '--json', ...effortFlag, '-c', `sandbox_mode="${sandbox}"`, effectivePrompt, '-m', model]
-            : ['exec', '--json', ...effortFlag, '--sandbox', sandbox, effectivePrompt, '-m', model, '-C', cwd];
+            ? ['exec', 'resume', launchResumeId, '--json', ...execEffortFlag, '-c', `sandbox_mode="${sandbox}"`, effectivePrompt, '-m', model]
+            : ['exec', '--json', ...execEffortFlag, '--sandbox', sandbox, effectivePrompt, '-m', model, '-C', cwd];
 
         const displayChunks: string[] = [];
         let tokenTotal = 0;
@@ -240,7 +242,7 @@ export async function runColdCodexReview(
 
     info(`Model: ${model} | Effort: ${effort}`);
     const command = options.codexBinary ?? 'codex';
-    const args = ['exec', 'review', '--json', '-c', `model_reasoning_effort=${effort}`, '-c', 'sandbox_mode="read-only"', '--base', baseBranch, '-m', model];
+    const args = ['exec', 'review', '--json', '--effort', effort, '-c', 'sandbox_mode="read-only"', '--base', baseBranch, '-m', model];
     const displayChunks: string[] = [];
     let sawTurnCompleted = false;
     let tokenTotal = 0;
