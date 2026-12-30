@@ -1,0 +1,20 @@
+# Workflow Metrics
+
+> Auto-logged by canon's orchestrator. One row per agent invocation.
+> Tokens: per-invocation total (input + cache + output). Parsed from the agent's structured output — `claude -p --output-format stream-json` for Claude, `codex exec --json` for Codex, and `agy --output-format stream-json` for Gemini (from `result.usage.total_tokens`). Interactive invocations do not report token usage.
+> Sub-agent rows: a Claude session that spawns sub-agents also logs one row per top-level sub-agent, Agent `claude:<agent type>`. Their Tokens are that sub-agent's own cumulative usage and are separate from (not included in) the session row.
+> Effort: the resolved effort passed to the agent (or a rejected value); `-` when no effort is passed, including Claude sub-agents. Older rows may have no Effort cell.
+> Health: each non-interactive main agent session records `commands=<n>; empty=<n>; reasoning=<n>` for shell commands, commands empty after removing a shell wrapper such as `/bin/zsh -lc`, and reasoning tokens (`-` when unreported). Interactive sessions, Claude sub-agent rows and cold reviews record `-`. Older rows may have no Health cell.
+
+| Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort | Health |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-30T06:54:02.812Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 0 | 244.1s | 2629745 | ok | high | commands=45; empty=0; reasoning=2848 |
+| 2026-12-30T06:58:02.187Z | orchestrator-code-review-lenses | spec | claude | opus | 0 | 239.3s | 4353684 | ok | high | commands=26; empty=0; reasoning=9010 |
+| 2026-12-30T07:00:41.216Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 1 | 158.9s | 4795963 | ok | high | commands=21; empty=0; reasoning=5700 |
+| 2026-12-30T07:06:50.648Z | orchestrator-code-review-lenses | spec | claude | opus | 0 | 369.3s | 6126323 | ok | high | commands=35; empty=0; reasoning=15543 |
+| 2026-12-30T07:09:18.210Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 2 | 147.5s | 7046414 | ok | high | commands=17; empty=0; reasoning=8495 |
+| 2026-12-30T07:13:37.555Z | orchestrator-code-review-lenses | spec | claude | opus | 0 | 259.2s | 3202160 | ok | high | commands=17; empty=0; reasoning=10116 |
+| 2026-12-30T07:14:56.601Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 3 | 79.0s | 9368433 | ok | high | commands=13; empty=0; reasoning=9800 |
+| 2026-12-30T07:16:25.748Z | orchestrator-code-review-lenses | spec | claude | opus | 0 | 89.0s | 1677488 | ok | high | commands=13; empty=0; reasoning=2413 |
+| 2026-12-30T07:17:55.222Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 4 | 89.4s | 12902711 | ok | high | commands=13; empty=0; reasoning=10991 |
+| 2026-12-30T07:28:11.199Z | orchestrator-code-review-lenses | plan | claude | opus | 0 | 589.7s | 8053818 | ok | high | commands=40; empty=0; reasoning=28717 |
