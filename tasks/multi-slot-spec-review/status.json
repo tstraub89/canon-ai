@@ -1,18 +1,18 @@
 {
   "id": "multi-slot-spec-review",
   "title": "Support parallel multi-slot spec-review lenses and synthesis",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-30",
   "updated": "2026-12-30",
-  "branch": "",
+  "branch": "task/multi-slot-spec-review",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "470956078a3b065688a08c62e837092ae17ae172",
+    "orchestrator_commit": "7c272232bbd95add1559f1bd4540a7cf9868999b",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
-    "claude_code": "2.1.353 (Claude Code)"
+    "claude_code": "2.1.358 (Claude Code)"
   },
   "task_size": "L",
   "delicate": true,
@@ -41,21 +41,23 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
-      "agent": "codex"
+      "status": "done",
+      "agent": "codex",
+      "auto_block_count": 1
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 4,
+      "changes_requested_total": 3,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -63,10 +65,28 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2026-12-30",
+      "phase": "implement",
+      "iteration_count": 0,
+      "reason": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 6:47 PM. Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run `canon run multi-slot-spec-review`.",
+      "cause": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 6:47 PM.",
+      "usage_limit": true,
+      "implement_resume": {
+        "commit_ranges": [],
+        "session_id": "01a2c8fd-8dfe-74b1-95a2-49c43f85cdaa",
+        "reroute_count": 0,
+        "code_review_iterations": 0,
+        "code_review_preflight_rejections": 0
+      }
+    }
+  ],
   "sessions": {
     "spec_reviewer": "01a2c8eb-562c-7733-8027-ce2f1c21de90",
-    "author": "42409602-a972-4072-a478-9435242761aa"
+    "author": "42409602-a972-4072-a478-9435242761aa",
+    "implementer": "01a2c8fd-8dfe-74b1-95a2-49c43f85cdaa",
+    "reviewer": "80e79f20-6534-4111-bde9-f286887a7532"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -74,6 +94,8 @@
   "provider": "mixed",
   "session_backends": {
     "spec_reviewer": "codex",
-    "author": "claude"
+    "author": "claude",
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }
