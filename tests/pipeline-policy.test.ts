@@ -664,7 +664,7 @@ void test('role assignment and phase continuity maps cover every pipeline phase'
     }
     assert.deepEqual(new Set(requiredAgentBackends(MIXED_ROLE_CONFIG)), new Set(['claude', 'codex']));
     assert.deepEqual(requiredAgentBackends({ author: 'claude', spec_reviewer: 'claude', implementer: 'claude',
-        reviewer: 'claude', cold_reviewers: ['agy', 'claude'], qa: 'claude' }), ['claude', 'agy']);
+        reviewer: 'claude', spec_reviewers: [], cold_reviewers: ['agy', 'claude'], qa: 'claude' }), ['claude', 'agy']);
 });
 
 void test('provider setting is resolved at call time and rejects unsupported values', async () => {
@@ -684,15 +684,15 @@ void test('provider setting is resolved at call time and rejects unsupported val
         assert.equal(resolveTaskProvider({ id: 'old', phases: {} }), 'mixed');
         assert.deepEqual(roleConfigFor('mixed'), MIXED_ROLE_CONFIG);
         assert.deepEqual(roleConfigFor('claude'), {
-            author: 'claude', spec_reviewer: 'claude', implementer: 'claude', reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude'],
+            author: 'claude', spec_reviewer: 'claude', implementer: 'claude', reviewer: 'claude', qa: 'claude', spec_reviewers: [], cold_reviewers: ['claude'],
         });
         for (const backend of ['codex', 'agy'] as const) {
             assert.deepEqual(roleConfigFor(backend), {
-                author: backend, spec_reviewer: backend, implementer: backend, reviewer: backend, qa: backend, cold_reviewers: [backend],
+                author: backend, spec_reviewer: backend, implementer: backend, reviewer: backend, qa: backend, spec_reviewers: [], cold_reviewers: [backend],
             });
         }
         assert.deepEqual(roleConfigFor('agy-codex'), {
-            author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'agy', qa: 'agy', cold_reviewers: ['codex'],
+            author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'agy', qa: 'agy', spec_reviewers: [], cold_reviewers: ['codex'],
         });
         const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./src/orchestrator/policy.ts');"], {
             cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CANON_PROVIDER: 'bogus' },
@@ -789,7 +789,7 @@ void test('Gemini provider uses the literal cross-family preset', async () => {
     const assignment = roleConfigFor('gemini');
     assert.deepEqual(assignment, {
         author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
-        reviewer: 'claude', cold_reviewers: ['claude', 'agy'], qa: 'claude',
+        reviewer: 'claude', spec_reviewers: [], cold_reviewers: ['claude', 'agy'], qa: 'claude',
     });
     assert.deepEqual(requiredAgentBackends(assignment), ['claude', 'agy']);
 });
@@ -850,4 +850,12 @@ void test('Codex spec, plan and QA cells select the expected models and effort',
             assert.deepEqual(policy.codex('qa'), { model: TEST_CONFIG.codexModelMini, effort: 'medium' });
         }
     }
+});
+
+void test('spec reviewer lists extend dependencies and agy reachability', async () => {
+    const { roleConfigFor, requiredAgentBackends, agyReachablePhases, PROVIDERS } = await import('../src/lib/pipeline-policy.js');
+    for (const provider of PROVIDERS) assert.deepEqual(roleConfigFor(provider).spec_reviewers, []);
+    const roles = { ...roleConfigFor('codex'), spec_reviewers: ['agy', 'codex'] as const };
+    assert.deepEqual(requiredAgentBackends(roles), ['codex', 'agy']);
+    assert.deepEqual(agyReachablePhases(roles), ['spec_review']);
 });

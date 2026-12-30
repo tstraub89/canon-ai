@@ -27,6 +27,8 @@ import specTemplate from './templates/spec.md';
 import specRevisionTemplate from './templates/spec-revision.md';
 import specReviewRerouteTemplate from './templates/spec-review-reroute.md';
 import specReviewTemplate from './templates/spec-review.md';
+import specReviewLensTemplate from './templates/spec-review-lens.md';
+import specReviewForemanTemplate from './templates/spec-review-foreman.md';
 
 const TEMPLATES: Record<string, string> = {
     'code-review-anchored.md': codeReviewAnchoredTemplate,
@@ -42,6 +44,8 @@ const TEMPLATES: Record<string, string> = {
     'spec-revision.md': specRevisionTemplate,
     'spec-review-reroute.md': specReviewRerouteTemplate,
     'spec-review.md': specReviewTemplate,
+    'spec-review-lens.md': specReviewLensTemplate,
+    'spec-review-foreman.md': specReviewForemanTemplate,
 };
 
 function loadTemplate(name: string): string {
@@ -256,7 +260,7 @@ function isAdvancingPriorVerdict(verdict: string): boolean {
     return verdict === 'approved' || verdict === 'approved_with_nits';
 }
 
-export function promptSpecReview(state: PipelineState): string {
+export function promptSpecReview(state: PipelineState, startupBackend = rolesOf(state).spec_reviewer): string {
     const { tasks, tier } = state;
     const isReroute = tasks.some(t => t.status.phases.implement?.rerouted === true);
 
@@ -286,7 +290,7 @@ export function promptSpecReview(state: PipelineState): string {
         return render('spec-review-reroute.md', {
             ...roleView(state),
             projectName: config.projectName,
-            startup: startupFor(rolesOf(state).spec_reviewer),
+            startup: startupFor(startupBackend),
             taskScope: tasks.length > 1 ? 'a bundle of amended specs' : 'an amended spec',
             roundBanner,
             taskLines,
@@ -303,7 +307,7 @@ export function promptSpecReview(state: PipelineState): string {
     return render('spec-review.md', {
         ...roleView(state),
         projectName: config.projectName,
-        startup: startupFor(rolesOf(state).spec_reviewer),
+        startup: startupFor(startupBackend),
         taskScope: tasks.length > 1 ? 'a bundle of specs' : 'a spec',
         taskLines,
         combined,
@@ -311,6 +315,40 @@ export function promptSpecReview(state: PipelineState): string {
         fullSendActive,
         phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'spec_review', 'done', '<verdict>'),
     });
+}
+
+export type SpecLensInput = { backend: AgentBackendId; label: string; findings?: string; path: string };
+export function specLensLabel(id: AgentBackendId): string { return `spec-${BACKEND_DISPLAY_NAMES[id]}`; }
+
+function multiSlotSpecCrossReviewRule(roles: RoleConfig): string {
+    const names = roles.spec_reviewers.map(id => BACKEND_DISPLAY_NAMES[id]);
+    const lensNames = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    const overlap = new Set([roles.author, ...roles.spec_reviewers, roles.spec_reviewer]).size < roles.spec_reviewers.length + 2;
+    return `**Cross-review rule**: No agent reviews its own output. ${BACKEND_DISPLAY_NAMES[roles.author]} writes specs → ${lensNames} spec-review lens${names.length === 1 ? '' : 'es'} review them → ${BACKEND_DISPLAY_NAMES[roles.spec_reviewer]} synthesizes the spec review.${overlap ? ' Where one backend holds more than one of these roles, each runs in a separate session.' : ''}`;
+}
+
+export function promptSpecReviewLens(state: PipelineState, options: { backend: AgentBackendId; isReroute: boolean; fullSendActive: boolean }): string {
+    const reviewBody = promptSpecReview(state, options.backend).split('If you encounter surprising codebase behavior')[0]
+        .split('For each task, append a new amendment-review section')[0]
+        .split('**Verdict rules')[0]
+        .replace('write it under the Shape Check section in spec-review.md', 'report it under SHAPE_CHECK')
+        .replace(/^\*\*Cross-review rule\*\*.*$/gm, '')
+        .replace(/For each task, write tasks\/<id>\/spec-review\.md[\s\S]*/, '');
+    return render('spec-review-lens.md', { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)) });
+}
+
+export function promptSpecReviewForeman(state: PipelineState, lenses: readonly SpecLensInput[], mode: 'inline' | 'by_path', _options: { isReroute: boolean; fullSendActive: boolean }): string {
+    const crossReview = multiSlotSpecCrossReviewRule(rolesOf(state));
+    const evidence = lenses.map(lens => `### ${lens.label}\n${mode === 'inline' ? lens.findings ?? '' : `Read \`${lens.path}\``}`).join('\n\n');
+    const round = Math.max(...state.tasks.map(t => t.status.phases.spec_review?.iterations_current_loop ?? t.status.phases.spec_review?.iterations ?? 0)) + 1;
+    let reviewBody = promptSpecReview(state).replace(/^\*\*Cross-review rule\*\*.*$/gm, '');
+    if (_options.isReroute) {
+        const headings = state.tasks.filter(t => !getRerouteExemptInfo(t).exempt).map(t =>
+            `- \`${t.taskId}\`: \`## Amendment Review${t.rerouteCount <= 1 ? '' : ` Round ${t.rerouteCount}`}\``).join('\n');
+        reviewBody = reviewBody.replace('For each task, append a new amendment-review section', `For each non-exempt task, append a new amendment-review section`);
+        reviewBody = `Use these required headings for the non-exempt tasks only:\n${headings}\n\n${reviewBody}`;
+    }
+    return render('spec-review-foreman.md', { reviewBody, crossReview, evidence, round, followUp: round > 1 });
 }
 
 export function promptPlan(state: PipelineState): string {

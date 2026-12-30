@@ -15,7 +15,7 @@ Follow these phases in order. Do not skip or combine phases.
 
 ---
 
-The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role and set an ordered list of cold reviewers. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
+The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role, set an ordered list of cold reviewers, and set an ordered list of spec-review lenses (`spec_reviewers`) whose findings the spec reviewer synthesizes. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
 
 ## Phase 0 — Check for existing canon files
 

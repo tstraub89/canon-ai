@@ -281,7 +281,7 @@ canon widens a task's `metrics.md` header the next time it records a row, and `c
 
 `canon task new` stamps the preset in `status.json.provider`. Older tasks without a pin use `mixed`. At startup, `canon run` combines that preset and the main checkout's .canon/config.json `roles` overrides into a `RoleConfig`. A bundle must have one preset. The effective roles stay fixed for the run, and the next run reads any config edits. Plain `--ship` skips provider and roles resolution. Dry runs still resolve and validate both.
 
-All keys are optional. Set `author`, `spec_reviewer`, `implementer`, `reviewer` and `qa` to `claude`, `codex` or `agy`. Set `cold_reviewers` to an ordered list of unique backend IDs. An empty list runs only the anchored lens. Unknown keys warn and invalid values stop startup.
+All keys are optional. Set `author`, `spec_reviewer`, `implementer`, `reviewer` and `qa` to `claude`, `codex` or `agy`. Set `cold_reviewers` to an ordered list of unique backend IDs. An empty list runs only the anchored lens. Set `spec_reviewers` to an ordered list of unique backend IDs for multi-slot spec review; an empty list keeps the single-session path. Unknown keys warn and invalid values stop startup.
 
 ```json
 {
@@ -590,6 +590,13 @@ Both reset commands run directly from the loop-cap block state and mark the corr
 A `code_review` loop-cap block means implementation has begun, so if the spec itself must change, add the next Amendment section and run `canon run <id> --reroute` instead of resetting. A `spec_review` loop-cap block is not admitted by `--reroute`: revise the spec normally and resume with a raised cap, or run `canon task reset-spec-review <id>` to accept the current spec for re-review.
 
 `task_size` is also a live lever here, not just a creation-time setting — `canon task set <id> task_size <size>` takes effect on the very next `canon run` (see `canon task set` above). If rounds keep producing new findings clustered in the same file or mechanism rather than a runaway-scope loop, that's a case for bumping the tier as well as the cap, not the cap alone — see "Findings keep clustering in the same mechanism" in `/canon-pipeline`'s `recovery.md`.
+
+### Multi-slot spec review
+
+Set `roles.spec_reviewers` to an ordered list of unique backend IDs to opt into multi-slot spec review; the default empty list keeps one review session. Each backend runs as a fresh read-only headless lens, and after every lens validates canon writes `tasks/<id>/spec-review-lens-<backend>.md`. The `spec_reviewer` backend then synthesizes the evidence and writes the verdict. Lens metrics use `<backend>:spec-review-lens`. A failed lens parks the phase and restores review counters.
+
+With `roles.spec_reviewers` set, `--interactive` runs the lenses headless before opening the interactive foreman. With `roles.spec_reviewers` set, only the foreman may retain a resumable spec-review session after failure; a failed lens never stores a session.
+
 
 ## Session Resumption
 

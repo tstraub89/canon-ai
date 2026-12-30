@@ -497,12 +497,12 @@ export const BACKEND_DISPLAY_NAMES: Readonly<Record<AgentBackendId, string>> = {
     claude: 'Claude', codex: 'Codex', agy: 'Gemini',
 };
 export type SessionSlot = 'author' | 'spec_reviewer' | 'implementer' | 'reviewer';
-export type RoleConfig = Readonly<Record<PrimaryAgentRole, AgentBackendId>> & { readonly cold_reviewers: readonly AgentBackendId[] };
+export type RoleConfig = Readonly<Record<PrimaryAgentRole, AgentBackendId>> & { readonly cold_reviewers: readonly AgentBackendId[]; readonly spec_reviewers: readonly AgentBackendId[] };
 export type RolesOverride = Partial<RoleConfig>;
 export const PRIMARY_AGENT_ROLES: readonly PrimaryAgentRole[] = ['author', 'spec_reviewer', 'implementer', 'reviewer', 'qa'];
 export const MIXED_ROLE_CONFIG: RoleConfig = {
     author: 'claude', spec_reviewer: 'codex', implementer: 'codex',
-    reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude', 'codex'],
+    reviewer: 'claude', qa: 'claude', spec_reviewers: [], cold_reviewers: ['claude', 'codex'],
 };
 const PHASE_PRIMARY_ROLE: Record<ClaudePhase, PrimaryAgentRole> = {
     spec: 'author', spec_review: 'spec_reviewer', plan: 'author', implement: 'implementer',
@@ -521,13 +521,14 @@ export function phasePrimaryRole(phase: PipelinePhase): PrimaryAgentRole | null 
 }
 export function phaseSessionSlot(phase: PipelinePhase): SessionSlot | null { return PHASE_SESSION_SLOT[phase]; }
 export function requiredAgentBackends(roles: RoleConfig): AgentBackendId[] {
-    return [...new Set([...PRIMARY_AGENT_ROLES.map(role => roles[role]), ...roles.cold_reviewers])];
+    return [...new Set([...PRIMARY_AGENT_ROLES.map(role => roles[role]), ...roles.spec_reviewers, ...roles.cold_reviewers])];
 }
 
 export function agyReachablePhases(roles: RoleConfig): AgyPhase[] {
     const phases = Object.keys(PHASE_PRIMARY_ROLE) as AgyPhase[];
     return phases.filter(phase => roles[PHASE_PRIMARY_ROLE[phase]] === 'agy' ||
-        (phase === 'code_review' && roles.cold_reviewers.includes('agy')));
+        (phase === 'code_review' && roles.cold_reviewers.includes('agy')) ||
+        (phase === 'spec_review' && roles.spec_reviewers.includes('agy')));
 }
 
 export const PROVIDERS = ['mixed', 'claude', 'gemini', 'codex', 'agy', 'agy-codex'] as const;
@@ -536,7 +537,7 @@ export type Provider = (typeof PROVIDERS)[number];
 function singleBackendRoles(backend: AgentBackendId): RoleConfig {
     return {
         author: backend, spec_reviewer: backend, implementer: backend,
-        reviewer: backend, qa: backend, cold_reviewers: [backend],
+        reviewer: backend, qa: backend, spec_reviewers: [], cold_reviewers: [backend],
     };
 }
 
@@ -545,13 +546,13 @@ const ROLE_CONFIGS: Record<Provider, RoleConfig> = {
     claude: singleBackendRoles('claude'),
     gemini: {
         author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
-        reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude', 'agy'],
+        reviewer: 'claude', qa: 'claude', spec_reviewers: [], cold_reviewers: ['claude', 'agy'],
     },
     codex: singleBackendRoles('codex'),
     agy: singleBackendRoles('agy'),
     'agy-codex': {
         author: 'agy', spec_reviewer: 'codex', implementer: 'codex',
-        reviewer: 'agy', qa: 'agy', cold_reviewers: ['codex'],
+        reviewer: 'agy', qa: 'agy', spec_reviewers: [], cold_reviewers: ['codex'],
     },
 };
 

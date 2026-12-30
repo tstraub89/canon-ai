@@ -524,6 +524,7 @@ function isNoisySourceFile(relPath, skipPaths = []) {
         /^tasks\/[^/]+\/(spec|plan|notes|spec-review)\.md$/.test(relPath) ||
         /^tasks\/[^/]+\/review-(?:anchored|cold-claude)\.md$/.test(relPath) ||
         /^tasks\/[^/]+\/review-cold-(?:codex|agy)(?:-run-\d+)?\.md$/.test(relPath) ||
+        /^tasks\/[^/]+\/spec-review-lens-(?:claude|codex|agy)\.md$/.test(relPath) ||
         /^tasks\/[^/]+\/review-prior-\d+\.md$/.test(relPath)
     );
 }

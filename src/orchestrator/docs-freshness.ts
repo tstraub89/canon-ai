@@ -406,23 +406,27 @@ export function parseRolesSection(raw: string): RolesSectionLoad {
         section[role] = backend;
     }
 
-    let coldReviewers: AgentBackendId[] | undefined;
-    if (Object.hasOwn(roles, 'cold_reviewers')) {
-        const cold = roles.cold_reviewers;
-        if (!Array.isArray(cold)) return invalidRoles(`roles.cold_reviewers must be an array of ${allowed}; received ${JSON.stringify(cold)}.`);
-        coldReviewers = [];
-        const entries: unknown[] = cold;
-        for (const [index, backend] of entries.entries()) {
-            if (!isAgentBackend(backend)) return invalidRoles(`roles.cold_reviewers[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
-            if (coldReviewers.includes(backend)) return invalidRoles(`roles.cold_reviewers contains a duplicate; received ${JSON.stringify(cold)}. Allowed values: ${allowed}, each at most once.`);
-            coldReviewers.push(backend);
+    const parseBackendList = (key: 'cold_reviewers' | 'spec_reviewers'):
+        { ok: true; value: AgentBackendId[] | undefined } | { ok: false; error: RolesSectionLoad } => {
+        if (!Object.hasOwn(roles, key)) return { ok: true, value: undefined };
+        const list = roles[key];
+        if (!Array.isArray(list)) return { ok: false, error: invalidRoles(`roles.${key} must be an array of ${allowed}; received ${JSON.stringify(list)}.`) };
+        const out: AgentBackendId[] = [];
+        for (const [index, backend] of (list as unknown[]).entries()) {
+            if (!isAgentBackend(backend)) return { ok: false, error: invalidRoles(`roles.${key}[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`) };
+            if (out.includes(backend)) return { ok: false, error: invalidRoles(`roles.${key} contains a duplicate; received ${JSON.stringify(list)}. Allowed values: ${allowed}, each at most once.`) };
+            out.push(backend);
         }
-    }
-
+        return { ok: true, value: out };
+    };
+    const cold = parseBackendList('cold_reviewers');
+    if (!cold.ok) return cold.error;
+    const spec = parseBackendList('spec_reviewers');
+    if (!spec.ok) return spec.error;
     const unknownKeys = Object.keys(roles)
-        .filter(key => key !== 'cold_reviewers' && !PRIMARY_AGENT_ROLES.some(role => role === key))
+        .filter(key => key !== 'cold_reviewers' && key !== 'spec_reviewers' && !PRIMARY_AGENT_ROLES.some(role => role === key))
         .map(key => `roles.${key}`);
-    return { ok: true, section: coldReviewers ? { ...section, cold_reviewers: coldReviewers } : section, unknownKeys };
+    return { ok: true, section: { ...section, ...(cold.value ? { cold_reviewers: cold.value } : {}), ...(spec.value ? { spec_reviewers: spec.value } : {}) }, unknownKeys };
 }
 
 export function loadRolesSection(root: string): RolesSectionLoad {

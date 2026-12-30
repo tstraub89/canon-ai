@@ -40,7 +40,7 @@ with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in
 
 ## Provider presets and review lenses
 
-Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The last three default to zero-Claude operation. The optional main-checkout `roles` section overrides `author`, `spec_reviewer`, `implementer`, `reviewer` and `qa` with `claude`, `codex` or `agy`. Use an ordered list of unique backend IDs for `cold_reviewers`. An empty list leaves the anchored lens on the reviewer's backend. Canon resolves this `RoleConfig` on each run. [Provider Selection](../docs/pipeline-orchestrator.md#provider-selection)
+Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The last three default to zero-Claude operation. The optional main-checkout `roles` section overrides `author`, `spec_reviewer`, `implementer`, `reviewer` and `qa` with `claude`, `codex` or `agy`. Use an ordered list of unique backend IDs for `cold_reviewers`. An empty list leaves the anchored lens on the reviewer's backend. Set `roles.spec_reviewers` to an ordered list of unique backend IDs to run parallel spec-review lenses; the `spec_reviewer` synthesizes their evidence into the review. The default empty list keeps a single session. Canon resolves this `RoleConfig` on each run. [Provider Selection](../docs/pipeline-orchestrator.md#provider-selection)
 
 Claude lenses deny `Edit`, `Write` and `NotebookEdit` and use prompt restrictions for Bash. Codex lenses use a read-only sandbox. Gemini lenses use the prompt and your saved settings.
 
