@@ -1,7 +1,7 @@
 {
   "id": "operator-agnostic-skills",
   "title": "Make canon skills, agent files, and CLI setup operator-agnostic",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-30",
   "updated": "2026-12-30",
   "branch": "task/operator-agnostic-skills",
@@ -60,7 +60,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },

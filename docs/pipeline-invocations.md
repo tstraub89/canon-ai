@@ -2021,3 +2021,18 @@
 | 2026-12-30T00:23:36.778Z | exempt-node-modules-link-implement | code_review | claude:code-review-anchored | claude-opus-5-5 | 1 | 144.8s | 2702526 | ok | - |
 | 2026-12-30T00:23:36.784Z | exempt-node-modules-link-implement | code_review | claude:code-review-cold | claude-opus-5-5 | 1 | 230.9s | 4850376 | ok | - |
 | 2026-12-30T00:46:38.853Z | exempt-node-modules-link-implement | qa | claude | claude-haiku-5-5 | 0 | 99.6s | 1160661 | ok | medium |
+| 2026-12-30T05:13:58.931Z | operator-agnostic-skills | spec_review | codex | gpt-6-luna | 0 | 65.4s | 562528 | ok | high | commands=7; empty=0; reasoning=1230 |
+| 2026-12-30T05:14:45.050Z | operator-agnostic-skills | spec | claude | opus | 0 | 46.0s | 725176 | ok | medium | commands=7; empty=0; reasoning=1222 |
+| 2026-12-30T05:15:38.631Z | operator-agnostic-skills | spec_review | codex | gpt-6-luna | 1 | 53.5s | 1081296 | ok | high | commands=3; empty=0; reasoning=2855 |
+| 2026-12-30T05:23:36.234Z | operator-agnostic-skills | plan | claude | opus | 0 | 285.2s | 4499513 | ok | medium | commands=32; empty=0; reasoning=9936 |
+| 2026-12-30T05:41:40.824Z | operator-agnostic-skills | implement | codex | gpt-6-luna | 0 | 1082.3s | 7666894 | ok | high | commands=45; empty=0; reasoning=8406 |
+| 2026-12-30T05:44:38.437Z | operator-agnostic-skills | code_review | codex | gpt-6-luna | 0 | 143.1s | - | ok | high | - |
+| 2026-12-30T05:50:53.224Z | operator-agnostic-skills | code_review | claude | opus | 0 | 374.7s | 1826791 | ok | medium | commands=10; empty=0; reasoning=4608 |
+| 2026-12-30T05:50:53.230Z | operator-agnostic-skills | code_review | claude:code-review-cold | claude-opus-5-5 | 0 | 161.8s | 2562557 | ok | - | - |
+| 2026-12-30T05:50:53.236Z | operator-agnostic-skills | code_review | claude:code-review-anchored | claude-opus-5-5 | 0 | 233.1s | 4159500 | ok | - | - |
+| 2026-12-30T06:02:01.534Z | operator-agnostic-skills | implement | codex | gpt-6-luna | 1 | 667.6s | 15403311 | ok | high | commands=26; empty=0; reasoning=14983 |
+| 2026-12-30T06:03:03.400Z | operator-agnostic-skills | code_review | codex | gpt-6-luna | 1 | 59.6s | - | ok | high | - |
+| 2026-12-30T06:06:23.034Z | operator-agnostic-skills | code_review | claude | opus | 1 | 199.6s | 916497 | ok | medium | commands=3; empty=0; reasoning=1147 |
+| 2026-12-30T06:06:23.038Z | operator-agnostic-skills | code_review | claude:code-review-cold | claude-opus-5-5 | 1 | 87.8s | 1649387 | ok | - | - |
+| 2026-12-30T06:06:23.042Z | operator-agnostic-skills | code_review | claude:code-review-anchored | claude-opus-5-5 | 1 | 142.1s | 1746210 | ok | - | - |
+| 2026-12-30T06:08:48.946Z | operator-agnostic-skills | qa | claude | claude-haiku-5-5 | 0 | 145.1s | 2121844 | ok | medium | commands=9; empty=0; reasoning=20440 |
