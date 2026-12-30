@@ -35,3 +35,9 @@
 | 2026-12-30T08:58:00.032Z | orchestrator-code-review-lenses | code_review | claude:code-review-anchored | claude-opus-5-5 | 2 | 241.4s | 3665499 | ok | - | - |
 | 2026-12-30T08:58:00.039Z | orchestrator-code-review-lenses | code_review | claude:code-review-cold | claude-opus-5-5 | 2 | 487.4s | 9055911 | ok | - | - |
 | 2026-12-30T09:03:39.212Z | orchestrator-code-review-lenses | implement | codex | gpt-6.2-sol | 3 | 338.5s | 45542784 | ok | high | commands=14; empty=0; reasoning=27973 |
+| 2026-12-30T09:09:44.648Z | orchestrator-code-review-lenses | code_review | codex | gpt-6.2-sol | 3 | 363.7s | - | ok | high | - |
+| 2026-12-30T09:18:49.260Z | orchestrator-code-review-lenses | code_review | claude | opus | 3 | 544.6s | 2026425 | ok | high | commands=4; empty=0; reasoning=1628 |
+| 2026-12-30T09:18:49.266Z | orchestrator-code-review-lenses | code_review | claude:code-review-anchored | claude-opus-5-5 | 3 | 331.9s | 3150098 | ok | - | - |
+| 2026-12-30T09:18:49.273Z | orchestrator-code-review-lenses | code_review | claude:code-review-cold | claude-opus-5-5 | 3 | 462.1s | 8287427 | ok | - | - |
+| 2026-12-30T09:21:34.977Z | orchestrator-code-review-lenses | qa | claude | claude-haiku-5-5 | 0 | 165.1s | 1846348 | ok | medium | commands=7; empty=0; reasoning=25027 |
+| 2026-12-30T09:21:44.636Z | orchestrator-code-review-lenses | qa_fixup | claude | claude-haiku-5-5 | - | 9.0s | 886694 | ok | medium | commands=2; empty=0; reasoning=146 |

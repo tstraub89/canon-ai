@@ -1,7 +1,7 @@
 {
   "id": "orchestrator-code-review-lenses",
   "title": "Run code-review lenses from the orchestrator instead of Claude sub-agents",
-  "status": "code_review",
+  "status": "human_review",
   "created": "2026-12-30",
   "updated": "2026-12-30",
   "branch": "task/orchestrator-code-review-lenses",
@@ -46,18 +46,18 @@
       "auto_block_count": 1
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
-      "iterations": 3,
-      "iterations_current_loop": 3,
-      "iterations_total": 3,
+      "verdict": "approved_with_nits",
+      "iterations": 0,
+      "iterations_current_loop": 0,
+      "iterations_total": 4,
       "changes_requested_total": 3,
       "auto_block_count": 0,
       "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {

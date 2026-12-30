@@ -1,0 +1,17 @@
+<!-- round=1 reviewed_sha=f06434b533cfb49657e557d6aecbe9b7f768560a scope=full base=main reason="Round 1 (initial review)" -->
+
+The new Claude lens launches weaken interactive permission safeguards, and the validators allow incomplete returns to reach synthesis. The 215 focused tests, type check, lint, template sync, and docs-reference check passed; a live Claude review was not run.
+
+Full review comments:
+
+- [P1] Preserve permission safeguards for Claude lenses in interactive runs — /Users/tstraub/canon-ai/.canon/worktrees/orchestrator-code-review-lenses/src/orchestrator/agents/claude.ts:375-378
+  With `canon run --interactive`, the two new Claude lenses launch before the foreman with `--dangerously-skip-permissions`. The read-only prompt does not restrict tool access, so an operator who selected interactive mode to approve tool calls now gets two sessions that can modify the checkout without asking. Run the lenses headlessly with enforced read-only permissions and update the trust-model description in `README.md:310` to distinguish them from the foreman. See [AGENTS.md:47](AGENTS.md#L47).
+
+- [P2] Keep startup hook context out of the cold-Claude lens — /Users/tstraub/canon-ai/.canon/worktrees/orchestrator-code-review-lenses/src/orchestrator/phases/code-review.ts:591-594
+  Moving cold-Claude from a subagent to a top-level session makes it run `SessionStart` hooks. In this repo, `.claude/settings.json:74–81` runs `canon task list`, and Claude Code injects that stdout into the session. The lens therefore receives task IDs, titles, and phases even though the diff excludes `tasks/` and the prompt says the diff and range are its only inputs. Isolate cold-Claude from startup context injection and add a regression check for a repo with a task-list hook.
+
+- [P2] Reject blank findings sections before launching synthesis — /Users/tstraub/canon-ai/.canon/worktrees/orchestrator-code-review-lenses/src/orchestrator/phases/code-review.ts:61-70
+  The validators accept `COLD_FINDINGS:` with no body followed by `COLD_OVERALL_SIGNAL: approve`, and an anchored pass likewise accepts a bare `STAGE_2_FINDINGS:` marker. Both skip the retry and reach synthesis as validated evidence even though the charters require findings or an explicit `(none)`. In carry mode, a blank Stage 2 section can also appear to satisfy the foreman's requirement that Stage 2 ran. Validate section contents, not just marker presence, and add regression cases for both blank returns. See [AGENTS.md:48](AGENTS.md#L48).
+
+- [P2] Finish updating the lens contract in QA before shipping — /Users/tstraub/canon-ai/.canon/worktrees/orchestrator-code-review-lenses/tasks/orchestrator-code-review-lenses/handoff.md:83-83
+  The handoff correctly assigns the remaining doc updates to QA, but this diff still leaves contradictory guidance: `docs/architecture.md:79` and `docs/product-context.md:38` say the foreman runs the Claude lenses, `docs/codebase-map.md:187` points to the retired agent files, and `docs/patterns.md:148` says task exclusion only reaches Gemini surfaces. Update those restatements in QA so readers can locate the current charters and understand which diffs exclude task artifacts. See [AGENTS.md:47](AGENTS.md#L47).
