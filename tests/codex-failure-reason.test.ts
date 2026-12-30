@@ -940,3 +940,108 @@ for (const phase of ['spec', 'plan', 'qa'] as const) {
         });
     });
 }
+
+for (const phase of ['spec', 'plan', 'qa'] as const) {
+    for (const backend of ['codex', 'agy'] as const) {
+        void test(`failed ${backend} ${phase} cannot use a stale artifact`, () => {
+            withTempDir('stale-artifact-after-failure-', dir => {
+                const id = 'stale-artifact';
+                const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+                const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+                const phases = ['spec', 'spec_review', 'plan', 'implement', 'code_review', 'qa', 'human_review'] as const;
+                for (const step of phases) {
+                    status.phases[step]!.status = phases.indexOf(step) < phases.indexOf(phase) ? 'done' : 'pending';
+                }
+                status.status = phase;
+                status.phases.spec_review!.verdict = phase === 'spec' ? 'changes_requested' : 'approved';
+                status.phases.code_review!.verdict = 'approved';
+                fs.writeFileSync(fixture.statusPath, JSON.stringify(status));
+                const artifactPaths = { spec: 'spec.md', plan: 'plan.md', qa: 'done.md' };
+                const artifact = path.join(fixture.tasksRoot, id, artifactPaths[phase]);
+                if (phase !== 'spec') {
+                    fs.writeFileSync(artifact, phase === 'plan' ? '# Plan\n\nEarlier plan.\n' : '# Done\n\n## Follow-ups\n\nNone.\n');
+                }
+                const priorArtifact = fs.readFileSync(artifact, 'utf8');
+                fs.mkdirSync(path.join(fixture.localDir, '.canon'), { recursive: true });
+                fs.writeFileSync(path.join(fixture.localDir, '.canon/config.json'),
+                    JSON.stringify({ roles: { [phase === 'qa' ? 'qa' : 'author']: backend } }));
+                const diagnostic = `fixture ${phase} backend failed`;
+                fs.writeFileSync(path.join(fixture.fakeBins, backend), [
+                    `#!${process.execPath}`,
+                    'if (process.argv.includes("--version")) { console.log("fixture version"); process.exit(0); }',
+                    backend === 'codex'
+                        ? `console.log(${JSON.stringify(JSON.stringify({ type: 'error', message: diagnostic }))});`
+                        : `console.error(${JSON.stringify(diagnostic)});`,
+                    ...(phase === 'qa' && backend === 'codex' ? [
+                        `console.log(${JSON.stringify(JSON.stringify({
+                            type: 'item.completed', item: { type: 'agent_message', text: '# QA Summary\n\n## Follow-ups\n\nNone.\n' },
+                        }))});`,
+                    ] : []),
+                    'process.exitCode = 7;',
+                ].join('\n'), { mode: 0o755 });
+                const run = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+                    CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees'),
+                });
+                const output = combinedOutput(run);
+                assert.equal(run.status, 2, output);
+                assert.match(output, new RegExp(`exited with status 7.*${phase}`));
+                assert.ok(output.includes(diagnostic), output);
+                assert.doesNotMatch(output, /Auto-advanced|Attempting one-shot retry|Salvaged/);
+                const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+                assert.equal(after.phases[phase]?.status, 'blocked');
+                assert.ok(after.escalations?.at(-1)?.reason.includes(diagnostic));
+                assert.equal(fs.readFileSync(artifact, 'utf8'), priorArtifact);
+                if (phase === 'qa' && backend === 'codex') {
+                    // The failed command must not salvage an otherwise valid summary.
+                    fs.writeFileSync(fixture.statusPath, JSON.stringify(status));
+                    const template = fs.readFileSync(path.join(WORKTREE_ROOT, '.canon/templates/done.md'), 'utf8');
+                    fs.writeFileSync(artifact, template);
+                    const second = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+                        CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees'),
+                    });
+                    assert.equal(second.status, 2, combinedOutput(second));
+                    assert.doesNotMatch(combinedOutput(second), /Salvaged|Auto-advanced/);
+                    assert.equal(fs.readFileSync(artifact, 'utf8'), template);
+                }
+            });
+        });
+    }
+}
+
+void test('a failed Codex spec bookkeeping retry cannot advance from the file it left', () => {
+    withTempDir('failed-spec-bookkeeping-', dir => {
+        const id = 'spec-retry-failure';
+        const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+        const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        status.status = 'spec';
+        status.phases.spec!.status = 'in_progress';
+        status.sessions = { author: 'spec-author' };
+        status.session_backends = { author: 'codex' };
+        status.provider = 'codex';
+        fs.writeFileSync(fixture.statusPath, JSON.stringify(status));
+        const artifact = path.join(fixture.tasksRoot, id, 'spec.md');
+        const validSpec = fs.readFileSync(artifact, 'utf8');
+        fs.writeFileSync(artifact, fs.readFileSync(path.join(WORKTREE_ROOT, '.canon/templates/spec.md')));
+        fs.writeFileSync(path.join(fixture.fakeBins, 'codex'), [
+            `#!${process.execPath}`,
+            `require('node:fs').writeFileSync(${JSON.stringify(artifact)}, ${JSON.stringify(validSpec)});`,
+            'console.log(JSON.stringify({type:"error",message:"bookkeeping transport failed"}));',
+            'process.exitCode = 7;',
+        ].join('\n'), { mode: 0o755 });
+        const mainUrl = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+        const result = runNodeInline(`
+            import { checkAndRoute, withAgentSessionPark } from ${JSON.stringify(mainUrl)};
+            await withAgentSessionPark('spec', ['${id}'], () => checkAndRoute('spec', ['${id}']));
+        `, {
+            ...process.env, CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
+            PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
+        }, fixture.localDir);
+        const output = combinedOutput(result);
+        assert.equal(result.status, 2, output);
+        assert.match(output, /Retrying codex session spec-aut/);
+        assert.match(output, /exited with status 7 before completing spec.*bookkeeping transport failed/);
+        assert.doesNotMatch(output, /Retry produced artifact/);
+        assert.equal(fs.readFileSync(artifact, 'utf8'), validSpec);
+        assert.equal(readStatusFromPath(fixture.statusPath).phases.spec?.status, 'blocked');
+    });
+});

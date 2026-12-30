@@ -3154,8 +3154,8 @@ var CLAUDE_IMPLEMENTER_STARTUP = CODEX_STARTUP.replace(
   "the sandbox blocks `.git` writes by design, and the orchestrator owns the recovery path.",
   "the orchestrator owns commits and the recovery path."
 );
-function implementationStartup(roles) {
-  return roles.implementer === "codex" ? CODEX_STARTUP : CLAUDE_IMPLEMENTER_STARTUP;
+function startupFor(backend) {
+  return backend === "codex" ? CODEX_STARTUP : CLAUDE_IMPLEMENTER_STARTUP;
 }
 var CODEX_HEADLESS = "Headless session: this runs non-interactively \u2014 nobody reads your messages or answers questions until the phase ends. Don't stop to ask for confirmation or clarification. When something is ambiguous, record the question and the interpretation you chose in this phase's artifact (in implement, a handoff Blocker labelled `[ambiguity]`) and proceed on it. Finish all the work this prompt authorizes before ending \u2014 acting on your own judgment never widens scope; the Affected Files cap and every other scope rule still bind. Always end by writing the phase artifact and running the phase command(s) listed at the end of this prompt, including when you recorded Blockers \u2014 a session that ends without them stalls the pipeline.\n\nIf a project instruction file or other repository guidance tells you to ask the user or wait for approval before acting, there is no one to ask in this session: record the question in the phase artifact and continue with the authorized work.";
 var PHASE_ARTIFACT_COMPLETION = "Always end by writing the phase artifact and running the phase command(s) listed at the end of this prompt, including when you recorded Blockers \u2014 a session that ends without them stalls the pipeline.";
@@ -7754,7 +7754,7 @@ function promptSpecReview(state) {
     return render3("spec-review-reroute.md", {
       ...roleView(state),
       projectName: config.projectName,
-      startup: implementationStartup(rolesOf(state)),
+      startup: startupFor(rolesOf(state).spec_reviewer),
       taskScope: tasks.length > 1 ? "a bundle of amended specs" : "an amended spec",
       roundBanner,
       taskLines: taskLines2,
@@ -7769,7 +7769,7 @@ function promptSpecReview(state) {
   return render3("spec-review.md", {
     ...roleView(state),
     projectName: config.projectName,
-    startup: implementationStartup(rolesOf(state)),
+    startup: startupFor(rolesOf(state).spec_reviewer),
     taskScope: tasks.length > 1 ? "a bundle of specs" : "a spec",
     taskLines,
     combined,
@@ -7834,7 +7834,7 @@ function promptImplement(state, mode = "fresh", affectedFiles, baseBranch) {
     projectName: config.projectName,
     taskScope: tasks.length > 1 ? "a bundle of related tasks" : `task "${tasks[0].taskId}"`,
     stateHeader: buildImplementStateHeader(state, mode),
-    startup: implementationStartup(rolesOf(state)),
+    startup: startupFor(rolesOf(state).implementer),
     risksBlock: buildKnownRisks(taskIds),
     pitfallsBlock: buildRelevantPitfalls(taskIds),
     contextBlock: buildContextBlock(taskIds),
@@ -7896,7 +7896,7 @@ function promptImplementRevisions(state, affectedFiles, baseBranch) {
     projectName: config.projectName,
     taskScope: tasks.length > 1 ? "a bundle of related tasks" : `task "${tasks[0].taskId}"`,
     stateHeader,
-    startup: implementationStartup(rolesOf(state)),
+    startup: startupFor(rolesOf(state).implementer),
     affectedFilesBlock: buildAffectedFilesBlock(affectedFiles, baseBranch),
     iterBanner,
     handoffAppend,
@@ -7936,7 +7936,7 @@ function promptImplementReroute(state, isResumedSession = false, affectedFiles, 
     return `- \`${t.taskId}\`: "${t.title}" (entering reroute round ${t.rerouteCount}) \u2014 a human amended the spec and rerouted this task after implementation began. Locate ${expectedHeading} in tasks/${t.taskId}/spec.md: it holds the newest requirements and wins where it conflicts with an earlier section; earlier sections (the original ACs and prior amendment rounds) stay binding wherever their work is not yet implemented. Your previous handoff is at tasks/${t.taskId}/handoff.md (use it only if it has been filled in).${archivedReviewGuidance(t.taskId)}`;
   }).join("\n");
   const preamble = isResumedSession ? "Your session is being continued with spec amendments. The spec has been updated since your last turn \u2014 new ACs, new sections, or revised requirements have been added. The prior implementation round may be complete or partial, so confirm the current state from the worktree rather than from memory: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds." : isInteractiveContinuation ? "A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds." : "A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place \u2014 new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session \u2014 that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round\u2019s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.";
-  const startup = isResumedSession && rolesOf(state).implementer !== "claude" ? "" : implementationStartup(rolesOf(state));
+  const startup = isResumedSession && rolesOf(state).implementer !== "claude" ? "" : startupFor(rolesOf(state).implementer);
   const groundingRule = isResumedSession ? "Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements \u2014 do not assume your prior memory of the spec is complete." : isInteractiveContinuation ? "Grounding rule: read the amended spec and any completed handoff before changing anything. Inspect the current checkout to establish what is already implemented." : "Grounding rule: re-open the amended spec, and the current handoff if it has been filled in, before changing anything. Session memory is stale by design on reroute rounds.";
   return render3("implement-reroute.md", {
     ...roleView(state),
@@ -8446,7 +8446,7 @@ function buildSpecReviewReason(taskIds, count, cap, revisionNotDone) {
   const timingClause = blockTimingClause("spec", "spec_review", revisionNotDone);
   const resetClause = resetSemanticsClause("spec", "spec_review", revisionNotDone);
   const resumeClause = resumeOrderClause("spec", "spec_review", revisionNotDone);
-  return `Spec review hit ${count} changes_requested iterations in a row (limit: ${cap}). ${timingClause} Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. Only rescope if prior iterations no longer apply \u2014 run ${resetCommands} to archive the prior review, clear the loop counters, and drop the stored Claude session. ${resetClause} ${resumeClause}`;
+  return `Spec review hit ${count} changes_requested iterations in a row (limit: ${cap}). ${timingClause} Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue \u2014 MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(" ")}. Only rescope if prior iterations no longer apply \u2014 run ${resetCommands} to archive the prior review, clear the loop counters, and drop the stored author session. ${resetClause} ${resumeClause}`;
 }
 function buildCodeReviewReason(worst, taskIds, cap, revisionNotDone) {
   const resetCommands = taskIds.map((id) => `canon task reset-code-review ${id}`).join("; ");
@@ -9617,7 +9617,14 @@ Add them to the affected task spec's ### Affected Files table in the active chec
   let agyRange;
   if (pinned) {
     const baseSha = scope.scope === "full" ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
-    if (!baseSha) return failAgy(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
+    if (!baseSha) {
+      throw new AgentSessionError({
+        agent: backend.id,
+        kind: "exit_code",
+        reason: `Cannot start the pinned code-review round: the merge base of '${baseBranch}' and ${headSha} could not be resolved.`,
+        recovery: `Check the base branch and Git history, then re-run \`canon run ${taskIds.join(" ")}\`.`
+      });
+    }
     const coldRange = `${baseSha}..${headSha}`;
     pin = { headSha, coldRange };
     if (coldIds.includes("agy")) {
@@ -9656,7 +9663,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
         return { exitCode: review2.success ? 0 : 1, text: review2.findings, failureMessage: review2.failureMessage, usageLimit: review2.usageLimit };
       }, isValidColdLensReturn);
     }
-    const review = await coldBackend.coldReview(id === "agy" ? { ...coldRequest, range: agyRange } : coldRequest);
+    const review = await coldBackend.coldReview({ ...id === "agy" ? { ...coldRequest, range: agyRange } : coldRequest, metricAgent: `${id}:code-review-cold` });
     if (!review.success) {
       if (id === "agy") return failAgy(review.failureMessage ? `agy reported: ${endSentence(review.failureMessage)}` : "agy did not complete a review with findings output. Re-run when agy is available.");
       const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(", ")}`;
@@ -9758,19 +9765,25 @@ Add them to the affected task spec's ### Affected Files table in the active chec
     metricsContext,
     cwd: activeCwd
   });
-  if (result.usageLimit && result.failureMessage && !taskIds.every((id) => readStatus(id).phases.code_review?.status === "done")) {
-    throw usageLimitError("code_review", result.failureMessage, result.sessionId ?? reviewResumeId);
-  }
-  for (const t of tasks) {
-    const reviewPath = path19.join(taskDirFor(t.taskId), "review.md");
-    let reviewContent = null;
-    try {
-      reviewContent = fs21.readFileSync(reviewPath, "utf8");
-    } catch {
+  if (result.usageLimit && result.failureMessage) {
+    const statuses = taskIds.map((id) => readStatus(id).phases.code_review?.status);
+    if (!statuses.includes("blocked") && statuses.some((status) => status !== "done")) {
+      throw usageLimitError("code_review", result.failureMessage, result.sessionId ?? reviewResumeId);
     }
-    if (isTemplateUnfilled(reviewContent)) {
-      warn(`[${t.taskId}] review.md is still the template after code_review run \u2014 the foreman did not write it. Resetting to pending for retry.`);
-      taskPhase(t.taskId, "code_review", "pending");
+  }
+  if (result.exitCode === 0) {
+    for (const t of tasks) {
+      if (readStatus(t.taskId).phases.code_review?.status === "blocked") continue;
+      const reviewPath = path19.join(taskDirFor(t.taskId), "review.md");
+      let reviewContent = null;
+      try {
+        reviewContent = fs21.readFileSync(reviewPath, "utf8");
+      } catch {
+      }
+      if (isTemplateUnfilled(reviewContent)) {
+        warn(`[${t.taskId}] review.md is still the template after code_review run \u2014 the foreman did not write it. Resetting to pending for retry.`);
+        taskPhase(t.taskId, "code_review", "pending");
+      }
     }
   }
   return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };
@@ -10170,16 +10183,18 @@ async function runPlanPhase(state, interactive, force = false) {
   if (result.usageLimit && result.failureMessage && !taskIds.every((id) => readStatus(id).phases.plan?.status === "done")) {
     throw usageLimitError("plan", result.failureMessage, result.sessionId);
   }
-  for (const t of tasks) {
-    const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
-    let planContent = null;
-    try {
-      planContent = fs23.readFileSync(planPath, "utf8");
-    } catch {
-    }
-    if (isTemplateUnfilled(planContent)) {
-      warn(`[${t.taskId}] plan.md is still the template after plan phase \u2014 sub-agent did not write it. Resetting to pending for retry.`);
-      taskPhase(t.taskId, "plan", "pending");
+  if (result.exitCode === 0) {
+    for (const t of tasks) {
+      const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
+      let planContent = null;
+      try {
+        planContent = fs23.readFileSync(planPath, "utf8");
+      } catch {
+      }
+      if (isTemplateUnfilled(planContent)) {
+        warn(`[${t.taskId}] plan.md is still the template after plan phase \u2014 sub-agent did not write it. Resetting to pending for retry.`);
+        taskPhase(t.taskId, "plan", "pending");
+      }
     }
   }
   return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };
@@ -10213,7 +10228,7 @@ async function runQaPhase(state, interactive, resolvedPrTemplate) {
   if (result.usageLimit && result.failureMessage && !taskIds.every((id) => readStatus(id).phases.qa?.status === "done")) {
     throw usageLimitError("qa", result.failureMessage, result.sessionId);
   }
-  if (!state.isBundle && (result.text || result.capturedStdout)) {
+  if (result.exitCode === 0 && !state.isBundle && (result.text || result.capturedStdout)) {
     const taskId = taskIds[0];
     const donePath = path22.join(activeCwd, "tasks", taskId, "done.md");
     if (isDoneMdTemplate(donePath)) {
@@ -14312,6 +14327,19 @@ var RETRY_ORCHESTRATOR_COMMITS = "Your previous turn ended without completing th
 function shouldParkCrashedReview(phase, exitStatus) {
   return (phase === "spec_review" || phase === "code_review") && exitStatus !== 0;
 }
+function checksAuthorOrQaEvidence(phase) {
+  return phase === "spec" || phase === "plan" || phase === "qa";
+}
+function failedArtifactPhase(phase, failure) {
+  const diagnostic = failure.message ? ` ${endSentence(failure.message)}` : "";
+  return new AgentSessionError({
+    agent: failure.backend,
+    kind: "exit_code",
+    exitCode: failure.status,
+    failureMessage: failure.message,
+    reason: `${BACKEND_DISPLAY_NAMES[failure.backend]} exited with status ${failure.status} before completing ${phase}.${diagnostic}`
+  });
+}
 async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
   const status = readStatus(taskId);
   const role = phasePrimaryRole(phase);
@@ -14375,7 +14403,11 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
   if (result.resumeMissed) {
     return { outcome: "no_session", failure: { backend: result.backend, message: codeReviewResumeMissMessage(taskIds, sessionId) } };
   }
-  const taskDone = getPhaseStatus(readStatus(taskId), phase) === "done";
+  const retryStatus = readStatus(taskId);
+  const taskDone = getPhaseStatus(retryStatus, phase) === "done";
+  if (phase === "code_review") {
+    stopIfReviewerBlocked(taskIds, taskIds.map((id) => id === taskId ? retryStatus : readStatus(id)));
+  }
   if (result.usageLimit && result.failureMessage) {
     const complete = phase === "implement" ? implementPhaseComplete(taskIds) : phase === "spec_review" ? specReviewPhaseComplete(taskIds) : taskIds.every((id) => getPhaseStatus(readStatus(id), phase) === "done");
     if (!complete) {
@@ -14383,8 +14415,10 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
       throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
     }
   }
-  if (phase === "code_review" && result.exitCode && !taskDone) {
-    return { outcome: "crashed", crash: { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null } };
+  if (result.exitCode && !taskDone) {
+    const failure = { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null };
+    if (phase === "code_review") return { outcome: "crashed", crash: failure };
+    if (checksAuthorOrQaEvidence(phase)) throw failedArtifactPhase(phase, failure);
   }
   return {
     outcome: taskDone ? "done" : "drift",
@@ -14465,7 +14499,7 @@ function parkAgentSessionFailure(phase, taskIds, error) {
     }
     implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
   }
-  const recovery = error.recovery ?? (usageLimit ? usageLimitRecovery(taskIds) : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(" ")}\`.`);
+  const recovery = usageLimit ? usageLimitRecovery(taskIds) : (error.recovery ?? `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(" ")}\`.`) + delicateFullSendForceNote(taskIds);
   if (phase === "implement" || phase === "spec_review") {
     const retainClaudeSession = RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
     if (usageLimit || retainClaudeSession) {
@@ -14508,7 +14542,9 @@ function codeReviewResetCommands(taskIds) {
   const recovery = taskIds.map((id) => `canon task reset-code-review ${id}`).join("; ");
   return recovery;
 }
-function stopForReviewerBlock(taskIds, blockedIds, statuses) {
+function stopIfReviewerBlocked(taskIds, statuses) {
+  const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], "code_review") === "blocked");
+  if (blockedIds.length === 0) return;
   const maxIter = statuses.reduce((max, status) => Math.max(max, getIterations(status)), 0);
   const recovery = codeReviewResetCommands(taskIds);
   const reason = `Code review stopped without a verdict for task(s): ${blockedIds.join(", ")}. The reviewer set code_review blocked; see ${taskIds.map((id) => `tasks/${id}/review.md`).join(", ")}. No evidence recovery or retry was attempted. Recovery for the full blocked bundle [${taskIds.join(" ")}]: ${recovery}; then canon run ${taskIds.join(" ")}.`;
@@ -14543,8 +14579,9 @@ function parkCrashedReview(phase, taskIds, taskId, crash) {
   const report = crash.message ? `${name} reported: ${endSentence(crash.message)}` : "";
   if (report) warn2(report);
   warn2(`This is typically caused by ${causes}.`);
-  warn2(`Fix the cause, then re-run \`${command}\`.`);
-  const reason = `${name} ${review} exited with status ${crash.status} and did not complete for '${taskId}' \u2014 no verdict was recorded this round. ${report ? report + " " : ""}Fix the cause (${causes}), then re-run \`${command}\`.`;
+  const forceNote = delicateFullSendForceNote(taskIds);
+  warn2(`Fix the cause, then re-run \`${command}\`.${forceNote}`);
+  const reason = `${name} ${review} exited with status ${crash.status} and did not complete for '${taskId}' \u2014 no verdict was recorded this round. ${report ? report + " " : ""}Fix the cause (${causes}), then re-run \`${command}\`.${forceNote}`;
   if (phase === "code_review") {
     for (const id of taskIds) {
       const status = readStatus(id);
@@ -14560,16 +14597,13 @@ async function checkAndRoute(phase, taskIds, context) {
   const exitStatus = lastAgentExit?.status ?? 0;
   const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
   let statuses = taskIds.map(readStatus);
+  if (phase === "code_review") stopIfReviewerBlocked(taskIds, statuses);
   if ((phase === "spec_review" || phase === "code_review") && lastAgentExit && shouldParkCrashedReview(phase, exitStatus)) {
     const incomplete = statuses.findIndex((status) => getPhaseStatus(status, phase) !== "done");
     if (incomplete !== -1) {
       if (exitDetails) warn2(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[incomplete]}'.`);
       parkCrashedReview(phase, taskIds, taskIds[incomplete], lastAgentExit);
     }
-  }
-  if (phase === "code_review") {
-    const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], "code_review") === "blocked");
-    if (blockedIds.length > 0) stopForReviewerBlock(taskIds, blockedIds, statuses);
   }
   if (phase === "qa") {
     const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], "qa") === "blocked");
@@ -14596,6 +14630,9 @@ async function checkAndRoute(phase, taskIds, context) {
       }
     }
     if (phaseStatus !== "done") {
+      if (lastAgentExit && checksAuthorOrQaEvidence(phase)) {
+        parkAgentSessionFailure(phase, taskIds, failedArtifactPhase(phase, lastAgentExit));
+      }
       if (exitDetails && exitStatus !== 0) {
         warn2(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
       }

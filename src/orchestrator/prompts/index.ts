@@ -11,7 +11,7 @@ import { buildContextBlock, buildImplementStateHeader, buildKnownRisks } from '.
 import { buildRelevantPitfalls } from '../pitfalls.js';
 import { taskDirFor } from '../state.js';
 import { findNewestReviewArchive } from '../review-archive.js';
-import { CLAUDE_STARTUP, implementationStartup, QA_STARTUP, phaseCommands, taskList } from './helpers.js';
+import { CLAUDE_STARTUP, startupFor, QA_STARTUP, phaseCommands, taskList } from './helpers.js';
 import { renderTemplate } from './render.js';
 import type { PipelineState, TaskContext } from '../types.js';
 import codeReviewAnchoredTemplate from './templates/code-review-anchored.md';
@@ -286,7 +286,7 @@ export function promptSpecReview(state: PipelineState): string {
         return render('spec-review-reroute.md', {
             ...roleView(state),
             projectName: config.projectName,
-            startup: implementationStartup(rolesOf(state)),
+            startup: startupFor(rolesOf(state).spec_reviewer),
             taskScope: tasks.length > 1 ? 'a bundle of amended specs' : 'an amended spec',
             roundBanner,
             taskLines,
@@ -303,7 +303,7 @@ export function promptSpecReview(state: PipelineState): string {
     return render('spec-review.md', {
         ...roleView(state),
         projectName: config.projectName,
-        startup: implementationStartup(rolesOf(state)),
+        startup: startupFor(rolesOf(state).spec_reviewer),
         taskScope: tasks.length > 1 ? 'a bundle of specs' : 'a spec',
         taskLines,
         combined,
@@ -384,7 +384,7 @@ export function promptImplement(
         projectName: config.projectName,
         taskScope: tasks.length > 1 ? 'a bundle of related tasks' : `task "${tasks[0].taskId}"`,
         stateHeader: buildImplementStateHeader(state, mode),
-        startup: implementationStartup(rolesOf(state)),
+        startup: startupFor(rolesOf(state).implementer),
         risksBlock: buildKnownRisks(taskIds),
         pitfallsBlock: buildRelevantPitfalls(taskIds),
         contextBlock: buildContextBlock(taskIds),
@@ -480,7 +480,7 @@ export function promptImplementRevisions(
         projectName: config.projectName,
         taskScope: tasks.length > 1 ? 'a bundle of related tasks' : `task "${tasks[0].taskId}"`,
         stateHeader,
-        startup: implementationStartup(rolesOf(state)),
+        startup: startupFor(rolesOf(state).implementer),
         affectedFilesBlock: buildAffectedFilesBlock(affectedFiles, baseBranch),
         iterBanner,
         handoffAppend,
@@ -547,7 +547,7 @@ export function promptImplementReroute(
         : isInteractiveContinuation
             ? 'A human amended spec.md after implementation began and rerouted the task. This is a fresh agent session. The prior implementation round may be complete or partial. Read the updated spec to identify new or revised requirements and check the current checkout for any unfinished work from the original ACs and earlier amendment rounds.'
             : 'A human decided this task needed a spec amendment after implementation began, wrote the amendment into spec.md, and rerouted the task. The spec has been updated in place — new ACs, new sections, or revised requirements have been added since you last read it. This is a fresh agent session, **not** a resume of a prior session — that refers to the session, not to whether the prior implementation round finished. The prior implementation round may be complete or partial: this round’s scope is the amendment plus any unfinished work from the original ACs and earlier amendment rounds.';
-    const startup = isResumedSession && rolesOf(state).implementer !== 'claude' ? '' : implementationStartup(rolesOf(state));
+    const startup = isResumedSession && rolesOf(state).implementer !== 'claude' ? '' : startupFor(rolesOf(state).implementer);
     const groundingRule = isResumedSession
         ? 'Grounding rule: re-read the amended spec.md, and handoff.md if it has been filled in, before changing anything. The spec has new requirements — do not assume your prior memory of the spec is complete.'
         : isInteractiveContinuation

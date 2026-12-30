@@ -101,7 +101,7 @@ const EXIT_STATUS_TRACKING: Record<splitPolicy.AgentBackendId, { name: string; c
     codex: { name: 'Codex', crashCauses: 'out-of-credits, auth, network, or an MCP crash', completedNote: ' (likely MCP warnings)' },
     agy: { name: 'agy', crashCauses: 'agy sign-in (run one interactive `agy` session), model availability (check `agy models`), or network', completedNote: '' },
 };
-let lastAgentExit: { backend: splitPolicy.AgentBackendId; status: number; message: string | null } | null = null;
+let lastAgentExit: AgentExit | null = null;
 
 export function setCliArgsForTest(next: Partial<CliArgs>): void {
     cliArgs = { ...cliArgs, ...next };
@@ -4342,6 +4342,18 @@ export function shouldParkCrashedReview(phase: Phase, exitStatus: number): boole
     return (phase === 'spec_review' || phase === 'code_review') && exitStatus !== 0;
 }
 
+function checksAuthorOrQaEvidence(phase: Phase): phase is 'spec' | 'plan' | 'qa' {
+    return phase === 'spec' || phase === 'plan' || phase === 'qa';
+}
+
+function failedArtifactPhase(phase: 'spec' | 'plan' | 'qa', failure: AgentExit): AgentSessionError {
+    const diagnostic = failure.message ? ` ${endSentence(failure.message)}` : '';
+    return new AgentSessionError({
+        agent: failure.backend, kind: 'exit_code', exitCode: failure.status, failureMessage: failure.message,
+        reason: `${BACKEND_DISPLAY_NAMES[failure.backend]} exited with status ${failure.status} before completing ${phase}.${diagnostic}`,
+    });
+}
+
 // Resume the last agent session for this phase and prompt them to complete.
 // Single turn, terse — the agent has full conversational context already.
 export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceNote: string): Promise<RetryOutcome['outcome']> {
@@ -4350,10 +4362,10 @@ export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceN
 
 type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementAttempt'>;
 type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
-type CrashedReview = { backend: splitPolicy.AgentBackendId; status: number; message: string | null };
+type AgentExit = { backend: splitPolicy.AgentBackendId; status: number; message: string | null };
 type RetryOutcome =
     | { outcome: 'done' | 'drift' | 'no_session'; failure?: AgentFailure }
-    | { outcome: 'crashed'; crash: CrashedReview };
+    | { outcome: 'crashed'; crash: AgentExit };
 
 async function runRetryForPhase(
     taskId: string,
@@ -4423,7 +4435,11 @@ async function runRetryForPhase(
         return { outcome: 'no_session', failure: { backend: result.backend, message: codeReviewResumeMissMessage(taskIds, sessionId) } };
     }
 
-    const taskDone = getPhaseStatus(splitState.readStatus(taskId), phase) === 'done';
+    const retryStatus = splitState.readStatus(taskId);
+    const taskDone = getPhaseStatus(retryStatus, phase) === 'done';
+    if (phase === 'code_review') {
+        stopIfReviewerBlocked(taskIds, taskIds.map(id => id === taskId ? retryStatus : splitState.readStatus(id)));
+    }
     if (result.usageLimit && result.failureMessage) {
         const complete = phase === 'implement' ? implementPhaseComplete(taskIds)
             : phase === 'spec_review' ? specReviewPhaseComplete(taskIds)
@@ -4434,8 +4450,10 @@ async function runRetryForPhase(
         }
     }
 
-    if (phase === 'code_review' && result.exitCode && !taskDone) {
-        return { outcome: 'crashed', crash: { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null } };
+    if (result.exitCode && !taskDone) {
+        const failure = { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null };
+        if (phase === 'code_review') return { outcome: 'crashed', crash: failure };
+        if (checksAuthorOrQaEvidence(phase)) throw failedArtifactPhase(phase, failure);
     }
     return {
         outcome: taskDone ? 'done' : 'drift',
@@ -4544,8 +4562,9 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
         }
         implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
     }
-    const recovery = error.recovery ?? (usageLimit ? usageLimitRecovery(taskIds)
-        : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`);
+    const recovery = usageLimit ? usageLimitRecovery(taskIds)
+        : (error.recovery ?? `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`) +
+            delicateFullSendForceNote(taskIds);
     if (phase === 'implement' || phase === 'spec_review') {
         const retainClaudeSession = RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
         if (usageLimit || retainClaudeSession) {
@@ -4594,7 +4613,10 @@ function codeReviewResetCommands(taskIds: string[]): string {
     return recovery;
 }
 
-function stopForReviewerBlock(taskIds: string[], blockedIds: string[], statuses: StatusJson[]): never {
+function stopIfReviewerBlocked(taskIds: string[], statuses: readonly StatusJson[]): void {
+    const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], 'code_review') === 'blocked');
+    if (blockedIds.length === 0) return;
+
     const maxIter = statuses.reduce((max, status) => Math.max(max, getIterations(status)), 0);
     const recovery = codeReviewResetCommands(taskIds);
     const reason =
@@ -4626,7 +4648,7 @@ function stopIncompletePhase(phase: Phase, taskId: string, retryFailure?: AgentF
     process.exit(2);
 }
 
-function parkCrashedReview(phase: 'spec_review' | 'code_review', taskIds: string[], taskId: string, crash: CrashedReview): never {
+function parkCrashedReview(phase: 'spec_review' | 'code_review', taskIds: string[], taskId: string, crash: AgentExit): never {
     const details = EXIT_STATUS_TRACKING[crash.backend];
     const name = details?.name ?? BACKEND_DISPLAY_NAMES[crash.backend];
     const causes = details?.crashCauses ?? PARK_CAUSES[crash.backend];
@@ -4636,9 +4658,10 @@ function parkCrashedReview(phase: 'spec_review' | 'code_review', taskIds: string
     const report = crash.message ? `${name} reported: ${endSentence(crash.message)}` : '';
     if (report) warn(report);
     warn(`This is typically caused by ${causes}.`);
-    warn(`Fix the cause, then re-run \`${command}\`.`);
+    const forceNote = delicateFullSendForceNote(taskIds);
+    warn(`Fix the cause, then re-run \`${command}\`.${forceNote}`);
     const reason = `${name} ${review} exited with status ${crash.status} and did not complete for '${taskId}' — ` +
-        `no verdict was recorded this round. ${report ? report + ' ' : ''}Fix the cause (${causes}), then re-run \`${command}\`.`;
+        `no verdict was recorded this round. ${report ? report + ' ' : ''}Fix the cause (${causes}), then re-run \`${command}\`.${forceNote}`;
     if (phase === 'code_review') {
         for (const id of taskIds) {
             const status = splitState.readStatus(id);
@@ -4656,17 +4679,14 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
     const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
     let statuses = taskIds.map(splitState.readStatus);
 
+    if (phase === 'code_review') stopIfReviewerBlocked(taskIds, statuses);
+
     if ((phase === 'spec_review' || phase === 'code_review') && lastAgentExit && shouldParkCrashedReview(phase, exitStatus)) {
         const incomplete = statuses.findIndex(status => getPhaseStatus(status, phase) !== 'done');
         if (incomplete !== -1) {
             if (exitDetails) warn(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[incomplete]}'.`);
             parkCrashedReview(phase, taskIds, taskIds[incomplete], lastAgentExit);
         }
-    }
-
-    if (phase === 'code_review') {
-        const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], 'code_review') === 'blocked');
-        if (blockedIds.length > 0) stopForReviewerBlock(taskIds, blockedIds, statuses);
     }
 
     // A QA session that blocked itself stops here; evidence recovery would turn a salvaged done.md into qa done.
@@ -4700,6 +4720,9 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
             }
         }
         if (phaseStatus !== 'done') {
+            if (lastAgentExit && checksAuthorOrQaEvidence(phase)) {
+                parkAgentSessionFailure(phase, taskIds, failedArtifactPhase(phase, lastAgentExit));
+            }
             if (exitDetails && exitStatus !== 0) {
                 warn(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
             }

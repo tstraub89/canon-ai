@@ -1,4 +1,4 @@
-import type { RoleConfig } from '../../lib/pipeline-policy.js';
+import type { AgentBackendId } from '../../lib/pipeline-policy.js';
 import { resolveTaskCwd } from '../state.js';
 import type { TaskContext } from '../types.js';
 
@@ -30,8 +30,8 @@ export const CLAUDE_IMPLEMENTER_STARTUP = CODEX_STARTUP.replace(
     'the sandbox blocks `.git` writes by design, and the orchestrator owns the recovery path.',
     'the orchestrator owns commits and the recovery path.',
 );
-export function implementationStartup(roles: RoleConfig): string {
-    return roles.implementer === 'codex' ? CODEX_STARTUP : CLAUDE_IMPLEMENTER_STARTUP;
+export function startupFor(backend: AgentBackendId): string {
+    return backend === 'codex' ? CODEX_STARTUP : CLAUDE_IMPLEMENTER_STARTUP;
 }
 
 export const CODEX_HEADLESS =

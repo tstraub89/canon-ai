@@ -46,13 +46,15 @@ export async function runPlanPhase(
     if (result.usageLimit && result.failureMessage && !taskIds.every(id => readStatus(id).phases.plan?.status === 'done')) {
         throw usageLimitError('plan', result.failureMessage, result.sessionId);
     }
-    for (const t of tasks) {
-        const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
-        let planContent: string | null = null;
-        try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }
-        if (isTemplateUnfilled(planContent)) {
-            warn(`[${t.taskId}] plan.md is still the template after plan phase — sub-agent did not write it. Resetting to pending for retry.`);
-            taskPhase(t.taskId, 'plan', 'pending');
+    if (result.exitCode === 0) {
+        for (const t of tasks) {
+            const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
+            let planContent: string | null = null;
+            try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }
+            if (isTemplateUnfilled(planContent)) {
+                warn(`[${t.taskId}] plan.md is still the template after plan phase — sub-agent did not write it. Resetting to pending for retry.`);
+                taskPhase(t.taskId, 'plan', 'pending');
+            }
         }
     }
     return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };

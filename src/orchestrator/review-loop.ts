@@ -79,7 +79,7 @@ function buildSpecReviewReason(
         `if review is still converging (each round narrows on distinct, legitimate findings), ` +
         `raise the cap and continue — MAX_REVIEW_LOOPS=<n> canon run ${taskIds.join(' ')}. ` +
         `Only rescope if prior iterations no longer apply — run ${resetCommands} to archive the ` +
-        `prior review, clear the loop counters, and drop the stored Claude session. ` +
+        `prior review, clear the loop counters, and drop the stored author session. ` +
         `${resetClause} ${resumeClause}`
     );
 }

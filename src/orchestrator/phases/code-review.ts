@@ -599,7 +599,13 @@ export async function runCodeReviewPhase(
     let agyRange: ColdReviewRange | undefined;
     if (pinned) {
         const baseSha = scope.scope === 'full' ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
-        if (!baseSha) return failAgy(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
+        if (!baseSha) {
+            throw new AgentSessionError({
+                agent: backend.id, kind: 'exit_code',
+                reason: `Cannot start the pinned code-review round: the merge base of '${baseBranch}' and ${headSha} could not be resolved.`,
+                recovery: `Check the base branch and Git history, then re-run \`canon run ${taskIds.join(' ')}\`.`,
+            });
+        }
         const coldRange = `${baseSha}..${headSha}`;
         pin = { headSha, coldRange };
         if (coldIds.includes('agy')) {
@@ -639,7 +645,7 @@ export async function runCodeReviewPhase(
                 return { exitCode: review.success ? 0 : 1, text: review.findings, failureMessage: review.failureMessage, usageLimit: review.usageLimit };
             }, isValidColdLensReturn);
         }
-        const review = await coldBackend.coldReview(id === 'agy' ? { ...coldRequest, range: agyRange } : coldRequest);
+        const review = await coldBackend.coldReview({ ...(id === 'agy' ? { ...coldRequest, range: agyRange } : coldRequest), metricAgent: `${id}:code-review-cold` });
         if (!review.success) {
             if (id === 'agy') return failAgy(review.failureMessage
                 ? `agy reported: ${endSentence(review.failureMessage)}`
@@ -725,18 +731,24 @@ export async function runCodeReviewPhase(
         resumeId: reviewResumeId, metricsContext, cwd: activeCwd,
     });
 
-    if (result.usageLimit && result.failureMessage && !taskIds.every(id => readStatus(id).phases.code_review?.status === 'done')) {
-        throw usageLimitError('code_review', result.failureMessage, result.sessionId ?? reviewResumeId);
+    if (result.usageLimit && result.failureMessage) {
+        const statuses = taskIds.map(id => readStatus(id).phases.code_review?.status);
+        if (!statuses.includes('blocked') && statuses.some(status => status !== 'done')) {
+            throw usageLimitError('code_review', result.failureMessage, result.sessionId ?? reviewResumeId);
+        }
     }
 
-    for (const t of tasks) {
-        // Read from the same active task directory that the foreman just wrote.
-        const reviewPath = path.join(taskDirFor(t.taskId), 'review.md');
-        let reviewContent: string | null = null;
-        try { reviewContent = fs.readFileSync(reviewPath, 'utf8'); } catch { /* missing */ }
-        if (isTemplateUnfilled(reviewContent)) {
-            warn(`[${t.taskId}] review.md is still the template after code_review run — the foreman did not write it. Resetting to pending for retry.`);
-            taskPhase(t.taskId, 'code_review', 'pending');
+    if (result.exitCode === 0) {
+        for (const t of tasks) {
+            if (readStatus(t.taskId).phases.code_review?.status === 'blocked') continue;
+            // Read from the same active task directory that the foreman just wrote.
+            const reviewPath = path.join(taskDirFor(t.taskId), 'review.md');
+            let reviewContent: string | null = null;
+            try { reviewContent = fs.readFileSync(reviewPath, 'utf8'); } catch { /* missing */ }
+            if (isTemplateUnfilled(reviewContent)) {
+                warn(`[${t.taskId}] review.md is still the template after code_review run — the foreman did not write it. Resetting to pending for retry.`);
+                taskPhase(t.taskId, 'code_review', 'pending');
+            }
         }
     }
 

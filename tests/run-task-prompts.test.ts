@@ -1870,3 +1870,18 @@ void test('spec review names the effective holders at each review boundary', () 
     assert.match(promptImplement(baseState), /Claude will evaluate/);
     assert.match(promptImplement({ ...baseState, provider: 'agy-codex' }), /Gemini will evaluate/);
 });
+
+void test('split role startup follows the active reviewer or implementer', async () => {
+    const { roleConfigFor } = await import('../src/lib/pipeline-policy.js');
+    for (const [spec_reviewer, implementer] of [['codex', 'agy'], ['agy', 'codex']] as const) {
+        const roles = { ...roleConfigFor('mixed'), spec_reviewer, implementer };
+        for (const original of [baseState, rerouteState]) {
+            const state = { ...original, roles };
+            const review = promptSpecReview(state);
+            assert.equal(review.includes('sandbox blocks'), spec_reviewer === 'codex');
+            for (const prompt of [promptImplement(state), promptImplementRevisions(state, [], 'main')]) {
+                assert.equal(prompt.includes('sandbox blocks'), implementer === 'codex');
+            }
+        }
+    }
+});

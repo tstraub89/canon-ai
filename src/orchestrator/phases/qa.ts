@@ -49,7 +49,7 @@ export async function runQaPhase(
         throw usageLimitError('qa', result.failureMessage, result.sessionId);
     }
 
-    if (!state.isBundle && (result.text || result.capturedStdout)) {
+    if (result.exitCode === 0 && !state.isBundle && (result.text || result.capturedStdout)) {
         const taskId = taskIds[0];
         // Use the active cwd so the salvage write lands in the same tree Claude wrote to.
         const donePath = path.join(activeCwd, 'tasks', taskId, 'done.md');

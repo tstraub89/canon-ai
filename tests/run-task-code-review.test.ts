@@ -364,9 +364,14 @@ function initReviewRepo(cwd: string): string {
 
 function runCheckAndRouteInFixture(
     tasksRoot: string, activeCwd: string, taskIds: string | readonly string[], env: NodeJS.ProcessEnv = {},
+    initialExit?: { backend: 'codex' | 'agy'; status: number; message: string },
 ): { status: number | null; output: string } {
     const ids = typeof taskIds === 'string' ? [taskIds] : [...taskIds];
-    const script = `import { checkAndRoute } from ${JSON.stringify(path.join(process.cwd(), 'src/orchestrator/main.ts'))}; await checkAndRoute('code_review', ${JSON.stringify(ids)});`;
+    const script = [
+        `import { checkAndRoute, setLastCodexExitStatusForTest } from ${JSON.stringify(path.join(process.cwd(), 'src/orchestrator/main.ts'))};`,
+        initialExit ? `setLastCodexExitStatusForTest(${initialExit.status}, ${JSON.stringify(initialExit.backend)}, ${JSON.stringify(initialExit.message)});` : '',
+        `await checkAndRoute('code_review', ${JSON.stringify(ids)});`,
+    ].join('\n');
     const result = spawnSync(process.execPath, [
         '--import', path.join(process.cwd(), 'tests/md-loader-register.mjs'),
         '--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script,
@@ -2232,9 +2237,10 @@ for (const failure of ['merge base', 'changed-file list', 'agy result'] as const
             if (failure === 'changed-file list') deps.getPathsInRange = () => null;
             await assert.rejects(
                 runCodeReviewPhase({ ...makeState([id]), provider: 'gemini' }, false, null, deps),
-                (error: unknown) => error instanceof AgentSessionError && error.agent === 'agy' &&
-                    error.reason.includes('cold-Gemini') &&
-                    error.reason.includes(failure === 'agy result' ? 'agy did not complete' : failure),
+                (error: unknown) => error instanceof AgentSessionError && (failure === 'merge base'
+                    ? error.agent === 'claude' && /pinned code-review round.*merge base/.test(error.reason)
+                    : error.agent === 'agy' && error.reason.includes('cold-Gemini') &&
+                        error.reason.includes(failure === 'agy result' ? 'agy did not complete' : failure)),
             );
             assert.equal(events.includes('foreman'), false);
             assert.equal(events.some(event => event.startsWith('cold:')), failure === 'agy result');
@@ -2920,7 +2926,7 @@ void test('the oversized cold-Claude prompt is attributed to Claude under a Code
     });
 });
 
-for (const scenario of ['codex resume miss', 'agy stderr', 'agy silent', 'retry crash', 'agy retry crash', 'retry quota', 'done then crash', 'no session'] as const) {
+for (const scenario of ['codex resume miss', 'agy stderr', 'agy silent', 'retry crash', 'agy retry crash', 'retry quota', 'blocked on retry', 'done then crash', 'no session'] as const) {
     void test(`real foreman adapter handles ${scenario}`, () => {
         withTempDir('foreman-exit-', root => {
             const id = 'foreman-exit';
@@ -2928,7 +2934,7 @@ for (const scenario of ['codex resume miss', 'agy stderr', 'agy silent', 'retry 
             const agy = scenario.startsWith('agy');
             const backend = agy ? 'agy' : 'codex';
             const crashesOnRetry = scenario.endsWith('retry crash');
-            const failsOnRetry = crashesOnRetry || scenario === 'retry quota';
+            const failsOnRetry = crashesOnRetry || scenario === 'retry quota' || scenario === 'blocked on retry';
             const reviewPath = path.join(fixture.tasksRoot, id, 'review.md');
             const prior = '# Code Review\n\n## Stage 1\n\nFilled\n\n## Verdict\n\n- [x] **Changes requested**\n';
             const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
@@ -2987,8 +2993,14 @@ if (lens) {
   fs.writeFileSync(statusPath, JSON.stringify(task));
   if (scenario === 'done then crash') process.exitCode = 7;
   else output('completed', 'fresh-thread');
-} else if ((scenario.endsWith('retry crash') || scenario === 'retry quota') && !retry) {
+} else if (${failsOnRetry} && !retry) {
   output('will need recovery', 'retry-thread');
+} else if (scenario === 'blocked on retry') {
+  const task = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+  task.phases.code_review.status = 'blocked';
+  fs.writeFileSync(statusPath, JSON.stringify(task));
+  fs.writeFileSync(reviewPath, ${JSON.stringify(prior)});
+  process.exitCode = 7;
 } else if (scenario === 'retry quota') {
   for (const event of ${JSON.stringify(codexLimitEvents())}) console.log(JSON.stringify(event));
   fs.writeFileSync(reviewPath, ${JSON.stringify(prior)});
@@ -3037,6 +3049,14 @@ if (lens) {
                 return;
             }
             assert.equal(after.phases.code_review?.status, 'blocked');
+            if (scenario === 'blocked on retry') {
+                assert.deepEqual(calls().map(call => call.retry), [false, false, true]);
+                assert.match(log, /canon task reset-code-review foreman-exit/);
+                assert.doesNotMatch(log, /Retry produced artifact|no verdict was recorded this round/);
+                assert.equal(after.sessions?.reviewer, 'retry-thread');
+                assert.equal(after.session_backends?.reviewer, 'codex');
+                return;
+            }
             if (scenario === 'retry quota') {
                 assert.match(log, /CODEX USAGE LIMIT — code_review parked as blocked/);
                 assert.ok(log.includes(PLAN_LIMIT), log);
@@ -3078,3 +3098,118 @@ if (lens) {
         });
     });
 }
+
+for (const backend of ['codex', 'agy'] as const) {
+    void test(`reviewer block wins over a trailing ${backend} failure`, async () => {
+        await withTempTasksAsync((tasksRoot, activeCwd) => {
+            const ids = ['reviewer-stopped', 'reviewer-peer'];
+            for (const id of ids) {
+                writeTask(tasksRoot, id);
+                const status = readStatus(id);
+                status.phases.code_review!.status = id === ids[0] ? 'blocked' : 'in_progress';
+                status.sessions = { reviewer: 'keep-for-reset' };
+                status.session_backends = { reviewer: backend };
+                writeStatusToFile(path.join(tasksRoot, id, 'status.json'), status);
+                writeFilledReview(tasksRoot, id, 'Approved');
+            }
+            const result = runCheckAndRouteInFixture(tasksRoot, activeCwd, ids, {}, { backend, status: 7, message: 'trailing failure' });
+            assert.equal(result.status, 2, result.output);
+            assert.match(result.output, /The reviewer|the reviewer could not reach a verdict/);
+            assert.doesNotMatch(result.output, /trailing failure|Auto-advanced|Attempting one-shot retry/);
+            for (const id of ids) {
+                const status = readStatus(id);
+                assert.equal(status.phases.code_review?.status, 'blocked');
+                assert.equal(status.sessions?.reviewer, 'keep-for-reset');
+                assert.equal(status.session_backends?.reviewer, backend);
+                assert.match(status.escalations?.at(-1)?.reason ?? '', new RegExp(`canon task reset-code-review ${id}`));
+            }
+            return Promise.resolve();
+        });
+    });
+}
+
+void test('a missing merge base names the pinned round when Gemini is only the reviewer', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'missing-pinned-merge-base';
+        writeTask(tasksRoot, id);
+        const events: string[] = [];
+        const deps = makeDeps({ activeCwd, events });
+        deps.agentBackendFor = () => agentBackendById('agy');
+        deps.resolveMergeBase = () => null;
+        await assert.rejects(runCodeReviewPhase({ ...makeState([id]), provider: 'agy-codex' }, false, null, deps),
+            (error: unknown) => {
+                assert.ok(error instanceof AgentSessionError);
+                assert.match(error.reason, /pinned code-review round.*merge base.*main/);
+                assert.doesNotMatch(error.reason, /cold-Gemini/);
+                return true;
+            });
+        assert.deepEqual(events, ['verifyBranch']);
+        assertAbsentLensArtifacts(path.join(tasksRoot, id));
+    });
+});
+
+for (const stop of ['crashed foreman', 'moved pinned HEAD'] as const) {
+    void test(`${stop} recovery explains the delicate full-send prerequisite`, async () => {
+        await withTempTasksAsync((tasksRoot, activeCwd) => {
+            const id = 'force-on-rerun';
+            writeTask(tasksRoot, id);
+            const status = readStatus(id);
+            status.delicate = true;
+            status.full_send = true;
+            writeStatusToFile(path.join(tasksRoot, id, 'status.json'), status);
+
+            let result: { status: number | null; output: string };
+            if (stop === 'crashed foreman') {
+                result = runCheckAndRouteInFixture(tasksRoot, activeCwd, id, {}, { backend: 'codex', status: 7, message: 'foreman failed' });
+            } else {
+                const main = JSON.stringify(path.join(process.cwd(), 'src/orchestrator/main.ts'));
+                const errors = JSON.stringify(path.join(process.cwd(), 'src/orchestrator/agents/errors.ts'));
+                const script = `
+                    import { withAgentSessionPark } from ${main};
+                    import { AgentSessionError } from ${errors};
+                    await withAgentSessionPark('code_review', ['${id}'], async () => {
+                        throw new AgentSessionError({
+                            agent: 'agy', kind: 'exit_code', reason: 'HEAD moved during the pinned code-review round.',
+                            recovery: "Check the checkout's HEAD, then re-run \`canon run ${id}\`.",
+                        });
+                    });
+                `;
+                const command = spawnSync(process.execPath, [
+                    '--import', path.join(process.cwd(), 'tests/md-loader-register.mjs'),
+                    '--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script,
+                ], { cwd: activeCwd, env: { ...process.env, CANON_TASKS_DIR_OVERRIDE: tasksRoot }, encoding: 'utf8' });
+                result = { status: command.status, output: String(command.stdout) + String(command.stderr) };
+                assert.match(result.output, /Check the checkout's HEAD/);
+            }
+
+            assert.equal(result.status, 2, result.output);
+            for (const message of [result.output, readStatus(id).escalations?.at(-1)?.reason ?? '']) {
+                assert.match(message, /canon run force-on-rerun.*startup requires --force/);
+                assert.match(message, /Fix any Affected Files problem first, or turn full-send off/);
+            }
+            return Promise.resolve();
+        });
+    });
+}
+
+void test('external cold lenses receive backend-specific metric tags', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'cold-metrics';
+        writeTask(tasksRoot, id);
+        const deps = makeDeps({ activeCwd, events: [] });
+        const lookup = deps.agentBackendById;
+        const labels = new Map<string, string | undefined>();
+        deps.agentBackendById = backendId => {
+            const backend = lookup(backendId);
+            return { ...backend, coldReview: request => {
+                labels.set(backendId, request.metricAgent);
+                return backend.coldReview(request);
+            } };
+        };
+        const state = { ...makeState([id]), provider: 'agy-codex' as const,
+            roles: { ...roleConfigFor('agy-codex'), cold_reviewers: ['agy', 'codex'] as const } };
+        await runCodeReviewPhase(state, false, null, deps);
+        assert.equal(labels.get('agy'), 'agy:code-review-cold');
+        assert.equal(labels.get('codex'), 'codex:code-review-cold');
+    });
+});
