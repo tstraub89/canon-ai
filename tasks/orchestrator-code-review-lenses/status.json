@@ -9,7 +9,7 @@
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "ca96efdbc642c744ab5c43a7d813df7e92999a7d",
+    "orchestrator_commit": "23836e0f8e40f7073d6102b2c38cf7b5a370e621",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.353 (Claude Code)"
@@ -42,17 +42,19 @@
     },
     "implement": {
       "status": "done",
-      "agent": "codex"
+      "agent": "codex",
+      "auto_block_count": 1
     },
     "code_review": {
       "status": "pending",
       "agent": "claude",
       "verdict": "",
-      "iterations": 0,
-      "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations": 1,
+      "iterations_current_loop": 1,
+      "iterations_total": 1,
+      "changes_requested_total": 1,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
       "status": "pending",
@@ -63,11 +65,28 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2026-12-30",
+      "phase": "implement",
+      "iteration_count": 0,
+      "reason": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:17 AM. Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run `canon run orchestrator-code-review-lenses`.",
+      "cause": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:17 AM.",
+      "usage_limit": true,
+      "implement_resume": {
+        "commit_ranges": [],
+        "session_id": "01a2c5d9-7f3f-7083-aa42-de77c48e474f",
+        "reroute_count": 0,
+        "code_review_iterations": 1,
+        "code_review_preflight_rejections": 0
+      }
+    }
+  ],
   "sessions": {
     "spec_reviewer": "01a2c5b6-75c5-7bf1-979d-01fbc318cba2",
     "author": "8d509b91-305c-4035-9dba-20011f0280f1",
-    "implementer": "01a2c5d9-7f3f-7083-aa42-de77c48e474f"
+    "implementer": "01a2c5d9-7f3f-7083-aa42-de77c48e474f",
+    "reviewer": "60bbd554-3efb-411e-9c96-48ffe05482ee"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
@@ -76,6 +95,7 @@
   "session_backends": {
     "spec_reviewer": "codex",
     "author": "claude",
-    "implementer": "codex"
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }

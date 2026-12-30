@@ -31,3 +31,5 @@ Raw observations from any phase. Prefix with phase name. Distilled into the task
 - [implement] Claude and Codex stream callbacks call `recordMetric` in the same process. Each metric header check and row append is synchronous, so concurrent lens completions do not interleave those operations.
 
 - [implement] Resolved telemetry parity within Affected Files by documenting lens rows in a standalone paragraph in `src/orchestrator/metrics.ts`. The shared notes and columns still match the adopter scaffold, and the generated header now defines the Health note’s reference to cold reviews. Both the focused parity test and the full suite passed.
+
+- [implement-revision] The stage marker alone let bare findings reach synthesis. Regression tests now distinguish an omitted conditional Stage 2 section, an explicit `(none)` return, and a present section with no evidence.

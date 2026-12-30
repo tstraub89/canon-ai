@@ -9022,6 +9022,15 @@ function readLensSections(text, marker) {
   }
   return sections;
 }
+function lensFindingsState(lines = []) {
+  const items = lines.map((line) => line.replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, "").trim()).filter(Boolean);
+  if (items.length === 1 && /^\(\s*none\s*\)$/i.test(items[0])) return "none";
+  const hasFinding = items.some((item) => {
+    const normalized = item.replace(/[\s().*_]/g, "").toLowerCase();
+    return /[\p{L}\p{N}]/u.test(normalized) && !/^(?:none|n\/?a|notapplicable)$/.test(normalized);
+  });
+  return hasFinding ? "listed" : "invalid";
+}
 function isValidAnchoredLensReturn(text, carryTestGaps) {
   const sections = readLensSections(text, ANCHORED_MARKER);
   if (!sections) return false;
@@ -9036,15 +9045,15 @@ function isValidAnchoredLensReturn(text, carryTestGaps) {
     return ac !== "" && ac.toUpperCase() !== "AC" && cells.length >= 3;
   });
   if (!hasDataRow || !gaps || signal !== "approve" && signal !== "changes_requested") return false;
-  const hasStage2 = sections.has("STAGE_2_FINDINGS");
-  if (stage === "pass") return hasStage2;
-  const hasGap = gaps.some((line) => !/^(?:\(?none\)?)?$/i.test(line.replace(/^(?:[-*+]\s*|\d+[.)]\s+)/, "").trim()));
-  return stage === "fail" && signal === "changes_requested" && hasGap && (carryTestGaps || !hasStage2);
+  const stage2 = sections.get("STAGE_2_FINDINGS");
+  if (stage === "pass") return lensFindingsState(stage2) !== "invalid";
+  return stage === "fail" && signal === "changes_requested" && lensFindingsState(gaps) === "listed" && (stage2 === void 0 || carryTestGaps && lensFindingsState(stage2) !== "invalid");
 }
 function isValidColdLensReturn(text) {
   const sections = readLensSections(text, COLD_MARKER);
   const signal = sections?.get("COLD_OVERALL_SIGNAL")?.[0]?.toLowerCase();
-  return sections?.has("COLD_FINDINGS") === true && (signal === "approve" || signal === "changes_requested");
+  const findings = lensFindingsState(sections?.get("COLD_FINDINGS"));
+  return signal === "approve" ? findings !== "invalid" : signal === "changes_requested" && findings === "listed";
 }
 function oversizedPromptError(label, bytes, taskIds) {
   return new AgentSessionError({

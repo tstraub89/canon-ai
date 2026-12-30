@@ -2350,6 +2350,43 @@ void test('lens validators require compliance evidence and accept fenced, indent
     assert.ok(!isValidColdLensReturn('COLD_FINDINGS: (none)\nCOLD_OVERALL_SIGNAL: approve_this'));
 });
 
+void test('lens validators reject bare findings sections and placeholder gaps', () => {
+    const bareStage2 = ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS:');
+    const failed = ANCHORED_LENS_RETURN.replace('STAGE_1: pass', 'STAGE_1: fail')
+        .replace('OVERALL_SIGNAL: approve', 'OVERALL_SIGNAL: changes_requested');
+    const bareCarryStage2 = failed.replace('STAGE_1_GAPS: (none)', 'STAGE_1_GAPS:\n- AC-1 is missing')
+        .replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS:');
+    const gapWith = (item: string): string => failed.replace('STAGE_1_GAPS: (none)', `STAGE_1_GAPS: ${item}`)
+        .replace('STAGE_2_FINDINGS: (none)\n', '');
+
+    const results = {
+        bareColdApproval: isValidColdLensReturn('COLD_FINDINGS:\nCOLD_OVERALL_SIGNAL: approve'),
+        bareColdChangesRequested: isValidColdLensReturn('COLD_FINDINGS:\nCOLD_OVERALL_SIGNAL: changes_requested'),
+        coldChangesRequestedWithNoFindings: isValidColdLensReturn('COLD_FINDINGS: (none)\nCOLD_OVERALL_SIGNAL: changes_requested'),
+        coldBlankBullet: isValidColdLensReturn('COLD_FINDINGS:\n- \nCOLD_OVERALL_SIGNAL: approve'),
+        bareStage2AfterPass: isValidAnchoredLensReturn(bareStage2, false),
+        bareStage2InCarry: isValidAnchoredLensReturn(bareCarryStage2, true),
+        gapWithNone: isValidAnchoredLensReturn(gapWith('None.'), false),
+        gapWithNA: isValidAnchoredLensReturn(gapWith('N/A'), false),
+        gapWithNumberedPlaceholder: isValidAnchoredLensReturn(gapWith('1. (N/A).'), true),
+        carryWithExplicitEmptyStage2: isValidAnchoredLensReturn(bareCarryStage2.replace('STAGE_2_FINDINGS:', 'STAGE_2_FINDINGS: (none)'), true),
+        stage2WithFinding: isValidAnchoredLensReturn(bareStage2.replace('STAGE_2_FINDINGS:', 'STAGE_2_FINDINGS:\n- src/a.ts:1 bug'), false),
+    };
+    assert.deepEqual(results, {
+        bareColdApproval: false,
+        bareColdChangesRequested: false,
+        coldChangesRequestedWithNoFindings: false,
+        coldBlankBullet: false,
+        bareStage2AfterPass: false,
+        bareStage2InCarry: false,
+        gapWithNone: false,
+        gapWithNA: false,
+        gapWithNumberedPlaceholder: false,
+        carryWithExplicitEmptyStage2: true,
+        stage2WithFinding: true,
+    });
+});
+
 void test('cold-Claude retains committed canon doc hunks and excludes committed task paths', async () => {
     await withTempTasksAsync((_, activeCwd) => {
         const prior = initReviewRepo(activeCwd);
@@ -2378,7 +2415,8 @@ void test('interactive carry round retries only the invalid lens and sends the f
         const events: string[] = [];
         const prompts: ColdReviewRequest[] = [];
         const deps = makeDeps({
-            activeCwd, events, anchoredReturns: ['', ANCHORED_LENS_RETURN],
+            activeCwd, events,
+            anchoredReturns: [ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS:'), ANCHORED_LENS_RETURN],
             onLens: request => prompts.push(request),
             onClaude: (prompt, request) => {
                 assert.equal(request.interactive, true);
@@ -2407,7 +2445,8 @@ for (const label of ['anchored', 'cold-Claude'] as const) {
             const id = 'bad-lens';
             writeTask(tasksRoot, id);
             const events: string[] = [];
-            const invalid = ['', 'unstructured'];
+            const invalid = label === 'anchored' ? ['', 'unstructured']
+                : ['COLD_FINDINGS:\nCOLD_OVERALL_SIGNAL: approve', 'unstructured'];
             const deps = makeDeps({
                 activeCwd, events, anchoredReturns: label === 'anchored' ? invalid : undefined,
                 coldClaudeReturns: label === 'cold-Claude' ? invalid : undefined,

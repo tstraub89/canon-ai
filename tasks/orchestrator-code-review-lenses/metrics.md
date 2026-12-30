@@ -19,3 +19,9 @@
 | 2026-12-30T07:17:55.222Z | orchestrator-code-review-lenses | spec_review | codex | gpt-6.2-sol | 4 | 89.4s | 12902711 | ok | high | commands=13; empty=0; reasoning=10991 |
 | 2026-12-30T07:28:11.199Z | orchestrator-code-review-lenses | plan | claude | opus | 0 | 589.7s | 8053818 | ok | high | commands=40; empty=0; reasoning=28717 |
 | 2026-12-30T07:48:47.566Z | orchestrator-code-review-lenses | implement | codex | gpt-6.2-sol | 0 | 1232.6s | 14004054 | ok | high | commands=94; empty=0; reasoning=10186 |
+| 2026-12-30T07:55:56.121Z | orchestrator-code-review-lenses | code_review | codex | gpt-6.2-sol | 0 | 231.6s | - | ok | high | - |
+| 2026-12-30T08:09:11.471Z | orchestrator-code-review-lenses | code_review | claude | opus | 0 | 795.3s | 3513981 | ok | high | commands=16; empty=0; reasoning=12803 |
+| 2026-12-30T08:09:11.478Z | orchestrator-code-review-lenses | code_review | claude:code-review-cold | claude-opus-5-5 | 0 | 351.1s | 7103851 | ok | - | - |
+| 2026-12-30T08:09:11.486Z | orchestrator-code-review-lenses | code_review | claude:code-review-anchored | claude-opus-5-5 | 0 | 537.0s | 12491185 | ok | - | - |
+| 2026-12-30T08:09:31.087Z | orchestrator-code-review-lenses | implement | codex | gpt-6.2-sol | 1 | 18.9s | - | failed | high | commands=4; empty=0; reasoning=- |
+| 2026-12-30T08:25:01.943Z | orchestrator-code-review-lenses | implement | codex | gpt-6.2-sol | 1 | 328.5s | 28853986 | ok | high | commands=15; empty=0; reasoning=16949 |

@@ -10,6 +10,8 @@ An unavailable cold-Gemini review parks code review before synthesis. Sign in wi
 - Implement changed no Affected Files (auto-block)
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
 - Code review halted on `spec_gap`
+- Code review parked before synthesis (orchestrator lens failure)
+- Code review bookkeeping retry could not resume
 - Code review stopped without a verdict (reviewer-set `blocked`)
 - Findings keep clustering in the same mechanism (try a size bump before another loop)
 - `canon watch` exit 4 (orchestrator died)

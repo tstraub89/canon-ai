@@ -112,3 +112,51 @@ The orchestrator collects validated lens returns before it starts synthesis. Eac
 | Focused prompt, code-review and template tests | Pass | 209 tests passed, including the latest re-review prompt and the exact template basename list. |
 | Focused resume and artifact recovery tests | Pass | Eight cases passed, covering bookkeeping, provider synthesis and review fix-up. |
 | Focused telemetry and backend tests | Pass | 38 tests passed, including the adopter header parity and lens metric tests. |
+
+## Iteration 2 — addressing review round 1
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `README.md`, `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Describes the headless Claude lens permission settings during an interactive code review and documents the findings format check. |
+| `src/orchestrator/phases/code-review.ts`, `tests/run-task-code-review.test.ts` | Validates findings content across both Claude lenses. Exercises malformed, empty and valid sections through the validators and retry path. |
+| `.agents/skills/canon-pipeline/recovery.md`, `.claude/skills/canon-pipeline/recovery.md`, `templates/.agents/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | Adds both new recovery sections to the contents list and regenerates the mirrors. |
+| `dist/orchestrator/run-task.js` | Rebuilds the orchestrator with the tightened validators. |
+
+### Findings addressed
+
+- **Correctness bug 1 and AC-8.** The README trust model and operator guide explain that the foreman opens interactively while each lens still runs headlessly. The anchored and cold-Claude sessions use `--dangerously-skip-permissions` and rely on the prompt to stay read-only. The change documents the launch behavior required by AC-5.
+- **Correctness bug 2 and AC-6.** Both validators distinguish a real item, the explicit `(none)` response, and an empty or placeholder-only response. A failed Stage 1 needs a real gap. In carry mode the failed Stage 1 can omit Stage 2, but a present Stage 2 section needs a finding or the explicit empty form. The retry and park tests now use malformed returns with valid signals.
+- **Optional cleanup.** Added the two recovery sections to the contents list and included the relocated red-first charter test in the effective Test integrity row.
+
+### Blockers
+
+- [scope] The dry-run explanation says “orchestrator-run cold lenses resolve separately” in `.agents/skills/canon-pipeline/SKILL.md` and its three mirrors at `.claude/skills/canon-pipeline/SKILL.md`, `templates/.agents/skills/canon-pipeline/SKILL.md` and `templates/.claude/skills/canon-pipeline/SKILL.md`. The external cold review resolves separately, while the Claude lenses share the foreman’s phase config. All four skill entry files are outside Affected Files.
+- [ambiguity] Should cold-Claude be allowed to request changes while explicitly reporting `(none)`? The verdict token is valid in general, but the cold charter pairs its empty form with approval. This revision treats a request for changes without a finding as an invalid return and uses the existing retry.
+
+### Red-First Evidence
+
+| AC | Command | Ran against | Pre-fix failure | Post-fix result |
+|---|---|---|---|---|
+| AC-6 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='bare findings sections\|interactive carry round\|cold-Claude invalid return' tests/run-task-code-review.test.ts` | `f06434b` | Bare findings and placeholder gaps returned true. The anchored foreman received the bare Stage 2 output instead of the valid retry result. Cold-Claude produced no rejection because the first bare return bypassed retry. | All three regressions passed. The anchored lens retries once and forwards the valid second response. Cold-Claude retries and parks without writing artifacts after the second invalid response. |
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | `tests/run-task-code-review.test.ts` checks exact lens dispatch, persisted returns, excluded task paths alongside committed doc hunks, parallel failure priority, argument budgets and the resume-miss stop. Iteration 2 pins each bare or placeholder verdict as invalid, accepts both real and explicit empty findings in the allowed modes, and checks the retry output and the no-artifact park. The red run above reproduced all three validator regressions on the previous implementation. `tests/agent-backend.test.ts` covers exact prompt wrappers, resolved metric cells and the other-phase resume fallback. `tests/run-task-prompts.test.ts` checks task-context boundaries and the absence of foreman spawn and blocked commands. `tests/red-first-evidence-template.test.ts` reads the bundled anchored charter and asserts preserved red-first evidence, effective Self-Check and carry-mode requirements. The old path or a charter lacking those rules fails those assertions. `tests/pipeline-policy.test.ts` and `tests/sync-canon-templates.test.ts` pin the literal backend lists and both internal prompt basenames. `tests/docs-refs-check.test.ts` expects both new lens artifact names to exempt broken references. `tests/run-task-safety-providers.test.ts`, `tests/run-task-safety-scaffold-push.test.ts` and `tests/recovery-hints.test.ts` cover provider synthesis, review fix-up and the re-run after a pre-flight reset. Fixture updates and the twelve foreman goldens support those behavioral checks. |
+| Restatement sweep | Searched the retired lens names, foreman spawn wording, reviewer-set blocked commands, session recovery, artifact basenames and metrics header parity, then checked `--interactive`, permission settings, `COLD_FINDINGS:`, `STAGE_2_FINDINGS:` and the dry-run resolver wording. The README and the authoritative operator guide now describe the headless exception and the guide restates the validator rule. Both charters already prescribe the accepted findings and empty forms. The contents list includes both recovery sections in all copies. The protected QA docs are listed under the baseline Blockers, and the dry-run restatement and its mirrors are listed under this iteration’s Blockers. The historical invocation rows and generic metrics header blockquotes remain compatible. |
+| Sibling parity | The same content classifier checks Stage 2 after a pass, Stage 2 when present in carry mode, and cold-Claude findings. Stage 1 failure requires a listed gap. External Codex and Gemini findings still use their backend-specific result contracts. Anchored and cold-Claude failures use the same retry and park path before synthesis. Both Claude lenses take the headless branch in all providers even with an interactive foreman, and the Codex and Gemini transports keep their permission settings. Full and delta cold-Claude inputs retain the shared task pathspec. Checked all verdict routing, the reviewer-set block and the bookkeeping retry paths against this revision. The revision changes which lens output reaches the existing routing and keeps the routing and startup checks intact. |
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run lint` | Pass | Type-aware lint completed. |
+| `npm run type-check` | Pass | TypeScript completed. |
+| `npm test` | Pass | 2,760 passed, two skipped, zero failures. |
+| `npm run build` | Pass | Both bundles built. The orchestrator bundle changed. |
+| `npm run sync-templates:check` | Pass | All managed mirrors matched. |
+| `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
+| Focused lens validator and retry tests | Pass | Five cases passed, including the three regressions above and the existing fenced and indented forms. |
