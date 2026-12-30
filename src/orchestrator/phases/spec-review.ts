@@ -1,4 +1,4 @@
-import { roleAssignmentFor, type Provider } from '../policy.js';
+import { rolesOf } from '../policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,7 +15,6 @@ import { getActiveCwd } from '../worktree.js';
 import { evaluateSpecReviewLoop } from '../review-loop.js';
 import { taskPhase } from '../../task/index.js';
 
-const RESUMED_REVIEW_IS_RE_REVIEW: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
 
 export function autoBlockSpecReview(taskIds: string[], iterationCount: number, reason: string): void {
     autoBlockPhase(taskIds, 'spec_review', iterationCount, reason);
@@ -78,8 +77,8 @@ export async function runSpecReviewPhase(
     resumeId: string | null,
 ): Promise<PhaseRunResult> {
     const { tasks } = state;
-    const backend = agentBackendFor('spec_reviewer', roleAssignmentFor(state.provider));
-    const implementer = agentBackendFor('implementer', roleAssignmentFor(state.provider)).displayName;
+    const backend = agentBackendFor('spec_reviewer', rolesOf(state));
+    const implementer = agentBackendFor('implementer', rolesOf(state)).displayName;
     const taskIds = tasks.map(t => t.taskId);
 
     if (state.tier === 'fast') {
@@ -133,7 +132,7 @@ export async function runSpecReviewPhase(
     const specReviewEntry = backend.id === 'codex' ? snapshotSpecReviewCounters(taskIds) : undefined;
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
     const launchResumeId = backend.id === 'codex' ? codexLaunchResumeId(resumeId, interactive) : resumeId;
-    const isReReview = launchResumeId !== null && (RESUMED_REVIEW_IS_RE_REVIEW[state.provider] || specReviewCheck.count > 0);
+    const isReReview = launchResumeId !== null && (backend.id !== 'claude' || specReviewCheck.count > 0);
     const specReviewPrompt = isReReview
         ? `The spec${state.isBundle ? 's have' : ' has'} been revised since your last review. Re-read the current spec.md ${state.isBundle ? 'files' : 'file'} from disk and produce a completely fresh review — do not replay or summarise your previous output.\n\n${promptSpecReview(state)}`
         : promptSpecReview(state);
@@ -169,6 +168,7 @@ export async function runSpecReviewPhase(
     return {
         agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
         ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+        ...(result.usageLimit ? { usageLimit: true } : {}),
         ...(specReviewEntry ? { specReviewEntry } : {}),
     };
 }

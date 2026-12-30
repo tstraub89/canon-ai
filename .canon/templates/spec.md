@@ -1,6 +1,6 @@
 # Spec: [TASK-ID] — [Title]
 
-> Written by: Claude | Review by: spec reviewer
+> Written by: author | Review by: spec reviewer
 > Status: draft | reviewed | approved | implemented
 
 ## Problem
@@ -108,7 +108,7 @@ Steps the human should perform to verify the feature works as intended. Written 
 
 ## Spec Quality Checklist
 
-> Claude: complete this before marking spec done. Fix anything unchecked.
+> Author: complete this before marking spec done. Fix anything unchecked.
 
 - [ ] Every AC states exactly how to verify it (not just "it works")
 - [ ] Affected Files uses exactly one `### Affected Files` heading under `## Design` and at most one per `## Amendment…` section (a behavior-only amendment needs none), with one file per row: comma-join extra paths for the same change in the first column, put notes in the Change column, and never put a second backticked token in a first-column note (directory entries ending in `/` are fine). Marking the spec done enforces this format, and canon re-checks it before planning and implementation. Each row has a specific change description.

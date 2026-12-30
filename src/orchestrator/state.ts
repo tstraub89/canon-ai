@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-import { MIXED_ROLE_ASSIGNMENT, type AgentBackendId, type RoleAssignment } from '../lib/pipeline-policy.js';
+import { MIXED_ROLE_CONFIG, type AgentBackendId, type RoleConfig } from '../lib/pipeline-policy.js';
 import { die, warn } from './cli.js';
 import { REPO_ROOT, TASKS_DIR, WORKTREES_ROOT } from './env.js';
 import { PHASE_ORDER, type CurrentPhase, type ImplementResume, type ImplementResumeRound, type Phase, type PhaseEntry, type SessionSlot, type StatusJson } from './types.js';
@@ -559,9 +559,9 @@ export function autoBlockPhase(
 }
 
 export function storedSessionBackend(status: StatusJson, slot: SessionSlot): AgentBackendId {
-    return status.session_backends?.[slot] ?? MIXED_ROLE_ASSIGNMENT[slot];
+    return status.session_backends?.[slot] ?? MIXED_ROLE_CONFIG[slot];
 }
-export function clearMismatchedSessions(status: StatusJson, assignment: RoleAssignment): SessionSlot[] {
+export function clearMismatchedSessions(status: StatusJson, assignment: RoleConfig): SessionSlot[] {
     const cleared: SessionSlot[] = [];
     for (const slot of Object.keys(LEGACY_SESSION_SLOTS) as SessionSlot[]) {
         if ((status.sessions?.[slot] || status.sessions?.[LEGACY_SESSION_SLOTS[slot]]) && storedSessionBackend(status, slot) !== assignment[slot]) {
@@ -572,7 +572,7 @@ export function clearMismatchedSessions(status: StatusJson, assignment: RoleAssi
     return cleared;
 }
 /** Validate only the slot being consumed; unrelated phase continuity is untouched. */
-export function usableSessionId(taskIds: string[], slot: SessionSlot, assignment: RoleAssignment): string | null {
+export function usableSessionId(taskIds: string[], slot: SessionSlot, assignment: RoleConfig): string | null {
     let mismatch = false;
     for (const taskId of taskIds) {
         const status = readStatus(taskId);

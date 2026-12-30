@@ -74,7 +74,7 @@ export function resolveCodeReviewScope(facts: CodeReviewScopeFacts): CodeReviewS
     return { scope: 'delta', base: prev.reviewedSha, reason: 'delta' };
 }
 export type PipelineTier = 'fast' | 'full';
-export type CodexPhase = 'spec_review' | 'implement' | 'code_review';
+export type CodexPhase = ClaudePhase;
 export const VALID_AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type AgyEffort = (typeof VALID_AGY_EFFORTS)[number];
 export type AgyPhase = CodexPhase;
@@ -134,7 +134,7 @@ export type PipelinePolicy = {
     // model at medium effort regardless of size.
     effectiveSize: TaskSize;
     // True when the whole bundle runs the fast tier (XS, non-delicate): spec
-    // and plan collapse into one Claude session.
+    // and plan collapse into one author session.
     planCombined: boolean;
     maxReviewLoops: number;
     agy: (phase: AgyPhase) => AgyModelConfig;
@@ -246,7 +246,7 @@ function codexMatrix(config: PolicyConfig): Record<CodexPhase, Record<TaskSize, 
     //                without measured return; M/L defaults are judgment calls.
     //                PolicyConfig.codexImplementEffort overrides each size;
     //                XL governs delicate tasks. See docs/decisions.md.
-    //   code_review: the mandatory cold-Codex lens uses high effort at every
+    //   code_review: Codex review and its cold lens use high effort at every
     //                size: mini at XS/S/M, full at L and XL/delicate (2026-11).
     //                A full-model replay recovered P1s missed by mini on a
     //                delicate task; L has the highest post-PR defect-fix rate
@@ -256,6 +256,27 @@ function codexMatrix(config: PolicyConfig): Record<CodexPhase, Record<TaskSize, 
     // Codex spec review entirely) but kept for completeness and testability.
     // The `S` row is active — S is full tier and runs spec_review.
     return {
+        spec: {
+            XS:  { model: config.codexModelMini, effort: 'medium' },
+            S:   { model: config.codexModelMini, effort: 'medium' },
+            M:   { model: config.codexModelFull, effort: 'medium' },
+            L:   { model: config.codexModelFull, effort: 'medium' },
+            XL:  { model: config.codexModelFull, effort: 'high' },
+        },
+        plan: {
+            XS:  { model: config.codexModelMini, effort: 'medium' },
+            S:   { model: config.codexModelMini, effort: 'medium' },
+            M:   { model: config.codexModelFull, effort: 'medium' },
+            L:   { model: config.codexModelFull, effort: 'medium' },
+            XL:  { model: config.codexModelFull, effort: 'high' },
+        },
+        qa: {
+            XS:  { model: config.codexModelMini, effort: 'medium' },
+            S:   { model: config.codexModelMini, effort: 'medium' },
+            M:   { model: config.codexModelMini, effort: 'medium' },
+            L:   { model: config.codexModelMini, effort: 'medium' },
+            XL:  { model: config.codexModelMini, effort: 'medium' },
+        },
         spec_review: {
             XS: { model: config.codexModelMini, effort: 'medium' },
             S:  { model: config.codexModelMini, effort: 'high' },
@@ -285,6 +306,27 @@ type AgyCell = { tier: AgyFamilyTier; effort: AgyEffort };
 // Mirrors the built-in Codex cells except L implement, which runs high instead of
 // xhigh (see docs/decisions.md). Codex implement-effort overrides are independent.
 const AGY_CELLS: Record<AgyPhase, Record<TaskSize, AgyCell>> = {
+    spec: {
+        XS:  { tier: 'light', effort: 'medium' },
+        S:   { tier: 'light', effort: 'medium' },
+        M:   { tier: 'strong', effort: 'medium' },
+        L:   { tier: 'strong', effort: 'medium' },
+        XL:  { tier: 'strong', effort: 'high' },
+    },
+    plan: {
+        XS:  { tier: 'light', effort: 'medium' },
+        S:   { tier: 'light', effort: 'medium' },
+        M:   { tier: 'strong', effort: 'medium' },
+        L:   { tier: 'strong', effort: 'medium' },
+        XL:  { tier: 'strong', effort: 'high' },
+    },
+    qa: {
+        XS:  { tier: 'light', effort: 'medium' },
+        S:   { tier: 'light', effort: 'medium' },
+        M:   { tier: 'light', effort: 'medium' },
+        L:   { tier: 'light', effort: 'medium' },
+        XL:  { tier: 'light', effort: 'medium' },
+    },
     spec_review: {
         XS: { tier: 'light', effort: 'medium' },
         S:  { tier: 'light', effort: 'high' },
@@ -313,10 +355,10 @@ function resolveAgyCell({ tier, effort }: AgyCell, config: PolicyConfig): AgyMod
     return { model: `${family ?? AGY_DEFAULT_FAMILIES[tier]}-${effort}`, effort };
 }
 
-export function agyResolvableModels(config: PolicyConfig): { model: string; tier: AgyFamilyTier }[] {
+export function agyResolvableModels(config: PolicyConfig, phases: readonly AgyPhase[]): { model: string; tier: AgyFamilyTier }[] {
     const models = new Map<string, { model: string; tier: AgyFamilyTier }>();
-    for (const cells of Object.values(AGY_CELLS)) {
-        for (const cell of Object.values(cells)) {
+    for (const phase of phases) {
+        for (const cell of Object.values(AGY_CELLS[phase])) {
             const { model } = resolveAgyCell(cell, config);
             models.set(`${cell.tier}:${model}`, { model, tier: cell.tier });
         }
@@ -448,63 +490,75 @@ export function getPipelinePolicy(
 
 export type PipelinePhase = 'spec' | 'spec_review' | 'plan' | 'implement' | 'code_review' | 'qa' | 'human_review';
 export type AgentRole = 'author' | 'spec_reviewer' | 'implementer' | 'reviewer' | 'cold_reviewer' | 'qa';
-export type AgentBackendId = 'claude' | 'codex' | 'agy';
+export type PrimaryAgentRole = Exclude<AgentRole, 'cold_reviewer'>;
+export const AGENT_BACKENDS = ['claude', 'codex', 'agy'] as const;
+export type AgentBackendId = (typeof AGENT_BACKENDS)[number];
 export const BACKEND_DISPLAY_NAMES: Readonly<Record<AgentBackendId, string>> = {
     claude: 'Claude', codex: 'Codex', agy: 'Gemini',
 };
 export type SessionSlot = 'author' | 'spec_reviewer' | 'implementer' | 'reviewer';
-export type RoleAssignment = Readonly<Record<AgentRole, AgentBackendId>>;
-export const AGENT_ROLES: readonly AgentRole[] = ['author', 'spec_reviewer', 'implementer', 'reviewer', 'cold_reviewer', 'qa'];
-export const MIXED_ROLE_ASSIGNMENT: RoleAssignment = {
+export type RoleConfig = Readonly<Record<PrimaryAgentRole, AgentBackendId>> & { readonly cold_reviewers: readonly AgentBackendId[] };
+export type RolesOverride = Partial<RoleConfig>;
+export const PRIMARY_AGENT_ROLES: readonly PrimaryAgentRole[] = ['author', 'spec_reviewer', 'implementer', 'reviewer', 'qa'];
+export const MIXED_ROLE_CONFIG: RoleConfig = {
     author: 'claude', spec_reviewer: 'codex', implementer: 'codex',
-    reviewer: 'claude', cold_reviewer: 'codex', qa: 'claude',
+    reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude', 'codex'],
 };
-const PHASE_PRIMARY_ROLE: Record<PipelinePhase, AgentRole | null> = {
+const PHASE_PRIMARY_ROLE: Record<ClaudePhase, PrimaryAgentRole> = {
     spec: 'author', spec_review: 'spec_reviewer', plan: 'author', implement: 'implementer',
-    code_review: 'reviewer', qa: 'qa', human_review: null,
+    code_review: 'reviewer', qa: 'qa',
 };
 // Phase-specific: plan shares the author role but must not overwrite spec continuity.
 const PHASE_SESSION_SLOT: Record<PipelinePhase, SessionSlot | null> = {
     spec: 'author', spec_review: 'spec_reviewer', plan: null, implement: 'implementer',
     code_review: 'reviewer', qa: null, human_review: null,
 };
-export function roleBackendId(role: AgentRole, assignment: RoleAssignment): AgentBackendId {
-    return assignment[role];
+export function roleBackendId(role: PrimaryAgentRole, roles: RoleConfig): AgentBackendId {
+    return roles[role];
 }
-export function phasePrimaryRole(phase: PipelinePhase): AgentRole | null { return PHASE_PRIMARY_ROLE[phase]; }
+export function phasePrimaryRole(phase: PipelinePhase): PrimaryAgentRole | null {
+    return phase === 'human_review' ? null : PHASE_PRIMARY_ROLE[phase];
+}
 export function phaseSessionSlot(phase: PipelinePhase): SessionSlot | null { return PHASE_SESSION_SLOT[phase]; }
-export function requiredAgentBackends(assignment: RoleAssignment): AgentBackendId[] {
-    return [...new Set(AGENT_ROLES.map(role => roleBackendId(role, assignment)))];
+export function requiredAgentBackends(roles: RoleConfig): AgentBackendId[] {
+    return [...new Set([...PRIMARY_AGENT_ROLES.map(role => roles[role]), ...roles.cold_reviewers])];
 }
 
-export type Provider = 'mixed' | 'claude' | 'gemini';
-export const PROVIDERS: readonly Provider[] = ['mixed', 'claude', 'gemini'];
-const CLAUDE_ROLE_ASSIGNMENT: RoleAssignment = {
-    author: 'claude', spec_reviewer: 'claude', implementer: 'claude',
-    reviewer: 'claude', cold_reviewer: 'claude', qa: 'claude',
-};
-const ROLE_ASSIGNMENTS: Record<Provider, RoleAssignment> = {
-    mixed: MIXED_ROLE_ASSIGNMENT,
-    claude: CLAUDE_ROLE_ASSIGNMENT,
+export function agyReachablePhases(roles: RoleConfig): AgyPhase[] {
+    const phases = Object.keys(PHASE_PRIMARY_ROLE) as AgyPhase[];
+    return phases.filter(phase => roles[PHASE_PRIMARY_ROLE[phase]] === 'agy' ||
+        (phase === 'code_review' && roles.cold_reviewers.includes('agy')));
+}
+
+export const PROVIDERS = ['mixed', 'claude', 'gemini', 'codex', 'agy', 'agy-codex'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+function singleBackendRoles(backend: AgentBackendId): RoleConfig {
+    return {
+        author: backend, spec_reviewer: backend, implementer: backend,
+        reviewer: backend, qa: backend, cold_reviewers: [backend],
+    };
+}
+
+const ROLE_CONFIGS: Record<Provider, RoleConfig> = {
+    mixed: MIXED_ROLE_CONFIG,
+    claude: singleBackendRoles('claude'),
     gemini: {
         author: 'claude', spec_reviewer: 'agy', implementer: 'agy',
-        reviewer: 'claude', cold_reviewer: 'agy', qa: 'claude',
+        reviewer: 'claude', qa: 'claude', cold_reviewers: ['claude', 'agy'],
+    },
+    codex: singleBackendRoles('codex'),
+    agy: singleBackendRoles('agy'),
+    'agy-codex': {
+        author: 'agy', spec_reviewer: 'codex', implementer: 'codex',
+        reviewer: 'agy', qa: 'agy', cold_reviewers: ['codex'],
     },
 };
-const RUNS_COLD_LENS: Record<Provider, boolean> = { mixed: true, claude: false, gemini: true };
 
 export function parseProvider(value: unknown): Provider {
     const provider = PROVIDERS.find(candidate => candidate === value);
     if (provider) return provider;
-    throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(', ')}.${value === 'codex' ? ' Codex-only mode is not supported yet.' : ''}`);
+    throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(', ')}.`);
 }
-export function roleAssignmentFor(provider: Provider): RoleAssignment { return ROLE_ASSIGNMENTS[provider]; }
-const CODE_REVIEW_COLD_BACKENDS: Record<Provider, readonly AgentBackendId[]> = {
-    mixed: ['claude', 'codex'],
-    gemini: ['claude', 'agy'],
-    claude: ['claude'],
-};
-export function codeReviewColdBackends(provider: Provider): readonly AgentBackendId[] {
-    return CODE_REVIEW_COLD_BACKENDS[provider];
-}
-export function providerRunsColdLens(provider: Provider): boolean { return RUNS_COLD_LENS[provider]; }
+
+export function roleConfigFor(provider: Provider): RoleConfig { return ROLE_CONFIGS[provider]; }

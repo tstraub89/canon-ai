@@ -4604,7 +4604,7 @@ void test('docs-freshness config stays adopter-owned during init and upgrade', (
     });
 });
 
-void test('doctor with an invalid provider setting skips Codex checks but keeps Claude', () => {
+void test('doctor with an invalid provider setting requires git and skips backend checks', () => {
     withTempDir(dir => {
         const bins = path.join(dir, 'bin'); fs.mkdirSync(bins);
         writeExecutable(bins, 'claude', ['echo "2.1.72 (Claude Code)"']);
@@ -4615,8 +4615,8 @@ void test('doctor with an invalid provider setting skips Codex checks but keeps 
         const doctor = runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: 'bogus' } });
         assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr);
         assert.match(doctor.stdout, /Provider \(CANON_PROVIDER setting\).*Accepted values: mixed, claude/);
-        assert.match(doctor.stdout, /^\s*\S+ claude\b/m);
-        assert.doesNotMatch(doctor.stdout, /^\s*\S+ codex\b/m);
+        assert.match(doctor.stdout, /^\s*\S+ git\b/m);
+        assert.doesNotMatch(doctor.stdout, /^\s*\S+ (?:claude|codex|agy)\b|Codex config|Claude Code version|\.claude\/settings/m);
     });
 });
 
@@ -4722,6 +4722,13 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         assert.equal(listed.status, 0, listed.stdout + listed.stderr);
         assert.match(listed.stdout, /✓ agy model catalog.*listed in agy's model catalog.*sign in once with an interactive `agy` session/);
         assert.doesNotMatch(listed.stdout + listed.stderr, /not logged in|codex project trust|Codex sandbox network|✗ codex/i);
+        writeExecutable(bins, 'codex', ['echo "codex-cli 1.0.0"']);
+        const agyCodex = () => runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: 'agy-codex' } });
+        const missingAuthorModel = agyCodex();
+        assert.match(missingAuthorModel.stdout, /✗ agy model catalog.*gemini-4-neon-medium.*AGY_MODEL_STRONG.*agy\.models\.strong/);
+        writeCatalog([...light, neon, 'gemini-4-neon-medium']);
+        assert.match(agyCodex().stdout, /✓ agy model catalog.*All 4 Gemini model ids/);
+        assert.doesNotMatch(agyCodex().stdout, /^\s*\S+ claude\b|Claude Code version|\.claude\/settings/m);
         const configFile = path.join(dir, '.canon/config.json');
         const savedConfig = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
         fs.writeFileSync(configFile, JSON.stringify({ codex: { implement_effort: { M: 'ultra' } } }));
@@ -4729,6 +4736,17 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         assert.equal(invalidCodex.status, 0, invalidCodex.stdout + invalidCodex.stderr);
         assert.doesNotMatch(invalidCodex.stdout + invalidCodex.stderr, /Codex config|codex\.implement_effort/);
         assert.match(invalidCodex.stdout, /Code review config/);
+        for (const provider of ['mixed', 'claude', 'codex', 'agy-codex', 'agy'] as const) {
+            const check = runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: provider } });
+            if (provider === 'agy') assert.doesNotMatch(check.stdout, /Codex config|codex\.implement_effort/);
+            else assert.match(check.stdout, /✗ Codex config.*codex\.implement_effort\.M.*"ultra"/);
+        }
+        fs.writeFileSync(configFile, JSON.stringify({ roles: { qa: 'wrong' } }));
+        const invalidRoles = agyCodex();
+        assert.equal(invalidRoles.status, 1, invalidRoles.stdout + invalidRoles.stderr);
+        assert.match(invalidRoles.stdout, /✗ Roles config.*roles\.qa.*claude, codex, agy.*"wrong"/);
+        fs.writeFileSync(configFile, JSON.stringify({ roles: { qa: 'codex', typo: true } }));
+        assert.match(agyCodex().stdout, /Roles config.*roles\.typo/);
         if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);
         for (const [family, detail] of [
             ['claude-opus-5-5', /AGY_MODEL_STRONG.*gemini-/],

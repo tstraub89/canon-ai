@@ -95,7 +95,7 @@ let ghAvailable = false;
 let lastSessionId: string | null = null;
 
 // A completed phase can survive a trailing non-zero exit, but an incomplete
-// spec review must park before it can read a prior round's verdict.
+// review must park before it can read a prior round's verdict.
 const EXIT_STATUS_TRACKING: Record<splitPolicy.AgentBackendId, { name: string; crashCauses: string; completedNote: string } | null> = {
     claude: null,
     codex: { name: 'Codex', crashCauses: 'out-of-credits, auth, network, or an MCP crash', completedNote: ' (likely MCP warnings)' },
@@ -107,8 +107,8 @@ export function setCliArgsForTest(next: Partial<CliArgs>): void {
     cliArgs = { ...cliArgs, ...next };
 }
 
-export function setLastCodexExitStatusForTest(status: number, backend: splitPolicy.AgentBackendId = 'codex'): void {
-    lastAgentExit = status === 0 ? null : { backend, status, message: null };
+export function setLastCodexExitStatusForTest(status: number, backend: splitPolicy.AgentBackendId = 'codex', message: string | null = null): void {
+    lastAgentExit = status === 0 ? null : { backend, status, message };
 }
 
 export function classifyMergeOutcome(opts: { exitOk: boolean; mergeConfirmed: boolean }): 'tolerate' | 'fail' {
@@ -237,14 +237,15 @@ export function guardConcurrentRun(
 
 // Pinned by main before any phase or task mutation; direct helpers resolve their task fixture.
 let runProvider: splitPolicy.Provider | null = null;
+let runRoles: splitPolicy.RoleConfig | null = null;
 function providerForTasks(taskIds: string[]): splitPolicy.Provider {
     return runProvider ?? splitPolicy.resolveBundleProvider(taskIds.map(splitState.readStatus));
 }
-function assignmentForTasks(taskIds: string[]): splitPolicy.RoleAssignment {
-    return splitPolicy.roleAssignmentFor(providerForTasks(taskIds));
+function rolesForTasks(taskIds: string[]): splitPolicy.RoleConfig {
+    return runRoles ?? splitPolicy.resolveBundleRoles(taskIds.map(splitState.readStatus));
 }
-function roleName(taskIds: string[], role: splitPolicy.AgentRole): string {
-    return agentBackendFor(role, assignmentForTasks(taskIds)).displayName;
+function roleName(taskIds: string[], role: splitPolicy.PrimaryAgentRole): string {
+    return agentBackendFor(role, rolesForTasks(taskIds)).displayName;
 }
 
 export function buildPipelineState(taskIds: string[]): PipelineState {
@@ -266,7 +267,7 @@ export function buildPipelineState(taskIds: string[]): PipelineState {
             status,
         };
     });
-    return { tasks, tier, isBundle: taskIds.length > 1, provider: providerForTasks(taskIds) };
+    return { tasks, tier, isBundle: taskIds.length > 1, provider: providerForTasks(taskIds), roles: rolesForTasks(taskIds) };
 }
 
 // ── Phase assertion ────────────────────────────────────────────────────────
@@ -539,7 +540,7 @@ async function fixUpOwnArtifactRefs(opts: {
     if (own.length === 0) return;
     if (!opts.sessionId) {
         const role = opts.phase === 'implement' ? 'implementer' : opts.phase === 'qa' ? 'qa' : 'reviewer';
-        const agent = splitPolicy.roleBackendId(role, assignmentForTasks(opts.taskIds));
+        const agent = splitPolicy.roleBackendId(role, rolesForTasks(opts.taskIds));
         warn(`docs-refs-check found broken references in the ${opts.phase} artifacts, but no ${agent} session is available to fix them:\n` +
             `${own.map(f => f.raw).join('\n')}\n${consequence}`);
         return;
@@ -609,7 +610,7 @@ function stopReviewFixup(taskIds: string[], cause: string): never {
 async function fixUpReviewArtifactRefs(taskIds: string[], cwd: string, sessionId: string | null): Promise<void> {
     if (!taskIds.every(taskId => getPhaseStatus(splitState.readStatus(taskId), 'code_review') === 'done')) return;
 
-    const assignment = assignmentForTasks(taskIds);
+    const assignment = rolesForTasks(taskIds);
     const reviewer = agentBackendFor('reviewer', assignment);
     const checkVerdicts = (): void => {
         for (const taskId of taskIds) {
@@ -642,10 +643,10 @@ async function fixUpReviewArtifactRefs(taskIds: string[], cwd: string, sessionId
 
 async function fixUpImplementArtifactRefs(taskIds: string[], cwd: string): Promise<void> {
     if (operatorAcceptedImplement(taskIds, cwd)) return;
-    const sessionId = splitState.usableSessionId(taskIds, 'implementer', assignmentForTasks(taskIds));
+    const sessionId = splitState.usableSessionId(taskIds, 'implementer', rolesForTasks(taskIds));
     await fixUpOwnArtifactRefs({ phase: 'implement', taskIds, cwd, sessionId, artifactNames: ['handoff.md'],
         runSession: async prompt => {
-            const result = await agentBackendFor('implementer', assignmentForTasks(taskIds)).run({ role: 'implementer', phase: 'implement',
+            const result = await agentBackendFor('implementer', rolesForTasks(taskIds)).run({ role: 'implementer', phase: 'implement',
                 tasks: fixupTaskContexts(taskIds), prompt, interactive: false, resumeId: sessionId,
                 metricsContext: { taskId: taskIds[0], phase: 'implement_fixup', activeCwd: cwd }, cwd, wrapForResume: false });
             return result.exitCode === 0;
@@ -1783,7 +1784,7 @@ function printDryRunPlan(state: PipelineState): void {
         if (phase === 'spec_review' && state.tier === 'fast') continue;
         const role = splitPolicy.phasePrimaryRole(phase);
         if (role) {
-            const backend = agentBackendFor(role, assignmentForTasks(taskIds));
+            const backend = agentBackendFor(role, rolesForTasks(taskIds));
             const cfg = backend.resolveConfig(phase, tasks);
             console.log(`  - ${phase}: ${backend.displayName} / ${cfg.model} / ${cfg.effort}`);
         }
@@ -4099,7 +4100,7 @@ function routeBackTo(taskIds: string[], targetPhase: Phase): void {
 async function runPhase(phase: CurrentPhase, state: PipelineState): Promise<PhaseRunResult | undefined> {
     const { tasks } = state;
     const taskIds = tasks.map(t => t.taskId);
-    const assignment = splitPolicy.roleAssignmentFor(state.provider);
+    const assignment = splitPolicy.rolesOf(state);
     const slot = splitPolicy.phaseSessionSlot(phase as Phase);
     const session = slot ? splitState.usableSessionId(taskIds, slot, assignment) : null;
 
@@ -4337,24 +4338,22 @@ export function tryEvidenceAdvance(taskId: string, phase: Phase): EvidenceResult
 }
 
 const RETRY_ORCHESTRATOR_COMMITS = 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing; the orchestrator owns commits), then run:';
-const RETRY_COMMIT_LINE: Record<splitPolicy.Provider, string> = {
-    mixed: 'Your previous turn ended without completing the phase. Finish the work now (write the artifact if missing, commit if needed), then run:',
-    claude: RETRY_ORCHESTRATOR_COMMITS,
-    gemini: RETRY_ORCHESTRATOR_COMMITS,
-};
-
 export function shouldParkCrashedReview(phase: Phase, exitStatus: number): boolean {
-    return phase === 'spec_review' && exitStatus !== 0;
+    return (phase === 'spec_review' || phase === 'code_review') && exitStatus !== 0;
 }
 
 // Resume the last agent session for this phase and prompt them to complete.
 // Single turn, terse — the agent has full conversational context already.
-export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceNote: string): Promise<'done' | 'drift' | 'no_session'> {
+export async function retryAgentForPhase(taskId: string, phase: Phase, evidenceNote: string): Promise<RetryOutcome['outcome']> {
     return (await runRetryForPhase(taskId, phase, evidenceNote, [taskId])).outcome;
 }
 
 type PhaseRecoveryContext = Pick<NonNullable<PhaseRunResult>, 'specReviewEntry' | 'implementAttempt'>;
 type AgentFailure = { backend: splitPolicy.AgentBackendId; message: string };
+type CrashedReview = { backend: splitPolicy.AgentBackendId; status: number; message: string | null };
+type RetryOutcome =
+    | { outcome: 'done' | 'drift' | 'no_session'; failure?: AgentFailure }
+    | { outcome: 'crashed'; crash: CrashedReview };
 
 async function runRetryForPhase(
     taskId: string,
@@ -4362,14 +4361,14 @@ async function runRetryForPhase(
     evidenceNote: string,
     taskIds: string[],
     context?: PhaseRecoveryContext,
-): Promise<{ outcome: 'done' | 'drift' | 'no_session'; failure?: AgentFailure }> {
+): Promise<RetryOutcome> {
     const status = splitState.readStatus(taskId);
     const role = splitPolicy.phasePrimaryRole(phase);
-    if (!role) return { outcome: 'no_session' };
-    const backend = agentBackendFor(role, assignmentForTasks([taskId]));
+    if (!role || phase === 'human_review') return { outcome: 'no_session' };
+    const backend = agentBackendFor(role, rolesForTasks([taskId]));
     const agent = backend.id;
     const slot = splitPolicy.phaseSessionSlot(phase);
-    const sessionId = slot ? splitState.usableSessionId([taskId], slot, assignmentForTasks([taskId])) : null;
+    const sessionId = slot ? splitState.usableSessionId([taskId], slot, rolesForTasks([taskId])) : null;
     if (!sessionId) {
         warn(`Cannot retry ${phase} for ${taskId}: no ${agent} session ID stored.`);
         return { outcome: 'no_session' };
@@ -4380,7 +4379,7 @@ async function runRetryForPhase(
         `PIPELINE GUARDRAIL: phases.${phase}.status for task ${taskId} is still '${getPhaseStatus(status, phase)}'.`,
         `Evidence check: ${evidenceNote}.`,
         '',
-        RETRY_COMMIT_LINE[providerForTasks([taskId])],
+        RETRY_ORCHESTRATOR_COMMITS,
         `  canon task phase ${taskId} ${phase} done${verdictHint}`,
         '',
         'Reply with tool calls only. No summary, no explanation.',
@@ -4424,16 +4423,22 @@ async function runRetryForPhase(
         return { outcome: 'no_session', failure: { backend: result.backend, message: codeReviewResumeMissMessage(taskIds, sessionId) } };
     }
 
-    if (result.usageLimit && result.failureMessage && (phase === 'implement' || phase === 'spec_review')) {
-        const complete = phase === 'implement' ? implementPhaseComplete(taskIds) : specReviewPhaseComplete(taskIds);
+    const taskDone = getPhaseStatus(splitState.readStatus(taskId), phase) === 'done';
+    if (result.usageLimit && result.failureMessage) {
+        const complete = phase === 'implement' ? implementPhaseComplete(taskIds)
+            : phase === 'spec_review' ? specReviewPhaseComplete(taskIds)
+            : taskIds.every(id => getPhaseStatus(splitState.readStatus(id), phase) === 'done');
         if (!complete) {
             if (phase === 'spec_review' && context?.specReviewEntry) restoreSpecReviewCounters(context.specReviewEntry);
             throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
         }
     }
 
+    if (phase === 'code_review' && result.exitCode && !taskDone) {
+        return { outcome: 'crashed', crash: { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null } };
+    }
     return {
-        outcome: getPhaseStatus(splitState.readStatus(taskId), phase) === 'done' ? 'done' : 'drift',
+        outcome: taskDone ? 'done' : 'drift',
         failure: result.failureMessage ? { backend: result.backend, message: result.failureMessage } : undefined,
     };
 }
@@ -4454,7 +4459,9 @@ async function recoverPhaseForTask(
     }
 
     warn(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
-    const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
+    const retry = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
+    if (retry.outcome === 'crashed') parkCrashedReview('code_review', taskIds, taskId, retry.crash);
+    const { outcome, failure } = retry;
     if (outcome === 'no_session') return { recovered: false, failure };
     if (outcome === 'done') {
         if (phase === 'implement') {
@@ -4494,7 +4501,6 @@ const PARK_CAUSES: Record<splitPolicy.AgentBackendId, string> = {
     codex: 'auth, credits/quota, network',
     agy: 'agy sign-in — run one interactive `agy` session, model availability — check `agy models`, network',
 };
-const RETAINS_FAILED_SESSION_ON_PARK: Record<splitPolicy.Provider, boolean> = { mixed: false, claude: true, gemini: false };
 const RETAINABLE_SESSION: Record<splitPolicy.AgentBackendId, boolean> = { claude: true, codex: false, agy: false };
 
 function delicateFullSendForceNote(taskIds: string[]): string {
@@ -4538,11 +4544,10 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
         }
         implementResume = { commit_ranges: commitRanges, session_id: error.sessionId };
     }
-    const recovery = usageLimit ? usageLimitRecovery(taskIds)
-        : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`;
+    const recovery = error.recovery ?? (usageLimit ? usageLimitRecovery(taskIds)
+        : `Fix the cause (${PARK_CAUSES[error.agent]}), then re-run \`canon run ${taskIds.join(' ')}\`.`);
     if (phase === 'implement' || phase === 'spec_review') {
-        const retainClaudeSession = RETAINS_FAILED_SESSION_ON_PARK[providerForTasks(taskIds)] &&
-            RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
+        const retainClaudeSession = RETAINABLE_SESSION[error.agent] && error.sessionId !== null;
         if (usageLimit || retainClaudeSession) {
             const slot = splitPolicy.phaseSessionSlot(phase);
             if (slot && error.sessionId) {
@@ -4621,10 +4626,43 @@ function stopIncompletePhase(phase: Phase, taskId: string, retryFailure?: AgentF
     process.exit(2);
 }
 
+function parkCrashedReview(phase: 'spec_review' | 'code_review', taskIds: string[], taskId: string, crash: CrashedReview): never {
+    const details = EXIT_STATUS_TRACKING[crash.backend];
+    const name = details?.name ?? BACKEND_DISPLAY_NAMES[crash.backend];
+    const causes = details?.crashCauses ?? PARK_CAUSES[crash.backend];
+    const review = phase === 'spec_review' ? 'spec review' : 'code review';
+    const command = `canon run ${taskIds.join(' ')}`;
+    warn(`${name} ${review} exited with status ${crash.status} and did not complete — no verdict was recorded this round for '${taskId}'.`);
+    const report = crash.message ? `${name} reported: ${endSentence(crash.message)}` : '';
+    if (report) warn(report);
+    warn(`This is typically caused by ${causes}.`);
+    warn(`Fix the cause, then re-run \`${command}\`.`);
+    const reason = `${name} ${review} exited with status ${crash.status} and did not complete for '${taskId}' — ` +
+        `no verdict was recorded this round. ${report ? report + ' ' : ''}Fix the cause (${causes}), then re-run \`${command}\`.`;
+    if (phase === 'code_review') {
+        for (const id of taskIds) {
+            const status = splitState.readStatus(id);
+            splitState.clearSessionPair(status, 'reviewer');
+            splitState.writeStatus(id, status);
+        }
+    }
+    splitState.autoBlockPhase(taskIds, phase, phaseIterationCount(taskIds, phase), reason);
+    splitCli.setExitReason(reason);
+    process.exit(2);
+}
+
 export async function checkAndRoute(phase: Phase, taskIds: string[], context?: PhaseRecoveryContext): Promise<void> {
     const exitStatus = lastAgentExit?.status ?? 0;
     const exitDetails = lastAgentExit ? EXIT_STATUS_TRACKING[lastAgentExit.backend] : null;
     let statuses = taskIds.map(splitState.readStatus);
+
+    if ((phase === 'spec_review' || phase === 'code_review') && lastAgentExit && shouldParkCrashedReview(phase, exitStatus)) {
+        const incomplete = statuses.findIndex(status => getPhaseStatus(status, phase) !== 'done');
+        if (incomplete !== -1) {
+            if (exitDetails) warn(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[incomplete]}'.`);
+            parkCrashedReview(phase, taskIds, taskIds[incomplete], lastAgentExit);
+        }
+    }
 
     if (phase === 'code_review') {
         const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], 'code_review') === 'blocked');
@@ -4665,20 +4703,6 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
             if (exitDetails && exitStatus !== 0) {
                 warn(`${exitDetails.name} exited with status ${exitStatus} and '${phase}' was not completed for '${taskIds[i]}'.`);
             }
-            if (exitDetails && shouldParkCrashedReview(phase, exitStatus)) {
-                warn(`${exitDetails.name} spec review exited with status ${exitStatus} and did not complete — no verdict was recorded this round for '${taskIds[i]}'.`);
-                const report = lastAgentExit?.message ? `${exitDetails.name} reported: ${endSentence(lastAgentExit.message)}` : '';
-                if (report) warn(report);
-                warn(`This is typically caused by ${exitDetails.crashCauses}.`);
-                warn(`Fix the cause, then re-run \`canon run ${taskIds.join(' ')}\`.`);
-                const reason =
-                    `${exitDetails.name} spec review exited with status ${exitStatus} and did not complete for '${taskIds[i]}' — ` +
-                    `no verdict was recorded this round. ${report ? report + ' ' : ''}Fix the cause (${exitDetails.crashCauses}), ` +
-                    `then re-run \`canon run ${taskIds.join(' ')}\`.`;
-                splitState.autoBlockPhase(taskIds, 'spec_review', phaseIterationCount(taskIds, 'spec_review'), reason);
-                splitCli.setExitReason(reason);
-                process.exit(2);
-            }
             const { recovered, failure } = await recoverPhaseForTask(taskIds[i], phase, phaseStatus, taskIds, context);
             if (phase === 'code_review' && recovered) recoveredReview = true;
             if (!recovered) stopIncompletePhase(phase, taskIds[i], failure);
@@ -4690,7 +4714,7 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
     statuses = taskIds.map(splitState.readStatus);
 
     if (phase === 'code_review' && recoveredReview) {
-        const sessionId = cliArgs.interactive ? null : splitState.usableSessionId(taskIds, 'reviewer', assignmentForTasks(taskIds));
+        const sessionId = cliArgs.interactive ? null : splitState.usableSessionId(taskIds, 'reviewer', rolesForTasks(taskIds));
         await fixUpReviewArtifactRefs(taskIds, splitWorktree.getActiveCwd(taskIds), sessionId);
         statuses = taskIds.map(splitState.readStatus);
     }
@@ -4902,7 +4926,7 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
             const sessionId = lastSessionId;
             await fixUpOwnArtifactRefs({ phase: 'qa', taskIds, cwd, sessionId, artifactNames: ['done.md', 'pr-body.md'],
                 runSession: async prompt => {
-                    await agentBackendFor('qa', assignmentForTasks(taskIds)).run({ role: 'qa', phase: 'qa', tasks: fixupTaskContexts(taskIds),
+                    await agentBackendFor('qa', rolesForTasks(taskIds)).run({ role: 'qa', phase: 'qa', tasks: fixupTaskContexts(taskIds),
                         prompt, interactive: false, resumeId: sessionId,
                         metricsContext: { taskId: taskIds[0], phase: 'qa_fixup', activeCwd: cwd }, cwd });
                     return true;
@@ -4926,7 +4950,7 @@ const DEP_REQUIREMENTS: Record<splitPolicy.AgentBackendId, string> = {
 };
 function checkDeps(taskIds: string[], skipAgentDeps = false): void {
     if (!skipAgentDeps) {
-        for (const dep of splitPolicy.requiredAgentBackends(assignmentForTasks(taskIds))) {
+        for (const dep of splitPolicy.requiredAgentBackends(rolesForTasks(taskIds))) {
             const result = spawnSync('which', [dep], { stdio: 'ignore' });
             if (result.error || result.status !== 0) {
                 splitCli.die(DEP_REQUIREMENTS[dep]);
@@ -5024,7 +5048,10 @@ export async function main(): Promise<void> {
             splitState.assertTaskWorktreeWithinRoot(taskId);
         }
     }
+    runProvider = null;
+    runRoles = null;
     if (!shipping) {
+        const roleOverrides = splitPolicy.requireRolesSection();
         try {
             const statuses = cliArgs.taskIds.map(id => {
                 splitCli.validateTaskId(id);
@@ -5034,14 +5061,15 @@ export async function main(): Promise<void> {
                 return splitState.readStatusFromPath(statusFile, id);
             });
             runProvider = splitPolicy.resolveBundleProvider(statuses);
+            runRoles = { ...splitPolicy.roleConfigFor(runProvider), ...roleOverrides };
         } catch (error) { die(shipErrorText(error)); }
     }
     const skipAgentDeps = cliArgs.ship || cliArgs.dryRun;
     checkDeps(shipping ? [] : cliArgs.taskIds, skipAgentDeps);
     const configRoot = cliArgs.ship || cliArgs.taskIds.length === 0 || splitState.isOrphanedWorktreeState(cliArgs.taskIds[0])
         ? REPO_ROOT : splitWorktree.getActiveCwd(cliArgs.taskIds, { tolerateMissingWorktree: true });
-    const runBackends = runProvider ? splitPolicy.requiredAgentBackends(splitPolicy.roleAssignmentFor(runProvider)) : null;
-    // gemini never reads the codex section; mixed, claude and runs with no resolved provider still validate it.
+    const runBackends = runRoles ? splitPolicy.requiredAgentBackends(runRoles) : null;
+    // Preserve Codex config validation for Claude-only runs and runs without a resolved provider.
     const needsCodexSection = !runBackends || runBackends.includes('codex') || !runBackends.includes('agy');
     if ((!cliArgs.ship || cliArgs.dryRun) && needsCodexSection) splitPolicy.requireCodexSection();
     if (runBackends?.includes('agy')) {
@@ -5235,14 +5263,14 @@ export async function main(): Promise<void> {
                     if (slot && lastSessionId) {
                         splitState.storeSessionId(taskIds, slot, lastSessionId, phaseResult.agent);
                         const role = splitPolicy.phasePrimaryRole(currentPhase);
-                        const label = role ? agentBackendFor(role, assignmentForTasks(taskIds)).displayName : phaseResult.agent;
+                        const label = role ? agentBackendFor(role, rolesForTasks(taskIds)).displayName : phaseResult.agent;
                         splitCli.info(`${label} session stored (${slot}): ${lastSessionId.slice(0, 8)}...`);
                     }
                 }
                 if (currentPhase === 'code_review') {
                     const sessionId = cliArgs.interactive || !lastSessionId
                         ? null
-                        : splitState.usableSessionId(taskIds, 'reviewer', assignmentForTasks(taskIds));
+                        : splitState.usableSessionId(taskIds, 'reviewer', rolesForTasks(taskIds));
                     await fixUpReviewArtifactRefs(taskIds, splitWorktree.getActiveCwd(taskIds), sessionId);
                 }
                 await checkAndRoute(currentPhase, taskIds, phaseResult ?? undefined);

@@ -48,7 +48,7 @@ This rule applies to mixed mode; see "Claude-provider review independence (2026-
 
 **Why**: A single agent doing everything is simpler — fewer prompts, fewer model integrations, no inter-agent contracts. But every agent has a blind spot for its own work: the same priors that produced output X tend to validate output X. Cross-review is what catches dropped ACs, scope drift, and subtle correctness bugs that a self-review would rationalize. The two-model split also lets each model do what it's best at — Claude leans architectural and tone-aware, Codex leans implementation-focused — with the spec/review boundary forcing structured handoffs that reduce silent disagreements.
 
-**Rule**: No agent reviews its own output. Spec reviews go to Codex; code reviews go to Claude. If a future change adds a new phase, the agent assignment must preserve cross-review (the agent that authored the artifact is not the agent that reviews it).
+**Rule**: No session reviews its own output. The default mixed preset uses Codex for spec review and Claude for code review. Configured same-backend review boundaries use independent sessions.
 
 ---
 
@@ -345,7 +345,7 @@ What the orchestrator does uniquely (and these stand): routes between phases and
 
 **Why**: A cold review pass catches lifecycle/state-machine/consistency bugs that spec-anchored code review structurally misses. The archived evidence remains relevant (`tasks/_archive/codex-code-review-phase/evidence-codex-vs-claude.md`: across 173 Codex PR findings, 0 false positives and ~76% sat off-AC), but its "park Codex" conclusion has been overtaken by current dogfood: Codex routinely finds PR P2s missed by the Claude lenses, and the operator now pre-runs `codex review` before opening PRs. This change institutionalizes that manual step inside `code_review`. PR-level Codex review remains on as a belt-and-suspenders backstop.
 
-**Rule**: The cold-Codex lens is in-pipeline. The PR-level `codex review` remains as a final backstop. The archived `codex-code-review-phase` spec is historical reference, not the active design.
+**Rule**: The cold-Codex lens runs in-pipeline when configured. The PR-level `codex review` remains as a final backstop. The archived `codex-code-review-phase` spec is historical reference, not the active design.
 
 ---
 
@@ -353,11 +353,11 @@ What the orchestrator does uniquely (and these stand): routes between phases and
 
 **Original decision**: During `code_review`, the orchestrator ran a sequential cold-Codex review before the Claude foreman: `codex exec review --json -c model_reasoning_effort=<effort> --base <baseBranch> -m <model>` in the active task worktree, where `<model>` and `<effort>` resolve through `getCodexConfig('code_review', tasks)` (see "Cold-Codex lens uses the full model at L and XL/delicate (2026-11)"). The captured `agent_message` text is written verbatim to `tasks/<id>/review-cold-codex.md` and injected into the foreman prompt as the pre-obtained third lens input.
 
-The orchestrator-owned lens decision below supersedes sequential dispatch. The foreman synthesizes anchored Claude, cold-Claude, and cold-Codex with verify-don't-relay discipline: cold findings are checked against the diff/code, anchored findings are reconciled against spec scope, and a verified cold finding is not dismissed merely for being off-AC.
+The orchestrator-owned lens decision below supersedes sequential dispatch and specifies the configured lens set. The foreman verifies supplied findings: cold findings are checked against the diff/code, anchored findings are reconciled against spec scope, and a verified cold finding is not dismissed merely for being off-AC.
 
 If the cold-Codex review is unavailable or incomplete, `code_review` parks before the foreman. The stop includes any Codex failure message and gives usage-limit recovery instructions when applicable. There is no new verdict, no `codex_error`, and no graceful two-Claude-lens fallback.
 
-Bundle contract: a bundle shares one branch and one combined diff, so the orchestrator runs one cold-Codex review per `code_review` invocation. The same captured findings reach every member's foreman prompt/artifact, and failure is atomic across the bundle.
+Bundle contract: a bundle shares one branch and one combined diff, so the orchestrator runs each configured lens once per `code_review` invocation. The same captured findings reach every member's foreman prompt/artifact, and failure is atomic across the bundle.
 
 **Why**: Orchestrator-run was chosen over foreman-owned execution because the foreman would need a poller or a new verdict/routing path to hard-fail reliably. The orchestrator already owns Codex subprocess invocation and can halt before synthesis without changing `checkAndRoute()`. Sequential execution is the v1 tradeoff: it adds wall-clock latency, but the run log records `→ cold-codex review (<taskIds>): <n>s` so a later concurrency decision can use real data.
 
@@ -365,11 +365,11 @@ Bundle contract: a bundle shares one branch and one combined diff, so the orches
 
 ## Per-round code-review scope: full vs. delta, with a numbered cold-Codex archive (2026-09)
 
-**Decision**: Each `code_review` round resolves a `full` or `delta` scope. Round 1, effective XL size (including delicate tasks), a missing or unusable previous-round archive, paths outside the previous change set, or more than 400 changed lines force `full`. Otherwise cold-Codex reviews from the previous round's reviewed SHA, cold-Claude receives that delta, and anchored Claude retains the full diff and task artifacts. All three lenses run every round.
+**Decision**: Each `code_review` round resolves a `full` or `delta` scope. Round 1, effective XL size (including delicate tasks), a missing or unusable previous-round archive, paths outside the previous change set, or more than 400 changed lines force `full`. Otherwise the configured cold lenses review the delta from the previous reviewed SHA. The anchored lens retains access to the full diff and task artifacts. Every configured lens runs each round.
 
 Each successful cold-Codex invocation writes a numbered `tasks/<id>/review-cold-codex-run-N.md` archive with the round, reviewed SHA, scope, base, and reason. The existing `review-cold-codex.md` still holds the latest verbatim findings. Numbering is numeric max+1, independent of round number.
 
-**Supersedes**: The fixed `--base <baseBranch>` clause of the cold-Codex decision above. The sequential and hard-fail rules remain in force.
+**Supersedes**: The fixed `--base <baseBranch>` clause of the cold-Codex decision above. The hard-fail rule remains in force. The orchestrator-owned lens decision supersedes sequential dispatch.
 
 **Why**: Later-round archive analysis found useful cold-lens catches in the fix diff, while full re-review also generated repeat and out-of-scope findings. Delta scope keeps the fix under three lenses while preserving full review at the higher-risk boundaries.
 
@@ -521,34 +521,34 @@ Writing a review-loop marker on an approved sibling was declined because it woul
 
 Provider selection and session safety are extended by "Per-task provider pins and backend-tagged sessions (2026-10)" below.
 
-**Decision**: Pipeline phases invoke roles through the backend interface (mixed assignment: author/reviewer/qa → Claude, spec_reviewer/implementer/cold_reviewer → Codex; the `claude` assignment is in `docs/pipeline-orchestrator.md` §"Provider Selection"). Spec and plan share author but retain separate model pins. Cross-model review and each runner's argv, budgets and failure semantics are unchanged.
+**Decision**: Pipeline phases invoke roles through the backend interface (the six presets and main-checkout overrides are documented in `docs/pipeline-orchestrator.md` §"Provider Selection"). Spec and plan share author but retain separate model pins. Cross-model review and each runner's argv, budgets and failure semantics are unchanged.
 
 **Sessions**: spec, spec_review, implement and code_review persist author, spec_reviewer, implementer and reviewer respectively. Plan and QA remain one-offs. Role keys take precedence over legacy read fallbacks; writes use only role keys with a parallel `session_backends` backend tag, and clears remove both keys and the tag. Phase agent fields record the backend that ran rather than driving routing. In-flight task files need no bulk migration.
 
 
 ## Claude-provider review independence (2026-10)
 
-**What**: The opt-in `claude` provider uses separate Claude sessions for spec authorship, spec review, implementation, and code review. Its foreman synthesizes anchored and spec-blind cold-Claude lenses. The two-distinct-agents rule remains the default in `mixed` mode.
+**What**: The opt-in `claude` provider uses separate Claude sessions for spec authorship, spec review, implementation, and code review. Its foreman synthesizes anchored and spec-blind cold-Claude lenses. The default `mixed` preset uses two backends.
 
 **Why**: Operators with only Claude Code, or exhausted Codex quota, need an explicit way to finish a task. Separate sessions and spec-blind lenses offer independence of context, but do not provide a second model family's perspective. This is weaker review independence than mixed mode.
 
-**Rule**: Select `mixed` for cross-family review. Claude mode never claims cross-family independence; it preserves separate sessions and the cold lens's spec-blind framing. No automatic quota fallback changes the provider.
+**Rule**: Choose role holders from different backends for cross-family review. Same-backend review uses separate sessions and the configured cold lenses stay spec-blind. No automatic quota fallback changes the provider.
 
 ## Provider-scoped orchestrator cold lens (2026-10)
 
-**What**: The extra cross-family lens applies to `mixed` (cold-Codex) and `gemini` (cold-Gemini). Claude mode runs the two Claude lenses. The orchestrator now dispatches all the lenses. Every completed review invocation still writes the numbered round record with reviewed SHA, round, scope, base, and reason.
+**What**: The effective `RoleConfig` selects one anchored lens on the reviewer’s backend and an ordered list of spec-blind cold lenses. The list can be empty.
 
 **Why**: Retaining the numbered record supports delta scope on the next round; the neutral record reuses the archive's header format under a lens-neutral filename.
 
-**Rule**: Mixed mode retains its mandatory cold lens and three-input synthesis. Claude mode writes a numbered `review-round-N.md` record with the scope header and no lens findings, removes stale unnumbered `review-cold-codex.md` findings, and synthesizes both Claude lenses under the same adjudication rules. The delta-scope lookup reads both record families so a provider switch between rounds retains delta scope. Each family supplies its newest matching header round; different reviewed SHAs across families force a full review. This narrows the earlier cold-independent-review and cold-Codex decisions: cold-Codex runs only in mixed mode.
+**Rule**: A configured Codex cold lens supplies the numbered archive. Other rounds write the neutral numbered record. Canon removes stale unnumbered findings for unconfigured backends. Scope lookup checks both record families, and disagreement on the previous reviewed SHA forces a full review.
 
 ## Per-task provider pins and backend-tagged sessions (2026-10)
 
-**What**: `CANON_PROVIDER` selects `mixed` (default), `claude` or `gemini` when creating tasks and checking environment dependencies. Task creation stamps `status.json.provider`; absent pins mean mixed. A run resolves its bundle's pin once before phases start and refuses different providers in one bundle; `--ship` without `--dry-run` spawns no agent and skips this resolution. `canon task set <id> provider <mixed|claude|gemini>` changes the next run's assignment and reports cleared incompatible sessions.
+**What**: `CANON_PROVIDER` selects `mixed` (default), `claude`, `gemini`, `codex`, `agy` or `agy-codex` for new tasks. `status.json.provider` keeps the preset pin, with mixed as the fallback for old tasks. Each run overlays main-checkout `roles` on the preset, checks that a bundle shares one pin, and uses those roles throughout. Plain `--ship` skips role resolution. `canon task set <id> provider <preset>` sets the pin and clears sessions incompatible with the resulting roles.
 
 **Why**: A session id belongs to the backend that created it. A provider switch must not resume a Codex id through Claude, and an environment change must not silently reroute an existing task. This replaced the routing foundation's earlier precondition that provider pinning land before role assignments changed.
 
-**Rule**: Every stored role session has a backend tag in `session_backends`; clears remove the role key, legacy key and tag. Untagged role and legacy sessions are attributed to the mixed assignment. Validate compatibility at slot use, warning and clearing mismatches before starting fresh. Claude-provider implement and spec review failures retain a yielded Claude session ID when parked. A mixed-mode Codex usage-limit stop retains the interrupted implement or spec review session. A fresh implement call that reaches the limit without yielding an ID clears any older implementer session. Headless re-runs resume unfinished work from the stored session. Interactive Codex opens a fresh session in the same checkout. Revision and reroute prompts take precedence. Cold reviews use one-off sessions. Codex-only mode is unsupported. Claude implementation budgets are provisional ($10/$15/$25/$40/$60); `CLAUDE_BUDGET` overrides all Claude phases, including spec_review and implement. Calibrate the curve against subsequent invocation metrics.
+**Rule**: Every stored role session has a backend tag in `session_backends`; clears remove the role key, legacy key and tag. Untagged role and legacy sessions are attributed to the mixed assignment. Validate compatibility at slot use, warning and clearing mismatches before starting fresh. Claude implement and spec review failures retain a yielded Claude session ID when parked. A Codex usage-limit stop retains the interrupted implement or spec review session. A fresh implement call that reaches the limit without yielding an ID clears any older implementer session. Headless re-runs resume unfinished work from the stored session. Interactive Codex opens a fresh session in the same checkout. Revision and reroute prompts take precedence. Cold reviews use one-off sessions. Claude implementation budgets are provisional ($10/$15/$25/$40/$60); `CLAUDE_BUDGET` overrides all Claude phases, including spec_review and implement. Calibrate the curve against subsequent invocation metrics.
 
 ## Guard hooks: canon-managed script, recommend-only registration (2026-11)
 
@@ -603,7 +603,7 @@ Replaying canon-ai PR #120 (delicate M) at its PR-open head with the same cold-l
 
 **Decision**: Add optional `codex.models.mini`, `codex.models.full`, and `codex.implement_effort.{XS,S,M,L,XL}` to the adopter-owned `.canon/config.json`. Partial maps fall back key by key. Lower implement defaults to XS medium, S high, M high, L xhigh; XL/delicate stays full/high. This is a **minor** release change. Other Codex and Claude effort cells are unchanged.
 
-Model precedence is `CODEX_MODEL_MINI` → deprecated `CODEX_MODEL_DEFAULT` → config mini → `gpt-6-luna`, and `CODEX_MODEL_FULL` → deprecated `CODEX_MODEL_DELICATE` → config full → `gpt-6.2-sol`. Implement effort uses config size → built-in cell, with XL governing delicate tasks. Retired effort env vars stay ignored. Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Worktree copies are neither validated nor applied. Non-worktree tasks can change their own settings. Plain `--ship` skips Codex reading and validation because it spawns no agent. Claude mode validates at startup without applying the settings; Gemini runs neither validate nor apply them; other policy lookups never read this section.
+Model precedence is `CODEX_MODEL_MINI` → deprecated `CODEX_MODEL_DEFAULT` → config mini → `gpt-6-luna`, and `CODEX_MODEL_FULL` → deprecated `CODEX_MODEL_DELICATE` → config full → `gpt-6.2-sol`. Implement effort uses config size → built-in cell, with XL governing delicate tasks. Retired effort env vars stay ignored. Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Worktree copies are neither validated nor applied. Non-worktree tasks can change their own settings. Plain `--ship` skips Codex reading and validation because it spawns no agent. Startup and doctor validate it when the effective roles include Codex or exclude agy. Only Codex applies it. The mini model covers XS/S author phases and all QA sizes. The full model covers M/L/XL author phases. Spec and plan use medium effort through L and high for XL/delicate.
 
 **Why**: A 2026-11-18 re-measurement across canon-ai and one adopter compared non-delicate tasks whose implement runs all used `gpt-6-luna`, before (<3.15) versus after (≥3.15):
 
@@ -620,11 +620,11 @@ Median time outside implementation did not move (XS 2.6 → 2.8 min, S 8.1 → 8
 
 ## Gemini provider via Antigravity CLI (2026-12)
 
-**Decision.** `gemini` assigns spec review, implementation and the orchestrator's cold code-review lens to Gemini via `agy`. Claude authors, plans, reviews code and runs QA. Gemini follows mixed routing, session compatibility and recovery. Its implementer and retry prompts assign commits to the orchestrator and failures name agy sign-in and model availability. Provider and backend branches are exhaustive.
+**Decision.** `gemini` assigns spec review, implementation and the orchestrator's cold code-review lens to Gemini via `agy`. Claude authors, plans, reviews code and runs QA. Gemini follows mixed routing, session compatibility and recovery. Its implementer and retry prompts assign commits to the orchestrator and failures name agy sign-in and model availability. `agy` uses Gemini for all roles. `agy-codex` assigns Gemini to author, reviewer and QA and assigns Codex to spec review, implementation and the cold lens. Canon reads the `agy` section whenever Gemini holds any role. Doctor checks only reachable Gemini phases.
 
 **Model and permission policy.** The Gemini matrix mirrors the built-in Codex cells except L implementation, which runs at `high` instead of `xhigh`. Google recommends `high` for complex coding, and third-party per-level results put Helium `high` at 58.1% on Terminal-Bench 4.1 against 61.6% at `xhigh`, for about 60% of the cost and time. This rests on published benchmarks, not canon task measurements. Light defaults to `gemini-helium` (it replaced `gemini-4-hydrogen` in 2026-12, when Google released Helium as its successor) and strong to `gemini-4-neon`. Overrides must be `gemini-` families. `AGY_MODEL_LIGHT` and `AGY_MODEL_STRONG` take precedence over `agy.models.light` and `agy.models.strong` from the main checkout. Headless runs pin the model, `--dangerously-skip-permissions` and `--mode accept-edits`. All other saved agy settings (sandbox, agent, MCP servers, plugins and deny rules) are operator-owned. Deny rules must allow canon, git and validation commands. There is no enforced sandbox and cold review is read-only by prompt only. Interactive runs inherit saved permission and mode settings. Verify the displayed model because agy can fall back. Doctor checks the catalog. Sign in once through an interactive `agy` session.
 
-**Completion and review scope.** Headless success requires exit 0 and a `SUCCESS` result. Cold review also requires a nonempty response. Failure parks code review before the foreman starts. The agy prompt uses the merge-base SHA or prior reviewed SHA as its start, and all three lenses' ranges end at the head pinned for the round. The foreman full range keeps the base branch on the left, so a base advance incorporating task commits can change it. Lenses can still read live files for context. The neutral round record stores scope. agy findings files contain verbatim output and are excluded from scope lookup.
+**Completion and review scope.** Headless success requires exit 0 and a `SUCCESS` result. Cold review also requires a nonempty response. Failure parks code review before the foreman starts. The agy cold prompt uses the merge-base SHA or prior reviewed SHA as its start. If Gemini is the reviewer or a cold lens, canon pins HEAD and checks it again after the lenses settle. The Codex cold lens still reads the live checkout, so the endpoint check allows a move away and back during a lens call. The foreman full range keeps the base branch on the left, so a base advance incorporating task commits can change it. Lenses can still read live files for context. The numbered Codex archive or neutral round record stores scope. agy findings files contain verbatim output and are excluded from scope lookup.
 
 ## Carry test-only code review findings to QA (2026-12)
 
@@ -638,6 +638,6 @@ Median time outside implementation did not move (XS 2.6 → 2.8 min, S 8.1 → 8
 
 ## Orchestrator-owned code-review lenses (2026-12)
 
-**Decision**: The orchestrator runs the anchored and cold-Claude lenses as fresh headless sessions alongside any external lens. Each Claude invocation resolves its own `code_review` budget. Canon validates the Claude returns and retries each invalid return once. A failed lens parks the bundle after the other lenses settle, before writing findings or launching the foreman. This replaces the historical foreman re-spawn and reviewer-set block on a missing lens.
+**Decision**: The orchestrator launches a fresh anchored lens on the code reviewer’s backend and any configured cold lenses concurrently. The anchored and cold-Claude returns are validated and retried once for an empty or invalid result after exit 0. Lens failures park after the other lenses settle. Claude lenses deny direct edits through `--disallowedTools Edit,Write,NotebookEdit` and use prompt restrictions for Bash. Codex lenses run in a read-only sandbox. Gemini lenses use read-only prompt instructions.
 
-**Synthesis and recovery**: Canon writes the validated lens returns and the round record before synthesis. The foreman gets the full findings inline when they fit the argument byte budget. Otherwise it reads the persisted returns. The foreman can resume a stored session and can start fresh with the same full prompt if that session is missing. A bookkeeping-only retry stops on a resume miss because it requires the original review context.
+**Synthesis and recovery**: The foreman gets the validated findings inline or reads the persisted returns when they exceed the argument budget. Claude can start fresh with the full prompt on a resume miss. A non-zero Codex or Gemini foreman exit with incomplete bookkeeping parks the bundle and drops the stored reviewer session. The next run starts the foreman fresh. A non-zero bookkeeping retry parks the same way. Bookkeeping-only retries always require the original review session.

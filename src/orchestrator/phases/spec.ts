@@ -1,4 +1,5 @@
-import { roleAssignmentFor } from '../policy.js';
+import { usageLimitError } from '../agents/errors.js';
+import { rolesOf } from '../policy.js';
 import { requireDocsFreshnessConfig } from '../docs-freshness.js';
 import { info, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
@@ -6,7 +7,7 @@ import { agentBackendFor } from '../agents/backend.js';
 import { taskPhase } from '../../task/index.js';
 import { promptSpec, promptSpecRevision } from '../prompts/index.js';
 import { getActiveCwd } from '../worktree.js';
-import { autoBlockPhase } from '../state.js';
+import { readStatus, autoBlockPhase } from '../state.js';
 import { evaluateSpecReviewLoop } from '../review-loop.js';
 import type { PipelineState, PhaseRunResult } from '../types.js';
 
@@ -34,34 +35,26 @@ export async function runSpecPhase(
     }
 
     const hasChangesRequested = tasks.some(t => t.specReviewVerdict === 'changes_requested');
-    if (hasChangesRequested) {
-        info('Phase: spec (Claude revises specs after review feedback)');
-        for (const t of tasks) taskPhase(t.taskId, 'spec', 'in_progress');
-        const backend = agentBackendFor('author', roleAssignmentFor(state.provider));
-        const activeCwd = getActiveCwd(taskIds);
-        const result = await backend.run({ role: 'author', phase: 'spec', tasks, prompt: promptSpecRevision(state, requireDocsFreshnessConfig(activeCwd)?.paths), interactive: interactive, resumeId: resumeId, metricsContext: {
-            taskId: taskIds.join('+'),
-            phase: 'spec',
-            iteration: tasks[0].status.phases.spec?.iterations_current_loop
-                ?? tasks[0].status.phases.spec?.iterations
-                ?? 0,
-            activeCwd,
-        } });
-        return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
-    }
-
+    const backend = agentBackendFor('author', rolesOf(state));
     const label = state.tier === 'fast' ? 'spec+plan' : 'spec';
-    info(`Phase: spec (Claude writes ${label}${state.isBundle ? ' for bundle' : ''})`);
-    for (const t of tasks) taskPhase(t.taskId, 'spec', 'in_progress');
-    const backend = agentBackendFor('author', roleAssignmentFor(state.provider));
+    info(hasChangesRequested ? `Phase: spec (${backend.displayName} revises specs after review feedback)`
+        : `Phase: spec (${backend.displayName} writes ${label}${state.isBundle ? ' for bundle' : ''})`);
+    for (const task of tasks) taskPhase(task.taskId, 'spec', 'in_progress');
     const activeCwd = getActiveCwd(taskIds);
-    const result = await backend.run({ role: 'author', phase: 'spec', tasks, prompt: promptSpec(state, requireDocsFreshnessConfig(activeCwd)?.paths), interactive: interactive, resumeId: null, metricsContext: {
-        taskId: taskIds.join('+'),
-        phase: 'spec',
-        iteration: tasks[0].status.phases.spec?.iterations_current_loop
-            ?? tasks[0].status.phases.spec?.iterations
-            ?? 0,
-        activeCwd,
-    } });
-    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode };
+    const docsPaths = requireDocsFreshnessConfig(activeCwd)?.paths;
+    const result = await backend.run({
+        role: 'author', phase: 'spec', tasks,
+        prompt: hasChangesRequested ? promptSpecRevision(state, docsPaths) : promptSpec(state, docsPaths),
+        interactive, resumeId: hasChangesRequested ? resumeId : null,
+        metricsContext: {
+            taskId: taskIds.join('+'), phase: 'spec',
+            iteration: tasks[0].status.phases.spec?.iterations_current_loop
+                ?? tasks[0].status.phases.spec?.iterations ?? 0,
+            activeCwd,
+        },
+    });
+    if (result.usageLimit && result.failureMessage && !taskIds.every(id => readStatus(id).phases.spec?.status === 'done')) {
+        throw usageLimitError('spec', result.failureMessage, result.sessionId ?? (hasChangesRequested ? resumeId : null));
+    }
+    return { agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode, failureMessage: result.failureMessage, usageLimit: result.usageLimit };
 }

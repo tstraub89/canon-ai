@@ -77,11 +77,11 @@ void test('startup dry-run ignores an invalid Codex section in the task worktree
         writeRel(path.join(dir, 'worktrees/codex-a'), '.canon/config.json', '{"codex":false}');
         const result = runCanon(localDir, ['codex-a', '--dry-run'], fakeTools, { CANON_WORKTREES_ROOT: path.join(dir, 'worktrees') });
         assert.equal(result.status, 0, result.stderr);
-        assert.doesNotMatch(result.stderr, /invalid "codex"|unknown key.*codex/);
+        assert.doesNotMatch(result.stderr, /invalid "(?:roles|codex)"|unknown key.*(?:roles|codex)/);
     });
 });
 
-for (const provider of ['mixed', 'claude'] as const) {
+for (const provider of ['mixed', 'claude', 'codex', 'agy-codex'] as const) {
     void test(`invalid main Codex policy stops ${provider} startup before spawn, including dry-run and ship dry-run`, () => {
         withTempDir('codex-start-invalid-', dir => {
             const { localDir } = makeGitFixture(dir);
@@ -129,7 +129,7 @@ for (const provider of ['mixed', 'claude', 'gemini'] as const) {
     });
 }
 
-void test('invalid main Codex policy does not stop gemini startup', () => {
+for (const provider of ['gemini', 'agy'] as const) void test(`invalid main Codex policy does not stop ${provider} startup`, () => {
     withTempDir('codex-start-gemini-', dir => {
         const { localDir } = makeGitFixture(dir);
         const bins = path.join(dir, 'fake-tools');
@@ -137,7 +137,7 @@ void test('invalid main Codex policy does not stop gemini startup', () => {
         const tasksRoot = writeReviewLoopFixture(localDir, 'codex-gemini', 'code_review', 0);
         const statusFile = path.join(tasksRoot, 'codex-gemini/status.json');
         const status = JSON.parse(fs.readFileSync(statusFile, 'utf8')) as Record<string, unknown>;
-        status.provider = 'gemini';
+        status.provider = provider;
         fs.writeFileSync(statusFile, JSON.stringify(status));
         writeRel(localDir, '.canon/config.json', '{"codex":{"implement_effort":{"M":"ultra"}}}');
         const result = runReviewLoopMain(localDir, tasksRoot, bins, 'codex-gemini', 3, ['--dry-run'], { AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined });
@@ -211,17 +211,17 @@ console.log(JSON.stringify({type:'turn.completed'}));
     });
 }
 
-void test('--ship skips invalid main Codex settings and reaches archive', () => {
+void test('--ship skips invalid main role and Codex settings and reaches archive', () => {
     withTempDir('codex-ship-exempt-', dir => {
         const { localDir, fakeTools, branch, tip } = prepareShipFixture(dir, ['codex-ship'], {
-            initialFiles: { '.canon/config.json': '{"codex":{"implement_effort":{"M":"ultra"}}}' },
+            initialFiles: { '.canon/config.json': '{"roles":{"author":"invalid"},"codex":{"implement_effort":{"M":"ultra"}}}' },
         });
         const result = runCanon(localDir, ['codex-ship', '--ship'], fakeTools, {
             FAKE_GH_MERGED_PR_NUMBER: '604', FAKE_GH_PR_HEAD: branch,
             FAKE_GH_PR_BASE: 'main', FAKE_GH_HEAD_REF_OID: tip,
         });
         assert.equal(result.status, 0, result.stderr);
-        assert.doesNotMatch(result.stderr, /invalid "codex"|unknown key.*codex/);
+        assert.doesNotMatch(result.stderr, /invalid "(?:roles|codex)"|unknown key.*(?:roles|codex)/);
         assert.ok(fs.existsSync(path.join(localDir, 'tasks/_archive/codex-ship/status.json')));
     });
 });
@@ -238,5 +238,24 @@ void test('--ship skips invalid main code review settings and reaches archive', 
         assert.equal(result.status, 0, result.stderr);
         assert.doesNotMatch(result.stderr, /code_review\.test_findings/);
         assert.ok(fs.existsSync(path.join(localDir, 'tasks/_archive/review-ship/status.json')));
+    });
+});
+
+void test('startup uses main-checkout roles, rejects invalid dry runs, and warns once', () => {
+    withTempDir('roles-main-root-', dir => {
+        const { localDir, fakeTools } = prepareSharedWorktreeShipFixture(dir, ['codex-a', 'codex-b'], { prNumber: 603 });
+        const flags = { CANON_WORKTREES_ROOT: path.join(dir, 'worktrees') };
+        writeRel(path.join(dir, 'worktrees/codex-a'), '.canon/config.json', '{"roles":{"author":"wrong-worktree"}}');
+        writeRel(localDir, '.canon/config.json', '{"roles":{"author":"codex","foo":true,"cold_reviewers":[]}}');
+        const run = runCanon(localDir, ['codex-a', '--dry-run'], fakeTools, flags);
+        assert.equal(run.status, 0, run.stderr);
+        assert.doesNotMatch(run.stderr, /wrong-worktree/);
+        assert.equal(run.stderr.match(/roles\.foo/g)?.length, 1);
+        writeRel(localDir, '.canon/config.json', '{"roles":{"author":"wrong-main"}}');
+        for (const args of [['--dry-run'], ['--ship', '--dry-run']]) {
+            const invalid = runCanon(localDir, ['codex-a', ...args], fakeTools, flags);
+            assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr);
+            assert.match(invalid.stderr, /roles\.author.*claude, codex, agy.*"wrong-main"/);
+        }
     });
 });

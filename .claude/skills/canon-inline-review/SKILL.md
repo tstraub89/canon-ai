@@ -9,7 +9,7 @@ effort: medium
 
 Use this skill to drive an independent second-model review of below-pipeline work. It is for correctness and quality bugs in inline edits and trivial fixes that are too small for a canon task.
 
-Which agents hold which roles depends on the provider, so don't assume one. Claude Code authors, plans, reviews code and runs QA in every provider. Spec review and implementation go to Codex in `mixed` (the default), to Gemini via the Antigravity CLI (`agy`) in `gemini`, and to Claude Code in `claude`. In `mixed` and `gemini` that same agent also runs an extra cold code-review lens alongside Claude's own; `claude` runs no external lens. A task's provider is pinned when it is created: `canon task status <id>` shows it, and a task with no `provider` field runs `mixed`. `canon doctor` reports the default for new tasks. See the “Provider Selection” and “Gemini settings” sections of `docs/pipeline-orchestrator.md`.
+The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role and set an ordered list of cold reviewers. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
 
 ## When to use
 
@@ -19,7 +19,7 @@ Which agents hold which roles depends on the provider, so don't assume one. Clau
 
 Claude never self-reviews its own inline code. Use this skill to invoke Codex as the independent reviewer.
 
-This skill needs the Codex CLI. If the project uses the `claude` or `gemini` provider and has no Codex, review below-pipeline work in a separate Claude session (fresh context, diff only) instead.
+This skill needs the Codex CLI. If Codex is unavailable, use a separate review session with fresh context and pass it the diff.
 
 Scope bound: this catches correctness and quality bugs across models. It is not a spec-compliance gate; anything with acceptance criteria goes through `canon run` / `--reroute`, not this skill.
 

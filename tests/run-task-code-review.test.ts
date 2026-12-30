@@ -11,7 +11,7 @@ import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import { AgentSessionError } from '../src/orchestrator/agents/errors.js';
-import { requireCodeReviewSection } from '../src/orchestrator/policy.js';
+import { requireCodeReviewSection, roleConfigFor } from '../src/orchestrator/policy.js';
 import { CODEX_HEADLESS } from '../src/orchestrator/prompts/helpers.js';
 import { invalidCodexEffortMessage, runCodex, runColdCodexReview } from '../src/orchestrator/agents/codex.js';
 import { claudePromptArg } from '../src/orchestrator/agents/claude.js';
@@ -271,7 +271,7 @@ function makeDeps(options: {
     coldSuccess?: boolean;
     findings?: string;
     onClaude?: (prompt: string, request: AgentRunRequest) => void;
-    onLens?: (request: ColdReviewRequest) => void;
+    onLens?: (request: ColdReviewRequest | AgentRunRequest) => void;
     anchoredReturns?: string[];
     coldClaudeReturns?: string[];
 }): CodeReviewPhaseDeps {
@@ -290,14 +290,17 @@ function makeDeps(options: {
         id: 'claude', displayName: 'Claude',
         resolveConfig: () => ({ model: 'sonnet', effort: 'high', budget: '20.00' }),
         coldReview: request => {
-            const anchored = request.metricAgent === 'claude:code-review-anchored';
-            options.events.push(anchored ? 'anchored' : 'cold-claude');
+            options.events.push('cold-claude');
             options.onLens?.(request);
-            const findings = anchored ? options.anchoredReturns?.shift() ?? ANCHORED_LENS_RETURN
-                : options.coldClaudeReturns?.shift() ?? COLD_CLAUDE_LENS_RETURN;
-            return Promise.resolve({ success: true, findings, durationMs: 1 });
+            return Promise.resolve({ success: true, findings: options.coldClaudeReturns?.shift() ?? COLD_CLAUDE_LENS_RETURN, durationMs: 1 });
         },
         run: request => {
+            if (request.headlessMode === 'lens') {
+                options.events.push('anchored');
+                options.onLens?.(request);
+                return Promise.resolve({ backend: 'claude', exitCode: 0, capturedStdout: '',
+                    sessionId: 'anchored-session', text: options.anchoredReturns?.shift() ?? ANCHORED_LENS_RETURN });
+            }
             options.events.push('foreman');
             options.onClaude?.(request.prompt, request);
             return Promise.resolve({ backend: 'claude', exitCode: 0, capturedStdout: '',
@@ -1040,6 +1043,8 @@ void test('runColdCodexReview captures agent_message findings and uses codex rev
             '--json',
             '-c',
             'model_reasoning_effort=high',
+            '-c',
+            'sandbox_mode="read-only"',
             '--base',
             'main',
             '-m',
@@ -1515,7 +1520,7 @@ void test('runCodeReviewPhase runs cold-Codex before the foreman and writes arti
 
         const result = await runCodeReviewPhase(makeState(['task-a', 'task-b']), false, null, deps);
 
-        assert.deepEqual(result, { agent: 'claude', sessionId: 'claude-session', exitCode: 0 });
+        assert.deepEqual(result, { agent: 'claude', sessionId: 'claude-session', exitCode: 0, failureMessage: undefined, usageLimit: undefined });
         assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`, 'foreman']);
         for (const taskId of ['task-a', 'task-b']) {
             const status = readStatus(taskId);
@@ -1630,7 +1635,7 @@ void test('review scope follows prompt round, archives each invocation, and choo
         const previousSha = initReviewRepo(activeCwd);
         const bases: string[] = [];
         const prompts: string[] = [];
-        const lensPrompts: ColdReviewRequest[] = [];
+        const lensPrompts: (ColdReviewRequest | AgentRunRequest)[] = [];
         const deps = realGitDeps(activeCwd, [], prompt => {
             prompts.push(prompt);
             fs.writeFileSync(path.join(tasksRoot, taskId, 'review.md'), '# Review\n\n## Stage 1\n\nfilled\n');
@@ -1638,6 +1643,11 @@ void test('review scope follows prompt round, archives each invocation, and choo
         const lookup = deps.agentBackendById;
         const claude = lookup('claude');
         const originalClaudeReview = claude.coldReview.bind(claude);
+        const originalClaudeRun = claude.run.bind(claude);
+        claude.run = request => {
+            if (request.headlessMode === 'lens') lensPrompts.push(request);
+            return originalClaudeRun(request);
+        };
         claude.coldReview = request => {
             lensPrompts.push(request);
             return originalClaudeReview(request);
@@ -1677,6 +1687,7 @@ void test('review scope follows prompt round, archives each invocation, and choo
         assert.equal(anchor.role, 'reviewer');
         assert.match(anchor.prompt ?? '', /Retrieve the full task diff with `git diff main\.\.\.HEAD`/);
         assert.doesNotMatch(anchor.prompt ?? '', /^\+fix$/m);
+        assert.ok('baseBranch' in coldClaude);
         assert.equal(coldClaude.baseBranch, previousSha);
         assert.match(coldClaude.prompt ?? '', /^\+fix$/m);
         assert.doesNotMatch(coldClaude.prompt ?? '', /^\+task$/m);
@@ -1899,7 +1910,10 @@ console.log(JSON.stringify({type:'turn.completed'}));
                 assert.equal(result?.agent, 'claude');
                 const scope = { scope: 'full' as const, base: 'main', reason: iteration === 0
                     ? 'Round 1 (initial review)' : 'no round record for the previous round' };
-                const prompt = promptCodeReview(state, 'main', deps.getScopedDiff('main', activeCwd), 'clean review', { ...scope, deltaDiff: null }, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
+                const prompt = promptCodeReview(state, 'main', deps.getScopedDiff('main', activeCwd), [
+                    { backend: 'claude', label: 'cold-Claude', findings: COLD_CLAUDE_LENS_RETURN },
+                    { backend: 'codex', label: 'cold-Codex', findings: 'clean review' },
+                ], { ...scope, deltaDiff: null }, [], null, false, ANCHORED_LENS_RETURN);
                 const claude = getClaudeConfig('code_review', state.tasks);
                 await runClaude(prompt, false, iteration > 0 ? 'prior-review' : null, claude.model, claude.effort, claude.budget, undefined, activeCwd);
                 const codex = getCodexConfig('code_review', state.tasks);
@@ -1916,7 +1930,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
                 assert.ok(cold);
                 assert.deepEqual(captures[3], captures[4]);
                 assert.deepEqual(cold, captures[5]);
-                assert.deepEqual(cold.argv, ['exec','review','--json','-c','model_reasoning_effort=high','--base','main','-m',codex.model]);
+                assert.deepEqual(cold.argv, ['exec','review','--json','-c','model_reasoning_effort=high','-c','sandbox_mode="read-only"','--base','main','-m',codex.model]);
                 assert.equal(fs.realpathSync(cold.cwd), fs.realpathSync(activeCwd));
             } finally {
                 if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
@@ -1937,9 +1951,8 @@ console.log(JSON.stringify({type:'turn.completed'}));
 `, { mode: 0o755 });
         // Model overrides freeze at import time, so resolve the real backend in a fresh process.
         const script = `
-            import { agentBackendFor } from ${JSON.stringify(path.join(process.cwd(), 'src/orchestrator/agents/backend.ts'))};
-            import { MIXED_ROLE_ASSIGNMENT } from ${JSON.stringify(path.join(process.cwd(), 'src/lib/pipeline-policy.ts'))};
-            const backend = agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+            import { agentBackendById } from ${JSON.stringify(path.join(process.cwd(), 'src/orchestrator/agents/backend.ts'))};
+            const backend = agentBackendById('codex');
             for (const status of [
                 { task_size: 'L', delicate: false },
                 { task_size: 'M', delicate: true },
@@ -1971,7 +1984,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
         for (const [index, model] of ['cold-lens-test-full', 'cold-lens-test-full', 'cold-lens-test-mini'].entries()) {
             assert.equal(captures[index].binary, 'codex');
             assert.deepEqual(captures[index].argv, [
-                'exec', 'review', '--json', '-c', 'model_reasoning_effort=high', '--base', 'main', '-m', model,
+                'exec', 'review', '--json', '-c', 'model_reasoning_effort=high', '-c', 'sandbox_mode="read-only"', '--base', 'main', '-m', model,
             ]);
             assert.equal(fs.realpathSync(captures[index].cwd), fs.realpathSync(activeCwd));
         }
@@ -1992,7 +2005,7 @@ void test('Claude provider dispatches both Claude lenses, removes stale findings
         } });
         const lookup = deps.agentBackendFor;
         deps.agentBackendFor = (role, assignment) => {
-            assert.notEqual(role, 'cold_reviewer');
+            assert.equal(role, 'reviewer');
             assert.equal(assignment[role], 'claude');
             return lookup(role, assignment);
         };
@@ -2137,7 +2150,7 @@ for (const prefix of ['review-round-', 'review-cold-codex-run-']) {
     });
 }
 
-void test('Gemini cold review and foreman keep the pinned head when the checkout moves', { concurrency: false }, async () => {
+void test('Gemini cold review and foreman keep the pinned head when the checkout returns to that head', { concurrency: false }, async () => {
     await withTempTasksAsync(async (tasksRoot, activeCwd) => {
         const ids = ['gemini-primary', 'gemini-secondary'];
         for (const id of ids) {
@@ -2188,6 +2201,7 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
                 assert.match(patch, /src\/a\.ts/);
                 assert.match(patch, /tasks-guide\.md/);
                 assert.doesNotMatch(patch, /tasks\/archived-task|Spec text from an earlier round/);
+                gitAt(activeCwd, 'reset', '--hard', head);
                 return { success: true, findings, durationMs: 1 };
             } };
         };
@@ -2202,7 +2216,7 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
             }
             assert.equal(fs.existsSync(path.join(dir, 'review-cold-codex.md')), false);
         }
-        assert.notEqual(gitAt(activeCwd, 'rev-parse', 'HEAD'), head);
+        assert.equal(gitAt(activeCwd, 'rev-parse', 'HEAD'), head);
         assert.equal(resolveMergeBase('unknown-base', head, activeCwd), null);
     });
 });
@@ -2498,7 +2512,7 @@ void test('interactive carry round retries invalid prose and forwards the explic
         const id = 'retry-carry';
         writeTask(tasksRoot, id);
         const events: string[] = [];
-        const prompts: ColdReviewRequest[] = [];
+        const prompts: (ColdReviewRequest | AgentRunRequest)[] = [];
         const skipped = FAILED_ANCHORED_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: Stage 2 did not run');
         const deps = makeDeps({
             activeCwd, events,
@@ -2525,8 +2539,14 @@ void test('interactive carry round retries invalid prose and forwards the explic
         assert.match(prompts[0].prompt ?? '', /Run Stage 2 this round even if Stage 1 fails/);
         assert.doesNotMatch(prompts[1].prompt ?? '', /Stage 2/);
         for (const request of prompts) {
-            assert.ok(!('interactive' in request));
-            assert.ok(!('resumeId' in request));
+            if ('interactive' in request) {
+                assert.equal(request.interactive, false);
+                assert.equal(request.resumeId, null);
+                assert.equal(request.wrapForResume, false);
+                assert.equal(request.headlessMode, 'lens');
+            } else {
+                assert.equal(request.role, 'cold_reviewer');
+            }
         }
     });
 });
@@ -2766,3 +2786,295 @@ void test('foreman bookkeeping resume miss names the bundle phases at the stop',
         return Promise.resolve();
     });
 });
+
+for (const coldReviewers of [null, ['agy', 'codex'], ['agy', 'claude', 'codex']] as const) {
+    for (const movement of ['unchanged', 'moved', 'moved back'] as const) {
+        void test(`pinned Gemini reviewer round with ${coldReviewers?.join(', ') ?? 'preset lenses'} and HEAD ${movement}`, async () => {
+            await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+                const ids = ['pinned-first', 'pinned-second'];
+                for (const id of ids) writeTask(tasksRoot, id);
+                const state: PipelineState = { ...makeState(ids), provider: 'agy-codex' };
+                if (coldReviewers) state.roles = { ...roleConfigFor(state.provider), cold_reviewers: coldReviewers };
+                const events: string[] = [];
+                const pinned = 'a'.repeat(40);
+                const moved = 'b'.repeat(40);
+                let head = pinned;
+                let prompt = '';
+                const deps = makeDeps({ activeCwd, events, onClaude: text => { prompt = text; } });
+                deps.resolveCommit = ref => ref === 'HEAD' ? head : ref;
+                const reviewer = deps.agentBackendFor('reviewer', roleConfigFor(state.provider));
+                deps.agentBackendFor = () => ({ ...reviewer, id: 'agy', displayName: 'Gemini' });
+                const lookup = deps.agentBackendById;
+                deps.agentBackendById = id => {
+                    const cold = lookup(id);
+                    if (id !== 'codex') return cold;
+                    return { ...cold, coldReview: async request => {
+                        if (movement !== 'unchanged') head = moved;
+                        const result = await cold.coldReview(request);
+                        if (movement === 'moved back') head = pinned;
+                        return result;
+                    } };
+                };
+                const review = runCodeReviewPhase(state, false, null, deps);
+                if (movement === 'moved') {
+                    await assert.rejects(review, new RegExp(`HEAD moved.*${pinned}.*${moved}`));
+                    for (const id of ids) assertAbsentLensArtifacts(path.join(tasksRoot, id));
+                    assert.ok(!events.includes('foreman'));
+                } else {
+                    await review;
+                    for (const id of ids) {
+                        const dir = path.join(tasksRoot, id);
+                        assert.equal(findColdCodexArchiveForRound(dir, 1)?.reviewedSha, pinned);
+                        assert.ok(fs.existsSync(path.join(dir, 'review-cold-codex-run-1.md')));
+                        assert.equal(fs.existsSync(path.join(dir, 'review-cold-agy-run-1.md')), coldReviewers !== null);
+                    }
+                    assert.match(prompt, /Gemini synthesis foreman/);
+                    assert.ok(events.includes('foreman'));
+                    if (coldReviewers) {
+                        assert.deepEqual(Array.from(prompt.matchAll(/^### Cold Lens Findings — (.+)$/gm), match => match[1]),
+                            coldReviewers.map(id => `Cold-${id === 'agy' ? 'Gemini' : id === 'claude' ? 'Claude' : 'Codex'}`));
+                    }
+                }
+            });
+        });
+    }
+}
+
+for (const behavior of ['empty', 'nonzero', 'usage limit', 'foreman limit'] as const) {
+    void test(`Codex anchored-only review with ${behavior}`, async () => {
+        await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+            const id = 'anchored-only';
+            writeTask(tasksRoot, id);
+            const dir = path.join(tasksRoot, id);
+            for (const backend of ['claude', 'codex', 'agy']) fs.writeFileSync(path.join(dir, `review-cold-${backend}.md`), 'stale');
+            fs.writeFileSync(path.join(dir, 'review-cold-agy-run-1.md'), 'prior round');
+            const state: PipelineState = { ...makeState([id]), provider: 'codex', roles: { ...roleConfigFor('codex'), cold_reviewers: [] } };
+            const deps = makeDeps({ activeCwd, events: [] });
+            let calls = 0;
+            let foremanCalls = 0;
+            deps.agentBackendById = id => { throw new Error(`Unexpected cold lens ${id}`); };
+            deps.agentBackendFor = () => ({
+                id: 'codex', displayName: 'Codex',
+                resolveConfig: () => ({ model: 'model', effort: 'high' }),
+                coldReview: () => Promise.reject(new Error('Anchored review must use run')),
+                run: request => {
+                    const baseline = { backend: 'codex' as const, exitCode: 0, capturedStdout: '', sessionId: 'anchored-id', text: ANCHORED_LENS_RETURN };
+                    if (request.headlessMode !== 'lens') {
+                        ++foremanCalls;
+                        assert.match(request.prompt, /Codex synthesis foreman/);
+                        assert.doesNotMatch(request.prompt, /Cold Lens Findings|Dismissed Cold Findings/);
+                        if (behavior === 'foreman limit') return Promise.resolve({ ...baseline, exitCode: 1, usageLimit: true, failureMessage: PLAN_LIMIT });
+                        return Promise.resolve({ ...baseline, sessionId: 'foreman-id' });
+                    }
+                    ++calls;
+                    assert.equal(request.interactive, false);
+                    assert.equal(request.resumeId, null);
+                    assert.equal(request.wrapForResume, false);
+                    assert.equal(request.metricAgent, 'codex:code-review-anchored');
+                    if (behavior === 'nonzero') return Promise.resolve({ ...baseline, exitCode: 7, failureMessage: 'review backend unavailable' });
+                    if (behavior === 'usage limit') return Promise.resolve({ ...baseline, exitCode: 1, usageLimit: true, failureMessage: PLAN_LIMIT });
+                    return Promise.resolve(calls === 1 && behavior === 'empty' ? { ...baseline, text: '' } : baseline);
+                },
+            });
+            const result = runCodeReviewPhase(state, false, 'old-id', deps);
+            if (behavior !== 'empty') {
+                await assert.rejects(result, (error: unknown) => {
+                    assert.ok(error instanceof AgentSessionError);
+                    assert.equal(error.agent, 'codex');
+                    assert.equal(error.kind, behavior === 'nonzero' ? 'exit_code' : 'usage_limit');
+                    assert.match(error.reason, behavior === 'nonzero' ? /status 7.*review backend unavailable/ : /usage limit/i);
+                    if (behavior !== 'foreman limit') assert.equal(error.sessionId, null);
+                    return true;
+                });
+                assert.equal(calls, 1);
+                assert.equal(foremanCalls, behavior === 'foreman limit' ? 1 : 0);
+            } else {
+                assert.equal((await result)?.sessionId, 'foreman-id');
+                assert.equal(calls, 2);
+                assert.equal(foremanCalls, 1);
+                assert.equal(readStatus(id).sessions?.reviewer, undefined);
+                assert.equal(fs.readFileSync(path.join(dir, 'review-anchored.md'), 'utf8'), ANCHORED_LENS_RETURN);
+                assert.deepEqual(fs.readdirSync(dir).filter(name => /^review-(?:cold|round)/.test(name)).sort(),
+                    ['review-cold-agy-run-1.md', 'review-round-1.md']);
+            }
+        });
+    });
+}
+
+void test('the oversized cold-Claude prompt is attributed to Claude under a Codex reviewer', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'claude-prompt-budget';
+        writeTask(tasksRoot, id);
+        const deps = makeDeps({ activeCwd, events: [] });
+        const reviewer = deps.agentBackendFor('reviewer', roleConfigFor('codex'));
+        deps.agentBackendFor = () => ({ ...reviewer, id: 'codex', displayName: 'Codex' });
+        deps.getScopedDiffInRange = () => ({ diff: 'é'.repeat(50_000), truncated: false });
+        const state = { ...makeState([id]), provider: 'codex' as const, roles: { ...roleConfigFor('codex'), cold_reviewers: ['claude'] as const } };
+        await assert.rejects(runCodeReviewPhase(state, false, null, deps), (error: unknown) => {
+            assert.ok(error instanceof AgentSessionError);
+            assert.equal(error.agent, 'claude');
+            assert.match(error.reason, /cold-Claude lens prompt is \d+ bytes/);
+            return true;
+        });
+        assertAbsentLensArtifacts(path.join(tasksRoot, id));
+    });
+});
+
+for (const scenario of ['codex resume miss', 'agy stderr', 'agy silent', 'retry crash', 'agy retry crash', 'retry quota', 'done then crash', 'no session'] as const) {
+    void test(`real foreman adapter handles ${scenario}`, () => {
+        withTempDir('foreman-exit-', root => {
+            const id = 'foreman-exit';
+            const fixture = prepareReviewEntryMainFixture(root, id, true, false);
+            const agy = scenario.startsWith('agy');
+            const backend = agy ? 'agy' : 'codex';
+            const crashesOnRetry = scenario.endsWith('retry crash');
+            const failsOnRetry = crashesOnRetry || scenario === 'retry quota';
+            const reviewPath = path.join(fixture.tasksRoot, id, 'review.md');
+            const prior = '# Code Review\n\n## Stage 1\n\nFilled\n\n## Verdict\n\n- [x] **Changes requested**\n';
+            const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            status.provider = agy || crashesOnRetry ? 'agy-codex' : 'codex';
+            Object.assign(status.phases.code_review!, {
+                iterations: 1, iterations_current_loop: 1, iterations_total: 4, changes_requested_total: 3,
+            });
+            status.sessions = { reviewer: 'missing-thread' };
+            status.session_backends = { reviewer: backend };
+            writeStatusToFile(fixture.statusPath, status);
+            fs.writeFileSync(reviewPath, failsOnRetry || scenario === 'no session' ? '# Code Review\n' : prior);
+            fs.mkdirSync(path.join(fixture.localDir, '.canon'), { recursive: true });
+            fs.writeFileSync(path.join(fixture.localDir, '.canon/config.json'), JSON.stringify({ roles: { reviewer: backend, cold_reviewers: [] } }));
+
+            // Keep only the fake agents and system utilities on PATH for the run.
+            fs.unlinkSync(path.join(fixture.fakeBins, 'claude'));
+            const argvLog = path.join(root, 'foreman.jsonl');
+            fs.writeFileSync(path.join(fixture.fakeBins, backend), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('fake-agent 1.0'); process.exit(0); }
+const prompt = args.find(arg => /^(?:Read-only review lens:|Headless session:)/.test(arg)) ?? '';
+const lens = prompt.startsWith('Read-only review lens:');
+const retry = prompt.includes('PIPELINE GUARDRAIL');
+const qa = prompt.includes('You are writing QA summaries');
+const resume = args.includes('resume') || args.includes('--conversation');
+fs.appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify({lens,retry,resume,qa,prompt})+'\\n');
+function output(text, sessionId) {
+  if (${agy}) {
+    if (sessionId) console.log(JSON.stringify({event:'init',conversation_id:sessionId}));
+    console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:text}}));
+  } else {
+    if (sessionId) console.log(JSON.stringify({type:'thread.started',thread_id:sessionId}));
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
+    console.log(JSON.stringify({type:'turn.completed'}));
+  }
+}
+const scenario = ${JSON.stringify(scenario)};
+const statusPath = ${JSON.stringify(fixture.statusPath)};
+const reviewPath = ${JSON.stringify(reviewPath)};
+if (lens) {
+  output(${JSON.stringify(ANCHORED_LENS_RETURN)}, 'one-off-lens');
+} else if (qa) {
+  const task = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+  task.phases.qa.status = 'done';
+  task.status = 'human_review';
+  fs.writeFileSync(require('node:path').join(require('node:path').dirname(statusPath), 'done.md'), '# Done\\n\\n## Follow-ups\\n\\nNone.\\n');
+  fs.writeFileSync(statusPath, JSON.stringify(task));
+  output('completed QA', 'qa-thread');
+} else if (process.env.FOREMAN_RECOVER === '1' || scenario === 'done then crash') {
+  const task = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+  task.phases.code_review.status = 'done';
+  task.phases.code_review.verdict = 'approved';
+  task.status = 'qa';
+  fs.writeFileSync(reviewPath, '# Code Review\\n\\n## Stage 1\\n\\nFilled\\n\\n## Verdict\\n\\n- [x] **Approved**\\n');
+  fs.writeFileSync(statusPath, JSON.stringify(task));
+  if (scenario === 'done then crash') process.exitCode = 7;
+  else output('completed', 'fresh-thread');
+} else if ((scenario.endsWith('retry crash') || scenario === 'retry quota') && !retry) {
+  output('will need recovery', 'retry-thread');
+} else if (scenario === 'retry quota') {
+  for (const event of ${JSON.stringify(codexLimitEvents())}) console.log(JSON.stringify(event));
+  fs.writeFileSync(reviewPath, ${JSON.stringify(prior)});
+  process.exitCode = 1;
+} else if (scenario !== 'no session') {
+  if (scenario === 'agy stderr') console.error('interactive agy sign-in required');
+  if (scenario === 'agy retry crash') console.error('agy bookkeeping failed');
+  if (!${agy}) console.log(JSON.stringify({type:'error',message:retry ? 'bookkeeping failed' : 'thread no longer exists'}));
+  if (retry) fs.writeFileSync(reviewPath, ${JSON.stringify(prior)});
+  process.exitCode = 7;
+}
+`, { mode: 0o755 });
+            if (scenario === 'no session') {
+                delete status.sessions;
+                delete status.session_backends;
+                writeStatusToFile(fixture.statusPath, status);
+            }
+            const env = {
+                ...process.env,
+                PATH: `${fixture.fakeBins}:/usr/bin:/bin`,
+                CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
+                CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees'),
+            };
+            const run = (recover = false) => runMainInline(id, recover ? [] : ['--step'], { ...env, FOREMAN_RECOVER: recover ? '1' : undefined }, fixture.localDir);
+            const calls = () => fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as {
+                lens: boolean; retry: boolean; resume: boolean; qa: boolean; prompt: string;
+            });
+            const first = run();
+            const log = combinedOutput(first);
+            const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            if (scenario === 'done then crash') {
+                assert.equal(first.status, 0, log);
+                assert.equal(after.phases.code_review?.status, 'done');
+                assert.match(log, /completed despite Codex exit status 7/);
+                return;
+            }
+            assert.equal(first.status, 2, log);
+            for (const key of ['iterations', 'iterations_current_loop', 'iterations_total', 'changes_requested_total'] as const) {
+                assert.equal(after.phases.code_review?.[key], status.phases.code_review?.[key], key);
+            }
+            if (scenario === 'no session') {
+                assert.equal(after.phases.code_review?.status, 'in_progress');
+                assert.match(log, /no codex session ID stored/);
+                assert.equal(calls().length, 2);
+                assert.deepEqual(after.escalations, status.escalations);
+                return;
+            }
+            assert.equal(after.phases.code_review?.status, 'blocked');
+            if (scenario === 'retry quota') {
+                assert.match(log, /CODEX USAGE LIMIT — code_review parked as blocked/);
+                assert.ok(log.includes(PLAN_LIMIT), log);
+                assert.equal(after.escalations?.at(-1)?.usage_limit, true);
+                assert.deepEqual(calls().map(call => call.retry), [false, false, true]);
+                assert.doesNotMatch(log, /Retry produced artifact/);
+                return;
+            }
+            assert.equal(after.sessions?.reviewer, undefined);
+            assert.equal(after.session_backends?.reviewer, undefined);
+            assert.equal(after.escalations?.at(-1)?.phase, 'code_review');
+            const diagnostic = scenario === 'agy stderr' ? /interactive agy sign-in required/
+                : scenario === 'agy silent' ? /agy exited with status 7/
+                    : crashesOnRetry ? /bookkeeping failed/ : /thread no longer exists/;
+            assert.match(after.escalations?.at(-1)?.reason ?? '', diagnostic);
+            assert.match(log, diagnostic);
+            assert.deepEqual(calls().map(call => [call.lens, call.retry]), crashesOnRetry
+                ? [[true, false], [false, false], [false, true]] : [[true, false], [false, false]]);
+            if (crashesOnRetry) {
+                assert.equal(calls()[1].resume, true);
+                assert.match(calls().at(-1)?.prompt ?? '', /the orchestrator owns commits/);
+            }
+            else assert.doesNotMatch(log, /Attempting one-shot retry/);
+            if (scenario === 'codex resume miss') {
+                assert.equal(calls().at(-1)?.resume, true);
+                const second = run(true);
+                assert.equal(second.status, 0, combinedOutput(second));
+                const fresh = calls().filter(call => !call.lens && !call.retry && !call.qa).at(-1);
+                assert.equal(fresh?.resume, false);
+                assert.match(fresh?.prompt ?? '', /Codex synthesis foreman.*\n[\s\S]*This is Round 2/);
+                assert.equal(calls().at(-1)?.qa, true);
+                const recovered = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+                assert.equal(recovered.phases.code_review?.status, 'done');
+                assert.equal(recovered.sessions?.reviewer, 'fresh-thread');
+                assert.equal(recovered.phases.qa?.status, 'done');
+                assert.equal(recovered.phases.qa?.agent, 'codex');
+                assert.match(combinedOutput(second), /human review/i);
+            }
+        });
+    });
+}

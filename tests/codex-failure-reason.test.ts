@@ -7,10 +7,11 @@ import { readStatusFromPath } from '../src/orchestrator/state.js';
 import { gatherRunContext } from '../src/orchestrator/run-context.js';
 import { codexUsageLimit, createCodexFailureTracker } from '../src/orchestrator/agents/codex.js';
 import { pathToFileURL } from 'node:url';
+import type { StatusJson } from '../src/orchestrator/types.js';
 import {
     WORKTREE_ROOT, PLAN_LIMIT, codexLimitEvents, combinedOutput, implementGateSeedFile,
     API_SPEND, OUT_OF_CREDITS, QUOTA, SPEND_CAP, TSX_LOADER, gitIn, makeImplementGateFixture,
-    makeReviewLoopStatus, readAgentInvocations, runMainInline, runNodeInline, withTempDir,
+    makeReviewLoopStatus, prepareReviewEntryMainFixture, runReviewLoopMain, readAgentInvocations, runMainInline, runNodeInline, withTempDir,
     writeApprovedSpecReview, writeImplementEvidenceFixture,
 } from './run-task-safety-helpers.js';
 
@@ -898,6 +899,44 @@ for (const committedEdit of [false, true]) {
                 assert.equal(f.status().sessions?.implementer, undefined);
                 assert.equal(f.status().sessions?.codex, undefined);
             }
+        });
+    });
+}
+
+for (const phase of ['spec', 'plan', 'qa'] as const) {
+    void test(`an incomplete Codex ${phase} stops on a usage limit before evidence recovery`, () => {
+        withTempDir('new-role-limit-', dir => {
+            const id = 'new-role-limit';
+            const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+            const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            status.status = phase;
+            const phases = ['spec', 'spec_review', 'plan', 'implement', 'code_review', 'qa', 'human_review'] as const;
+            for (const step of phases) {
+                status.phases[step]!.status = phases.indexOf(step) < phases.indexOf(phase) ? 'done' : 'pending';
+            }
+            status.phases.spec_review!.verdict = 'approved';
+            status.phases.code_review!.verdict = 'approved';
+            fs.writeFileSync(fixture.statusPath, JSON.stringify(status));
+            fs.mkdirSync(path.join(fixture.localDir, '.canon'), { recursive: true });
+            fs.writeFileSync(path.join(fixture.localDir, '.canon/config.json'),
+                JSON.stringify({ roles: { [phase === 'qa' ? 'qa' : 'author']: 'codex' } }));
+            fs.writeFileSync(path.join(fixture.fakeBins, 'codex'), [
+                `#!${process.execPath}`,
+                'if (process.argv.includes("--version")) { console.log("codex-cli fixture"); process.exit(0); }',
+                ...codexLimitEvents().map(event => `console.log(${JSON.stringify(JSON.stringify(event))});`),
+                'process.exitCode = 1;',
+            ].join('\n'), { mode: 0o755 });
+            const run = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, [], {
+                CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees'),
+            });
+            const output = combinedOutput(run);
+            assert.equal(run.status, 2, output);
+            assert.match(output, new RegExp(`CODEX USAGE LIMIT — ${phase} parked as blocked`));
+            assert.ok(output.includes(PLAN_LIMIT), output);
+            assert.doesNotMatch(output, /Attempting one-shot retry|Auto-advanced/);
+            const parked = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            assert.equal(parked.phases[phase]?.status, 'blocked');
+            assert.equal(parked.escalations?.at(-1)?.usage_limit, true);
         });
     });
 }

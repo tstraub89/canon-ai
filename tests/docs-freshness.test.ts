@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseCodexSection, loadCodexSection, parseCodeReviewSection, loadCodeReviewSection, DEFAULT_PROTECTED_DOCS, loadDocsFreshnessConfig, matchesDocsGlob, parseDocsFreshnessConfig, resolveDocsFreshness, type DocsFreshnessConfig } from '../src/orchestrator/docs-freshness.js';
+import { parseRolesSection, parseCodexSection, loadCodexSection, parseCodeReviewSection, loadCodeReviewSection, DEFAULT_PROTECTED_DOCS, loadDocsFreshnessConfig, matchesDocsGlob, parseDocsFreshnessConfig, resolveDocsFreshness, type DocsFreshnessConfig } from '../src/orchestrator/docs-freshness.js';
 
 void test('defaults and replacement protected sets', () => {
     const defaults = resolveDocsFreshness(null, []);
@@ -311,4 +311,24 @@ void test('Codex section loader distinguishes absent, present and unreadable fil
         fs.mkdirSync(path.join(root, '.canon/config.json'));
         assert.equal(loadCodexSection(root).ok, false);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+void test('role config validates backend keys and preserves ordered or empty cold lens lists', () => {
+    const roles = { author: 'agy', spec_reviewer: 'codex', implementer: 'claude', reviewer: 'agy', qa: 'codex', cold_reviewers: ['agy', 'claude', 'codex'] };
+    const raw = JSON.stringify({ roles: { ...roles, typo: true } });
+    assert.deepEqual(parseRolesSection(raw), { ok: true, section: roles, unknownKeys: ['roles.typo'] });
+    assert.deepEqual(parseRolesSection('{"roles":{"cold_reviewers":[]}}'), { ok: true, section: { cold_reviewers: [] }, unknownKeys: [] });
+    assert.deepEqual(parseRolesSection('{}'), { ok: true, section: null, unknownKeys: [] });
+    assert.deepEqual(parseDocsFreshnessConfig(raw), { ok: true, source: 'file', config: null, shipMergeMethod: 'squash', unknownKeys: [] });
+    for (const [invalid, expected] of [
+        [null, /"roles" must be a JSON object.*null/],
+        [{ author: true }, /roles\.author.*claude, codex, agy.*true/],
+        [{ cold_reviewers: 'codex' }, /roles\.cold_reviewers.*array.*claude, codex, agy.*"codex"/],
+        [{ cold_reviewers: [42] }, /roles\.cold_reviewers\[0\].*claude, codex, agy.*42/],
+        [{ cold_reviewers: ['agy', 'agy'] }, /roles\.cold_reviewers.*duplicate.*\["agy","agy"\].*claude, codex, agy/],
+    ] as const) {
+        const parsed = parseRolesSection(JSON.stringify({ roles: invalid }));
+        assert.equal(parsed.ok, false);
+        if (!parsed.ok) assert.match(parsed.message, expected);
+    }
 });

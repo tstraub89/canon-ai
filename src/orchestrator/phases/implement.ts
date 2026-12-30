@@ -4,7 +4,7 @@ import {
     evaluateImplementChangeGate, isChangeGateIgnoredPath, lintSpecManifestForTasks,
     parseHandoffChangesRows, validateHandoffAgainstSpec, manifestPreflightMessage, readSpecManifestSnapshots, type ChangeGateTask, type TaskManifestLint,
 } from '../validation.js';
-import { detectTier, roleAssignmentFor, type AgentBackendId, type Provider } from '../policy.js';
+import { detectTier, rolesOf, type AgentBackendId } from '../policy.js';
 import { info, setExitReason, warn } from '../cli.js';
 import { getMaxReviewLoops } from '../policy.js';
 import { codexLaunchResumeId } from '../agents/codex.js';
@@ -20,7 +20,6 @@ import { evaluateCodeReviewLoop } from '../review-loop.js';
 import { isVerdict, type Escalation, type ImplementCommitRange, type PipelineState, type PhaseRunResult, type TaskContext } from '../types.js';
 import { taskPhase } from '../../task/index.js';
 
-const RESUMES_PARKED_IMPLEMENT: Record<Provider, boolean> = { mixed: false, claude: true, gemini: false };
 const printedManifestWarnings = new Set<string>();
 
 function warnManifestOnce(message: string): void {
@@ -407,7 +406,7 @@ export async function runImplementPhase(
     const isRerouted = tasks.some(t => t.status.phases.implement?.rerouted === true);
     const wasImplementInProgress = tasks.some(t => t.status.phases.implement?.status === 'in_progress');
     const phaseLabel = isRevision ? ', revision' : isRerouted ? ', reroute (spec amended)' : '';
-    const backend = agentBackendFor('implementer', roleAssignmentFor(snapshot.provider));
+    const backend = agentBackendFor('implementer', rolesOf(snapshot));
     const resumeId = implementSessionFromSnapshot(tasks, backend.id);
     info(`Phase: implement (${backend.displayName}${snapshot.isBundle ? ' bundle' : ''}${phaseLabel})`);
     for (const t of tasks) taskPhase(t.taskId, 'implement', 'in_progress');
@@ -420,7 +419,7 @@ export async function runImplementPhase(
         return latestImplementBlocks[index]?.usage_limit === true && (phaseStatus === 'blocked' || phaseStatus === 'in_progress');
     });
     const isParkResume = resumeId !== null && !isRevision && !isRerouted &&
-        (resumesUsageLimit || (RESUMES_PARKED_IMPLEMENT[snapshot.provider] && tasks.some(t => t.status.phases.implement?.status === 'blocked')));
+        (resumesUsageLimit || (backend.id === 'claude' && tasks.some(t => t.status.phases.implement?.status === 'blocked')));
     const isResume = resumeId !== null && !isRevision && !isRerouted && wasImplementInProgress;
     // Only pass a resumeId when we're deliberately continuing an implement session.
     // A stored codex session from spec_review (full-tier tasks) must not bleed into
@@ -519,6 +518,7 @@ export async function runImplementPhase(
     return {
         agent: result.backend, sessionId: result.sessionId, exitCode: result.exitCode,
         ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
+        ...(result.usageLimit ? { usageLimit: true } : {}),
         ...(implementAttempt ? { implementAttempt } : {}),
     };
 }

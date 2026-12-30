@@ -23,7 +23,7 @@ cd your-project
 canon init          # scaffold canon into the repo
 ```
 
-Codex CLI is needed for the default `mixed` provider and for `/canon-inline-review`. For Claude-only pipeline runs (`CANON_PROVIDER=claude`), `npm install -g @anthropic-ai/claude-code canon-ai` is enough. `/canon-inline-review` always runs `codex exec review`; without Codex, use Claude Code's built-in `/code-review` for inline work instead. For Gemini pipeline runs, install Claude Code and the Antigravity CLI (`agy`), then sign in once in an interactive `agy` session.
+Codex CLI is needed for the default `mixed` provider and for `/canon-inline-review`. For Claude-only pipeline runs (`CANON_PROVIDER=claude`), `npm install -g @anthropic-ai/claude-code canon-ai` is enough. `/canon-inline-review` always runs `codex exec review`; without Codex, use Claude Code's built-in `/code-review` for inline work instead. When Gemini holds a role, install the Antigravity CLI (`agy`) and sign in once in an interactive session. The default `gemini` preset also uses Claude Code.
 
 Open your coding agent in `your-project` and run `/canon-init` to generate the `docs/` knowledge corpus, then:
 
@@ -78,9 +78,9 @@ Canon runs work through these pipeline roles:
 
 ### Roles and providers
 
-**Providers.** `CANON_PROVIDER` picks who holds the roles. In `mixed` (the default), Claude Code is the author, planner, code reviewer and QA, and Codex CLI is the spec reviewer, implementer and the external cold code-review lens. In `claude`, every role runs on Claude Code and code review uses two Claude lenses (anchored and cold). In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Codex-only mode is unsupported. A task's provider is pinned when it is created; switch an existing task with `canon task set <id> provider <mixed|claude|gemini>`. See [`docs/pipeline-orchestrator.md`](docs/pipeline-orchestrator.md#provider-selection) for the mechanics.
+**Providers.** Set `CANON_PROVIDER` to `mixed` (default), `claude`, `gemini`, `codex`, `agy` or `agy-codex`. The latter three work without Claude. `agy-codex` uses Gemini for author, code review and QA, with Codex for spec review, implementation and the cold lens. The optional `roles` section in the main checkout's .canon/config.json overrides individual roles and the ordered `cold_reviewers` list. An empty list runs only the anchored lens on the reviewer's backend. Canon builds the effective `RoleConfig` from the task's pinned preset on every run. Switch a task with `canon task set <id> provider <preset>`. [Provider Selection](docs/pipeline-orchestrator.md#provider-selection)
 
-Mixed and Gemini modes get review independence from a second model family; Claude mode gets it from separate sessions and spec-blind review lenses.
+Review boundaries use independent sessions. A split across backends adds a different model family, and configured cold lenses review without spec context.
 
 A **human** is the product owner: approves specs, runs final behavioral tests, ships.
 
@@ -94,7 +94,7 @@ The human gates between `spec_review` and `plan` — they approve the spec befor
 
 The pipeline supports two tiers:
 
-- **Fast tier** (XS tasks that are not `delicate`): spec + plan in one Claude session; skip the `spec_review` phase, and the human gate replaces it.
+- **Fast tier** (XS tasks that are not `delicate`): spec + plan in one author session; skip the `spec_review` phase, and the human gate replaces it.
 - **Full tier** (S / M / L / XL / delicate tasks): every phase runs separately, and the spec reviewer checks specs before they reach the human.
 
 `delicate: true` promotes any task to full tier and upgrades the model and effort for spec, plan, and code review, plus moves spec review, implementation, and the external cold lens to their XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode); QA stays on its regular cells. Set it with `canon task set <task-id> delicate true`. Use it for sensitive surfaces — auth, payments, persistent storage, anything where a regression has unbounded blast radius.
@@ -115,9 +115,9 @@ Multiple task IDs in one invocation activates **bundle mode** — `canon run id1
 
 - **Node 24.x or 26.x**
 - **git**
-- **Claude Code (≥ 2.1.72)** — `npm install -g @anthropic-ai/claude-code`
-- **Antigravity CLI** for the `gemini` provider. Install `agy` and sign in once in an interactive session.
-- **Codex CLI** (required for the default `mixed` provider and for `/canon-inline-review` under any provider; `claude` and `gemini` pipeline runs can run without it, and Claude Code's `/code-review` covers inline review without it) — `npm install -g @openai/codex`
+- **Claude Code (≥ 2.1.72)** when Claude holds a role. Install it with `npm install -g @anthropic-ai/claude-code`.
+- **Antigravity CLI** when Gemini holds a role. Install `agy` and sign in once in an interactive session.
+- **Codex CLI** when Codex holds a role or you use `/canon-inline-review`. Install it with `npm install -g @openai/codex`.
 - **gh** (needed for `--pr` and `--ship`; not for `--push` or plain `canon run`) — `brew install gh && gh auth login`
 
 ### Install
@@ -184,14 +184,14 @@ The other installed skills (auto-trigger on natural-language phrases — see eac
 After setup:
 
 ```bash
-# Create your first task (Claude writes the spec conversationally)
+# Create your first task (write the spec with your coding agent)
 canon task new my-first-feature "Short description"
 
 # Run the pipeline
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your environment. It checks Node and git, Claude Code's version when required, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the configured provider, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
+Run `canon doctor` after install to verify your effective roles and environment. It checks Node and git, Claude Code's version when required, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the default preset for new tasks with the main-checkout role overrides. Existing tasks keep their preset pins.
 
 ### Discovery nudge (recommended)
 
@@ -307,10 +307,10 @@ To register it, merge this block into the existing `hooks` key in `.claude/setti
 
 ### Trust model
 
-Pipeline sessions run headlessly by default. Sessions opened with `--interactive` follow your own permission settings. During code review, `--interactive` opens the foreman session and every lens still runs headlessly. The anchored and cold-Claude lenses use `--dangerously-skip-permissions` and rely on prompt instructions to stay read-only.
+Pipeline sessions run headlessly by default. Sessions opened with `--interactive` follow your own permission settings. During code review, `--interactive` opens the foreman session and every lens still runs headlessly. Claude lenses deny `Edit`, `Write` and `NotebookEdit` through `--disallowedTools` and follow read-only instructions for Bash. Codex lenses use a read-only sandbox, including the cold `codex exec review` invocation. Gemini lenses rely on read-only prompt instructions.
 
-- **Claude Code sessions run with `--dangerously-skip-permissions`.** Every tool call is auto-approved. This is required today because a headless session cannot answer prompts, and your project's validation commands (test suites, builds, linters) cannot be allowlisted in advance. Without additional confinement, a session can run anything your user account can run. In `claude` mode spec review and implementation also run as Claude sessions under `--dangerously-skip-permissions`, with no OS-level write confinement unless you opt into the Claude sandbox below.
-- **In mixed mode, headless Codex runs, fresh or resumed, use the workspace-write sandbox.** Codex's OS-level sandbox confines those runs' writes to the directory canon launches them in, plus temporary directories such as `/tmp` and `$TMPDIR`: the task worktree once one exists, otherwise the main checkout (a task's first spec review runs before its worktree is created, and `worktree: false` tasks never get one). Network is off unless your Codex config enables it. On Linux, network off also blocks Unix-domain sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml` to fix this; that also enables network access for those runs. The `codex exec review` code-review lens and interactive Codex sessions are exceptions; they follow your own Codex sandbox settings.
+- **Claude Code sessions run with `--dangerously-skip-permissions`.** Every tool call is auto-approved. This is required today because a headless session cannot answer prompts, and your project's validation commands (test suites, builds, linters) cannot be allowlisted in advance. Without additional confinement, a session can run anything your user account can run. Claude spec review and implementation also run under `--dangerously-skip-permissions`, with no OS-level write confinement unless you opt into the Claude sandbox below.
+- **Headless Codex sessions outside the lenses use the workspace-write sandbox.** Codex's OS-level sandbox confines those runs' writes to the directory canon launches them in, plus temporary directories such as `/tmp` and `$TMPDIR`: the task worktree once one exists, otherwise the main checkout (a task's first spec review runs before its worktree is created, and `worktree: false` tasks never get one). Network is off unless your Codex config enables it. On Linux, network off also blocks Unix-domain sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml` to fix this; that also enables network access for those runs. Interactive Codex sessions inherit your Codex sandbox settings.
 - **Under that sandbox, Codex usually cannot write through the worktree's dependency links.** A task worktree's root `node_modules`, and each eligible npm workspace's `node_modules`, is a symlink to the main checkout's. When the link's target lies outside the sandbox's writable roots (the usual case), tools that keep caches there fail with `EPERM` or `EROFS`; reading dependencies is fine. Move those caches into a gitignored folder inside the project, for example `.cache/`:
   - TypeScript `tsc -b`: set `tsBuildInfoFile` to a path such as `./.cache/tsc/app.tsbuildinfo` instead of `./node_modules/.tmp/…`.
   - Vite's dependency cache: set `cacheDir: '.cache/vite'` in the Vite config.
@@ -319,8 +319,8 @@ Pipeline sessions run headlessly by default. Sessions opened with `--interactive
   If an agent needs its own install (for example, the branch changes the lockfile), it must first delete every dependency symlink the install can touch: the root `node_modules` and each workspace's. That leaves real, gitignored `node_modules` directories in the worktree, which worktree removal deletes. Installing through a link can empty the main checkout's `node_modules` (`npm ci` does so through the root link, and `npm install` can through a workspace link), so never widen the sandbox to a link's target. If the install leaves a workspace's `node_modules` absent (the new lockfile hoists its dependencies), the next implement entry links it to the main checkout's again; create an empty directory there to keep it local. A sandboxed install needs network access (see above) unless the cache already holds every package, and a writable package-manager cache: npm's default `~/.npm` lies outside the sandbox, so point it inside the worktree, for example `npm ci --cache .cache/npm`.
 - **Worktrees separate branch state by convention, not by enforcement.** Each task, or each bundle when you pass several task ids together, gets its own worktree and branch, and the pipeline's dirty-tree gates inspect the active worktree at phase boundaries. But Claude sessions are also given the main checkout via `--add-dir` and run with permissions skipped, so nothing stops a session from writing there, and an unrelated file dropped into the main checkout is not something those gates look for; tasks with `worktree: false` run in the main checkout outright. Validation commands run with your normal privileges.
 - **Budget caps bound cost, not access.** Each headless Claude phase runs with `--max-budget-usd`; hitting the cap stops the session. It does not narrow what the session may do beforehand, and interactive sessions (`--interactive`) run uncapped.
-- **Gemini headless runs pass `--dangerously-skip-permissions` and `--mode accept-edits`.** There is no enforced sandbox and the cold lens is read-only by prompt only. Canon pins the model and those two flags. Saved sandbox, agent, MCP, plugin and deny-rule settings remain yours. Keep canon, git and test commands allowed. Interactive agy requires a terminal on stdin and stdout. It uses your saved permission and mode, and can fall back to another model. Check the model it shows.
-- **Your code goes to the model vendors.** Each agent phase sends prompts and repository context to the provider running it. In mixed mode that is Anthropic for Claude phases and OpenAI for Codex phases, with mixed-mode `code_review` using both. In Gemini mode, agy phases send prompts and context to Google, while Claude phases use Anthropic. In `claude` mode prompts and repository context go only to Anthropic; the exception is `/canon-inline-review`, which, if you use it, sends the diff to OpenAI. These sessions use the relevant CLIs under whatever data terms your accounts have. Treat a `canon run` like any other agent session in that respect.
+- **Gemini headless runs pass `--dangerously-skip-permissions` and `--mode accept-edits`.** Canon leaves sandboxing to your agy settings. Canon pins the model and those two flags. Saved sandbox, agent, MCP, plugin and deny-rule settings remain yours. Keep canon, git and test commands allowed. Interactive agy requires a terminal on stdin and stdout. It uses your saved permission and mode, and can fall back to another model. Check the model it shows.
+- **Your code goes to the model vendors.** A phase or lens sends prompts and repository context through the backend that runs it. Claude uses Anthropic, Codex uses OpenAI, and Gemini uses Google. The relevant account terms apply.
 - **Git side effects need a flag.** The pipeline never pushes, opens PRs, merges, or publishes on its own. `--pr` pushes the task branch and opens a draft PR, stopping at `human_review`. `--ship` merges that PR with the configured method (squash by default; see `ship.merge_method`); it checks the task's phase, not whether anyone approved, so PR approval is your prerequisite (or your branch protection's), not something canon enforces. `--full-send` skips the human spec gate and opens the draft PR on clean QA, still stopping before merge. `--pr`, `--push` and full-send first push canon's own unpushed scaffold and telemetry commits on the base, creating it on origin if missing when every local-only commit is canon-safe or already published. Other unpushed base commits block unless `--allow-divergent-base` is set; that escape does not apply to a missing remote base. On a `delicate` task, `--full-send` refuses without `--force`.
 
 #### Optional: Claude Code sandbox
@@ -428,16 +428,14 @@ listed in the spec's Affected Files.
 
 `canon init` does not create this file and `canon upgrade` leaves it alone.
 Commit the config before starting worktree-isolated tasks: each worktree reads its
-branch's docs-freshness/ship settings, so uncommitted main-checkout changes are not available there. Canon reads the `codex`, `agy` and `code_review` sections from the main checkout.
+branch's docs-freshness/ship settings, so uncommitted main-checkout changes are not available there. Canon reads the `roles`, `codex`, `agy` and `code_review` sections from the main checkout.
 Invalid docs-freshness/ship settings stop their consumers, including reroute and ship,
 and fail the docs-freshness check in `canon doctor`. Invalid Codex settings fail the
-separate Codex config check and stop mixed and `claude`-mode runs except plain `--ship`;
-Gemini runs and doctor ignore the `codex` section. Invalid `code_review` settings fail the
-Code review config check and stop runs (including `--dry-run`) in every provider except plain `--ship`. Malformed JSON
-fails the docs-freshness check, the Code review config check and the provider's Codex or agy config check. Because Codex settings require parsing the main
-checkout's file, malformed main-checkout JSON also stops mixed worktree-task and
-`claude`-mode runs at startup (Gemini runs through the `agy` section), and in-flight mixed tasks at their next Codex
-resolution. Unknown keys warn. Telemetry files and task-artifact paths cannot be
+separate Codex config check when the effective roles include Codex or exclude agy.
+Plain `--ship` skips those settings. Invalid `code_review` settings fail the
+Code review config check and stop runs, including dry runs. Plain `--ship` skips both the role and code review checks.
+Malformed main-checkout JSON stops startup and any applicable policy lookup during a run. Doctor reports
+invalid config in the affected checks. Unknown keys warn. Telemetry files and task-artifact paths cannot be
 configured. Without a config, the default protected set applies.
 
 ### Configuring Gemini models
@@ -481,7 +479,7 @@ Use the optional `codex` section in `.canon/config.json`:
 
 All keys are optional. Models use env → deprecated env fallback → config → built-in default: `CODEX_MODEL_MINI` → `CODEX_MODEL_DEFAULT` → `codex.models.mini` → `gpt-6-luna`, and `CODEX_MODEL_FULL` → `CODEX_MODEL_DELICATE` → `codex.models.full` → `gpt-6.2-sol`. A blank or whitespace-only env var counts as unset. Model tiers (`mini` and `full`) reach all their phases. Implement effort uses the configured size cell or its default; `XL` also governs delicate tasks. Allowed efforts are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. The retired `CODEX_EFFORT_*` env vars stay ignored. Spec-review, cold-lens and Claude effort are unchanged.
 
-Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Main-checkout edits reach the next invocation of an in-flight task. Worktree copies are neither validated nor applied; a non-worktree task's own edits do apply. Invalid values stop startup (including dry-run) or the next Codex lookup after an edit; unknown keys warn once per process. Claude, size and loop-cap lookups do not read this section. Plain `--ship` skips it because it spawns no agent. Claude mode validates it at startup but does not apply it. Gemini runs neither validate nor apply it. Outside Gemini mode, `canon doctor` checks it separately from docs freshness.
+Only the main checkout's file is read, committed or not, at startup and each Codex resolution. Main-checkout edits reach the next invocation of an in-flight task. Worktree copies are neither validated nor applied; a non-worktree task's own edits do apply. Invalid values stop startup (including dry-run) or the next Codex lookup after an edit; unknown keys warn once per process. Claude, size and loop-cap lookups do not read this section. Plain `--ship` skips it because it spawns no agent. Startup and doctor validate it when Codex holds a role or agy holds none. Only Codex uses the model and effort settings.
 
 Telemetry rows record resolved Effort and end with Health, which reports shell command, empty command and reasoning token counts for non-interactive main sessions. Upgrade refreshes the header and preserves historical rows. See `docs/pipeline-orchestrator.md` §"Codex settings" for details.
 
@@ -500,7 +498,7 @@ Run `canon upgrade` before turning on `carry`; the installed reviewer files chan
 
 With `carry`, the foreman may send confirmed test-only gaps to QA follow-ups.
 The main checkout's setting is validated at startup and read again at each code
-review round in mixed, Claude and Gemini providers; worktree copies have no
+review round in every provider; worktree copies have no
 effect. Plain `--ship` skips it. If any task in a run is delicate, including one
 member of a bundle, the effective mode is `block`. Failed, skipped or
 unpassable required checks; incorrect or unconfirmed product behavior; missing
@@ -581,7 +579,7 @@ The implication: **the value of canon compounds with use**. A 6-month-old canon 
 
 **Stage 1 (now)**: Layer 1 + Layer 2 ship. Full CLI, open source, installable from npm or GitHub. `/canon-init` skill for interactive project bootstrap. Validate against real projects.
 
-**Stage 2 (next)**: Make the implementer slot pluggable — additional adapters beyond Claude Code, Codex CLI and Antigravity. Architect slot stays Claude Code (skills are load-bearing).
+**Stage 2 (next)**: Make the implementer slot pluggable — additional adapters beyond Claude Code, Codex CLI and Antigravity. All roles support the installed pipeline backends.
 
 **Stage 3 (research)**: Productize. Hosted bootstrap service? Per-language scaffolds? Marketplace for `docs/patterns.md` starter packs (Next.js patterns, Rails patterns, etc.)? TBD based on Stage 1 validation.
 

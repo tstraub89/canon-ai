@@ -1,5 +1,5 @@
 import { BACKEND_DISPLAY_NAMES } from '../../lib/pipeline-policy.js';
-import type { AgentBackend } from './backend.js';
+import type { AgentBackend, AgentRunRequest } from './backend.js';
 import { getClaudeConfig } from '../policy.js';
 import { AgentSessionError } from './errors.js';
 import { spawn } from 'node:child_process';
@@ -105,7 +105,7 @@ export async function runClaude(
     metricsContext?: { taskId: string; phase: string; iteration?: number; activeCwd?: string },
     cwd = REPO_ROOT,
     wrapForResume = true,
-    options: { headlessMode?: 'lens'; metricAgent?: `claude:${string}`; freshOnResumeMiss?: boolean } = {},
+    options: { headlessMode?: 'lens'; metricAgent?: AgentRunRequest['metricAgent']; freshOnResumeMiss?: boolean } = {},
 ): Promise<ClaudeRunResult> {
     info(resumeId ? `Calling Claude Code (resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Claude Code...');
     info(interactive
@@ -166,6 +166,7 @@ export async function runClaude(
                 '--dangerously-skip-permissions',
                 '--output-format', 'stream-json',
                 '--verbose',
+                ...(options.headlessMode === 'lens' ? ['--disallowedTools', 'Edit,Write,NotebookEdit'] : []),
             ];
             if (cwd !== REPO_ROOT) args.push('--add-dir', cwd);
             if (useResumeId) args.push('--resume', useResumeId);
@@ -360,7 +361,7 @@ export const claudeBackend: AgentBackend = {
         const prompt = needsCompletionRule ? `${PHASE_ARTIFACT_COMPLETION}\n\n${request.prompt}` : request.prompt;
         const result = await runClaude(prompt, request.interactive, request.resumeId,
             cfg.model, cfg.effort, cfg.budget, request.metricsContext, request.cwd, request.wrapForResume,
-            { headlessMode: request.headlessMode, freshOnResumeMiss: request.freshOnResumeMiss });
+            { headlessMode: request.headlessMode, metricAgent: request.metricAgent, freshOnResumeMiss: request.freshOnResumeMiss });
         return { backend: claudeBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
             capturedStdout: result.capturedStdout, text: result.processedText, health: result.health,
             ...(result.resumeMissed ? { resumeMissed: true } : {}) };

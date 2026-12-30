@@ -1,4 +1,4 @@
-import { parseProvider, type Provider } from '../lib/pipeline-policy.js';
+import { parseProvider, roleConfigFor, type Provider, type RoleConfig, type RolesOverride } from '../lib/pipeline-policy.js';
 import {
     detectTier as policyDetectTier,
     getPipelinePolicy,
@@ -16,9 +16,9 @@ import {
     type TaskSize,
 } from '../lib/pipeline-policy.js';
 
-import type { StatusJson, TaskContext } from './types.js';
+import type { PipelineState, StatusJson, TaskContext } from './types.js';
 import { envModel, parseMaxReviewLoops, REPO_ROOT } from './env.js';
-import { loadAgySection, loadCodexSection, loadCodeReviewSection, formatUnknownKeysWarning, type CodexSectionConfig, type CodeReviewSectionConfig, type TestFindingsMode } from './docs-freshness.js';
+import { loadRolesSection, loadAgySection, loadCodexSection, loadCodeReviewSection, formatUnknownKeysWarning, type CodexSectionConfig, type CodeReviewSectionConfig, type TestFindingsMode } from './docs-freshness.js';
 import { die, warn } from './cli.js';
 
 const config = {
@@ -172,8 +172,8 @@ export type {
 export { roleBackendId, phasePrimaryRole, phaseSessionSlot, requiredAgentBackends } from '../lib/pipeline-policy.js';
 export type { AgentRole, AgentBackendId, PipelinePhase, SessionSlot } from '../lib/pipeline-policy.js';
 
-export { parseProvider, roleAssignmentFor, MIXED_ROLE_ASSIGNMENT, providerRunsColdLens, codeReviewColdBackends } from '../lib/pipeline-policy.js';
-export type { Provider, RoleAssignment } from '../lib/pipeline-policy.js';
+export { parseProvider, roleConfigFor, MIXED_ROLE_CONFIG, agyReachablePhases } from '../lib/pipeline-policy.js';
+export type { Provider, RoleConfig, RolesOverride, PrimaryAgentRole } from '../lib/pipeline-policy.js';
 export const PROVIDER_SETTING_NAME = 'CANON_PROVIDER';
 export function resolveProviderSetting(): Provider {
     const value = process.env[PROVIDER_SETTING_NAME];
@@ -189,4 +189,33 @@ export function resolveBundleProvider(statuses: readonly StatusJson[]): Provider
         throw new Error(`Cannot run a mixed-provider bundle: ${providers.map(task => `${task.id}: ${task.provider}`).join(', ')}.`);
     }
     return providers[0]?.provider ?? 'mixed';
+}
+
+let warnedRolesKeys = false;
+export function requireRolesSection(root = REPO_ROOT): RolesOverride | null {
+    const loaded = loadRolesSection(root);
+    if (!loaded.ok) die(loaded.message);
+    if (loaded.unknownKeys.length && !warnedRolesKeys) {
+        warn(formatUnknownKeysWarning(loaded.unknownKeys));
+        warnedRolesKeys = true;
+    }
+    return loaded.section;
+}
+
+export function resolveProviderRoles(provider: Provider, root = REPO_ROOT): RoleConfig {
+    const loaded = loadRolesSection(root);
+    if (!loaded.ok) throw new Error(loaded.message);
+    return { ...roleConfigFor(provider), ...loaded.section };
+}
+
+export function resolveTaskRoles(status: StatusJson, root = REPO_ROOT): RoleConfig {
+    return resolveProviderRoles(resolveTaskProvider(status), root);
+}
+
+export function resolveBundleRoles(statuses: readonly StatusJson[], root = REPO_ROOT): RoleConfig {
+    return resolveProviderRoles(resolveBundleProvider(statuses), root);
+}
+
+export function rolesOf(state: Pick<PipelineState, 'provider' | 'roles'>): RoleConfig {
+    return state.roles ?? roleConfigFor(state.provider);
 }

@@ -1,5 +1,6 @@
 import type {
     Provider,
+    RoleConfig,
     SessionSlot,
     AgentBackendId,
     ClaudeModelConfig,
@@ -172,6 +173,7 @@ export type TaskContext = {
 
 export type PipelineState = {
     provider: Provider;
+    roles?: RoleConfig;
     tasks: TaskContext[];
     tier: PipelineTier;
     isBundle: boolean;
@@ -189,7 +191,7 @@ export type SessionHealth = { commands: number; empty: number; reasoning: number
 export type MetricEntry = {
     taskId: string;
     phase: string;
-    agent: AgentBackendId | `claude:${string}`;
+    agent: AgentBackendId | `${AgentBackendId}:${string}`;
     model: string;
     effort: string;
     iteration?: number;
@@ -236,6 +238,7 @@ export type SpecReviewCounterFields = Pick<PhaseEntry,
 export type SpecReviewCounterSnapshot = ReadonlyArray<{ taskId: string; fields: SpecReviewCounterFields }>;
 
 export type PhaseRunResult = {
+    usageLimit?: boolean;
     agent: import('../lib/pipeline-policy.js').AgentBackendId | null;
     sessionId: string | null;
     exitCode: number | null;

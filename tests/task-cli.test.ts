@@ -3252,7 +3252,7 @@ void test('task provider creation pins the environment and invalid input creates
     withTempDir('task-provider-new-', root => withCwd(root, () => {
         fs.mkdirSync(path.join(root, '.canon'), { recursive: true });
         fs.cpSync(path.join(WORKSPACE_ROOT, '.canon/templates'), path.join(root, '.canon/templates'), { recursive: true });
-        for (const [setting, expected] of [[undefined, 'mixed'], ['claude', 'claude'], ['gemini', 'gemini']] as const) {
+        for (const [setting, expected] of [[undefined, 'mixed'], ['claude', 'claude'], ['gemini', 'gemini'], ['codex', 'codex'], ['agy', 'agy'], ['agy-codex', 'agy-codex']] as const) {
             withEnv({ CANON_PROVIDER: setting, CANON_TASKS_DIR_OVERRIDE: path.join(root, 'tasks') }, () => {
                 captureStdout(() => taskNew([expected, 'Provider fixture']));
                 assert.equal(readStatusFile(path.join(root, 'tasks', expected)).provider, expected);
@@ -3277,7 +3277,7 @@ void test('task provider setter clears only incompatible sessions and invalid va
         assert.deepEqual(readStatusFile(dir).session_backends, { author: 'claude' });
         assert.doesNotMatch(captureStdout(() => taskSet(['switch', 'provider', 'mixed'])), /Cleared/);
         const before = fs.readFileSync(path.join(dir, 'status.json'), 'utf8');
-        for (const value of ['codex', 'bogus', '', 'Claude']) {
+        for (const value of ['bogus', '', 'Claude']) {
             assert.throws(() => taskSet(['switch', 'provider', value]), /Accepted values: mixed, claude/);
             assert.equal(fs.readFileSync(path.join(dir, 'status.json'), 'utf8'), before);
         }
@@ -3370,3 +3370,19 @@ for (const link of ['node_modules', 'packages/x/node_modules']) {
         });
     }
 }
+
+void test('a provider switch retains sessions compatible with the main-checkout roles', () => {
+    withTasksRoot(tasksRoot => withCwd(path.dirname(tasksRoot), () => {
+        fs.mkdirSync('.canon');
+        fs.writeFileSync('.canon/config.json', JSON.stringify({ roles: { reviewer: 'claude', implementer: 'agy' } }));
+        const dir = writeTask(tasksRoot, 'role-switch', makeStatus('role-switch', {
+            sessions: { reviewer: 'claude-id', implementer: 'codex-id' },
+            session_backends: { reviewer: 'claude', implementer: 'codex' },
+        }));
+        assert.match(captureStdout(() => taskSet(['role-switch', 'provider', 'codex'])), /Cleared sessions: implementer/);
+        const status = readStatusFile(dir);
+        assert.equal(status.provider, 'codex');
+        assert.deepEqual(status.sessions, { reviewer: 'claude-id' });
+        assert.deepEqual(status.session_backends, { reviewer: 'claude' });
+    }));
+});

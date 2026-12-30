@@ -146,7 +146,7 @@ void test('provider validation refuses invalid pins and mixed bundles before tas
         const tasksRoot = writeReviewLoopFixture(localDir, 'a', 'spec_review', 0, 0, true);
         writeReviewLoopFixture(localDir, 'b', 'spec_review', 0, 0, true);
         const bins = path.join(dir, 'bin'); fs.mkdirSync(bins); setupInvocationLoggingCliTools(bins);
-        for (const provider of ['codex', 'Claude', 'claude']) {
+        for (const provider of ['bogus', 'Claude', 'claude']) {
             const statusFile = path.join(tasksRoot, 'a', 'status.json');
             const status = JSON.parse(fs.readFileSync(statusFile, 'utf8')) as Record<string, unknown>;
             status.provider = provider; fs.writeFileSync(statusFile, JSON.stringify(status));
@@ -840,5 +840,29 @@ await withAgentSessionPark('implement', ['${id}'], async () => {
         assert.equal(after.session_backends?.implementer, undefined);
         assert.match(after.escalations?.at(-1)?.reason ?? '', /agy sign-in.*model availability/);
         assert.doesNotMatch(combinedOutput(result), /credits\/quota/);
+    });
+});
+
+void test('main-checkout role overrides stay live between runs and do not merge different preset pins', () => {
+    withTempDir('role-overrides-', root => {
+        const config = path.join(root, '.canon/config.json');
+        fs.mkdirSync(path.dirname(config));
+        fs.writeFileSync(config, JSON.stringify({ roles: { author: 'agy', cold_reviewers: [] } }));
+        const policy = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/policy.ts')).href;
+        const result = runNodeInline(`
+            import assert from 'node:assert/strict';
+            import fs from 'node:fs';
+            import { resolveTaskRoles, resolveBundleRoles } from ${JSON.stringify(policy)};
+            const a = { id: 'a', provider: 'codex', phases: {} };
+            const b = { ...a, id: 'b' };
+            const base = { author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'codex', qa: 'codex', cold_reviewers: [] };
+            assert.deepEqual(resolveTaskRoles(a), base);
+            assert.deepEqual(resolveBundleRoles([a,b]), base);
+            fs.writeFileSync(${JSON.stringify(config)}, '{"roles":{"cold_reviewers":["agy","codex"]}}');
+            assert.deepEqual(resolveTaskRoles(a), {...base, author:'codex',cold_reviewers:['agy','codex']});
+            assert.throws(() => resolveBundleRoles([a,{...b,provider:'agy'}]), /mixed-provider bundle.*a: codex, b: agy/);
+            assert.deepEqual(a, { id: 'a', provider: 'codex', phases: {} });
+        `, process.env, root);
+        assert.equal(result.status, 0, combinedOutput(result));
     });
 });

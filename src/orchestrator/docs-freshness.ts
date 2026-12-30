@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isGeminiFamily, VALID_CODEX_EFFORTS, SIZE_ORDER, type TaskSize, type CodexEffort } from '../lib/pipeline-policy.js';
+import { AGENT_BACKENDS, PRIMARY_AGENT_ROLES, type AgentBackendId, type PrimaryAgentRole, type RolesOverride, isGeminiFamily, VALID_CODEX_EFFORTS, SIZE_ORDER, type TaskSize, type CodexEffort } from '../lib/pipeline-policy.js';
 import { die } from './cli.js';
 import { PIPELINE_TELEMETRY_FILES } from './worktree.js';
 
@@ -56,7 +56,7 @@ export function parseDocsFreshnessConfig(raw: string): DocsFreshnessLoad {
     try { value = JSON.parse(raw); }
     catch (error) { return invalid(`not valid JSON (${error instanceof Error ? error.message : String(error)}).`); }
     if (!isObject(value)) return invalid('the top level must be a JSON object.');
-    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex', 'agy', 'code_review'].includes(key));
+    const unknownKeys = Object.keys(value).filter(key => !['docs_freshness', 'ship', 'codex', 'agy', 'code_review', 'roles'].includes(key));
     let shipMergeMethod: ShipMergeMethod = 'squash';
     if (Object.hasOwn(value, 'ship')) {
         const ship = value.ship;
@@ -370,4 +370,65 @@ export function resolveDocsFreshness(config: DocsFreshnessConfig | null, diff: r
         promptFlagged: [...prompt].filter(doc => flagOnly.includes(doc)),
         unevaluatedMappedDocs: diff === null ? mapped.filter(doc => !protectedDocs.includes(doc)) : [],
     };
+}
+
+export type RolesSectionLoad =
+    | { ok: true; section: RolesOverride | null; unknownKeys: string[] }
+    | { ok: false; message: string };
+
+function invalidRoles(problem: string): RolesSectionLoad {
+    return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout has an invalid "roles" section: ${problem} Fix that key in the main checkout's .canon/config.json, then re-run.` };
+}
+
+function isAgentBackend(value: unknown): value is AgentBackendId {
+    return AGENT_BACKENDS.some(backend => backend === value);
+}
+
+export function parseRolesSection(raw: string): RolesSectionLoad {
+    let value: unknown;
+    try { value = JSON.parse(raw); }
+    catch (error) {
+        return { ok: false, message: `${DOCS_FRESHNESS_CONFIG_PATH} in the main checkout is not valid JSON, so its policy sections (including roles, codex, agy and code_review) cannot be read (${String(error)}). Fix the JSON, then re-run.` };
+    }
+    if (!isObject(value)) return invalidRoles(`the top level must be a JSON object; received ${JSON.stringify(value)}.`);
+    if (!Object.hasOwn(value, 'roles')) return { ok: true, section: null, unknownKeys: [] };
+    if (!isObject(value.roles)) return invalidRoles(`"roles" must be a JSON object; received ${JSON.stringify(value.roles)}.`);
+
+    const roles = value.roles;
+    const allowed = AGENT_BACKENDS.join(', ');
+    const section: Partial<Record<PrimaryAgentRole, AgentBackendId>> = {};
+    for (const role of PRIMARY_AGENT_ROLES) {
+        if (!Object.hasOwn(roles, role)) continue;
+        const backend = roles[role];
+        if (!isAgentBackend(backend)) {
+            return invalidRoles(`roles.${role} must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
+        }
+        section[role] = backend;
+    }
+
+    let coldReviewers: AgentBackendId[] | undefined;
+    if (Object.hasOwn(roles, 'cold_reviewers')) {
+        const cold = roles.cold_reviewers;
+        if (!Array.isArray(cold)) return invalidRoles(`roles.cold_reviewers must be an array of ${allowed}; received ${JSON.stringify(cold)}.`);
+        coldReviewers = [];
+        const entries: unknown[] = cold;
+        for (const [index, backend] of entries.entries()) {
+            if (!isAgentBackend(backend)) return invalidRoles(`roles.cold_reviewers[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
+            if (coldReviewers.includes(backend)) return invalidRoles(`roles.cold_reviewers contains a duplicate; received ${JSON.stringify(cold)}. Allowed values: ${allowed}, each at most once.`);
+            coldReviewers.push(backend);
+        }
+    }
+
+    const unknownKeys = Object.keys(roles)
+        .filter(key => key !== 'cold_reviewers' && !PRIMARY_AGENT_ROLES.some(role => role === key))
+        .map(key => `roles.${key}`);
+    return { ok: true, section: coldReviewers ? { ...section, cold_reviewers: coldReviewers } : section, unknownKeys };
+}
+
+export function loadRolesSection(root: string): RolesSectionLoad {
+    try { return parseRolesSection(fs.readFileSync(path.join(root, DOCS_FRESHNESS_CONFIG_PATH), 'utf8')); }
+    catch (error) {
+        if (isObject(error) && error.code === 'ENOENT') return { ok: true, section: null, unknownKeys: [] };
+        return invalidRoles(`the file could not be read (${String(error)}).`);
+    }
 }

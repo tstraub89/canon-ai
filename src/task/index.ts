@@ -1,4 +1,4 @@
-import { parseProvider, resolveProviderSetting, roleAssignmentFor } from '../orchestrator/policy.js';
+import { parseProvider, resolveProviderSetting, resolveTaskRoles } from '../orchestrator/policy.js';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +34,7 @@ const REDIRECT_MESSAGES: Record<string, string> = {
     status: 'derived from phase states. Use `canon task phase <id> <phase> <status>`.',
     branch: 'load-bearing git identity; retargeting it desyncs the worktree. Not settable via `canon task set`.',
     phases: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
-    session_backends: 'nested orchestrator-owned state. Use `canon task set <id> provider <mixed|claude|gemini>` to switch providers and clear incompatible sessions.',
+    session_backends: `nested orchestrator-owned state. Use \`canon task set <id> provider <${PROVIDERS.join('|')}>\` to switch providers and clear incompatible sessions.`,
     sessions: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
     canon: 'nested orchestrator-owned state. `status.json.canon` is stamped by canon snapshot; use `CANON_UPSTREAM_REPO` to override the upstream slug, not `canon task set`.',
     escalations: 'nested orchestrator-owned state. Use `canon task phase`, `canon task reset-spec-review`, `canon task reset-code-review`, or `canon task accept` instead.',
@@ -1480,7 +1480,7 @@ function taskSetValue(taskId: string, field: string, value: string, status: Stat
     switch (field) {
         case 'provider': {
             const provider = parseProvider(value);
-            const cleared = clearMismatchedSessions(status, roleAssignmentFor(provider));
+            const cleared = clearMismatchedSessions(status, resolveTaskRoles({ ...status, provider }, resolveProjectRoot()));
             status.provider = provider;
             return cleared.length ? [`Cleared sessions: ${cleared.join(', ')}.`] : [];
         }

@@ -118,6 +118,13 @@ let planState: PipelineState;
 let iterState: PipelineState;
 let rerouteState: PipelineState;
 let codeReviewRoundNState: PipelineState;
+function reviewLenses(external: string | null, backend: 'codex' | 'agy' = 'codex') {
+    const claudeLens = { backend: 'claude' as const, label: 'cold-Claude', findings: COLD_CLAUDE_LENS_RETURN };
+    return external === null ? [claudeLens] : [
+        claudeLens, { backend, label: backend === 'agy' ? 'cold-Gemini' : 'cold-Codex', findings: external },
+    ];
+}
+
 let goldens: GoldenMap = {};
 
 function phase(agent: string, extras: Record<string, unknown> = {}): StatusJson['phases'][keyof StatusJson['phases']] {
@@ -886,7 +893,7 @@ void test('promptImplementReroute single-task at reroute #2 retains strong-ancho
 });
 
 void test('promptCodeReview_round1', () => {
-    const actual = normalize(promptCodeReview(baseState, 'main', null, 'No findings.', null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
+    const actual = normalize(promptCodeReview(baseState, 'main', null, reviewLenses('No findings.'), null, [], null, false, ANCHORED_LENS_RETURN));
     recordOrAssert('promptCodeReview_round1', actual);
 });
 
@@ -894,10 +901,10 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
     const gemini = (state: PipelineState): PipelineState => ({ ...state, provider: 'gemini' });
     const claude = (state: PipelineState): PipelineState => ({ ...state, provider: 'claude' });
     const carryRounds = {
-        promptCodeReview_carry_round1: promptCodeReview(baseState, 'main', null, 'No findings.', null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
-        promptCodeReview_carry_round3: promptCodeReview(codeReviewRound3State, 'main', null, 'No findings.', null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
-        claude_code_review_carry_round1: promptCodeReview(claude(baseState), 'main', null, null, null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
-        gemini_code_review_carry_round1: promptCodeReview(gemini(baseState), 'main', null, 'No findings.', null, [], AGY_PIN, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        promptCodeReview_carry_round1: promptCodeReview(baseState, 'main', null, reviewLenses('No findings.'), null, [], null, true, ANCHORED_LENS_RETURN),
+        promptCodeReview_carry_round3: promptCodeReview(codeReviewRound3State, 'main', null, reviewLenses('No findings.'), null, [], null, true, ANCHORED_LENS_RETURN),
+        claude_code_review_carry_round1: promptCodeReview(claude(baseState), 'main', null, reviewLenses(null), null, [], null, true, ANCHORED_LENS_RETURN),
+        gemini_code_review_carry_round1: promptCodeReview(gemini(baseState), 'main', null, reviewLenses('No findings.', 'agy'), null, [], AGY_PIN, true, ANCHORED_LENS_RETURN),
     };
     for (const [key, prompt] of Object.entries(carryRounds)) {
         recordOrAssert(key, normalize(prompt));
@@ -1068,7 +1075,7 @@ void test('plan feasibility reaches ordinary, bundle, reroute, and fast-tier com
 });
 
 void test('promptCodeReview_fullSendOutOfScope', () => {
-    const actual = normalize(promptCodeReview(baseState, 'main', null, 'No findings.', null, ['src/extra-helper.ts'], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
+    const actual = normalize(promptCodeReview(baseState, 'main', null, reviewLenses('No findings.'), null, ['src/extra-helper.ts'], null, false, ANCHORED_LENS_RETURN));
     recordOrAssert('promptCodeReview_fullSendOutOfScope', actual);
     assert.match(actual, /src\/extra-helper\.ts/);
     assert.match(actual, /### Affected Files/);
@@ -1076,7 +1083,7 @@ void test('promptCodeReview_fullSendOutOfScope', () => {
 
 void test('promptCodeReview inlines the three lens returns verbatim', () => {
     const external = 'P2 - null deref at src/foo.ts:10';
-    const actual = promptCodeReview(baseState, 'main', null, external, null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
+    const actual = promptCodeReview(baseState, 'main', null, reviewLenses(external), null, [], null, false, ANCHORED_LENS_RETURN);
     assert.match(actual, /synthesis foreman/);
     assert.ok(actual.includes(ANCHORED_LENS_RETURN));
     assert.ok(actual.includes(COLD_CLAUDE_LENS_RETURN));
@@ -1086,17 +1093,17 @@ void test('promptCodeReview inlines the three lens returns verbatim', () => {
 });
 
 void test('promptCodeReview_roundN', () => {
-    const actual = normalize(promptCodeReview(codeReviewRoundNState, 'main', null, 'No findings.', null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
+    const actual = normalize(promptCodeReview(codeReviewRoundNState, 'main', null, reviewLenses('No findings.'), null, [], null, false, ANCHORED_LENS_RETURN));
     assert.match(actual, /read `tasks\/test-pf-001\/spec\.md`, the prior rounds in `tasks\/test-pf-001\/review\.md`, and the Iteration 1 section of `tasks\/test-pf-001\/handoff\.md`/);
     recordOrAssert('promptCodeReview_roundN', actual);
 });
 
 void test('promptCodeReview_deltaRound', () => {
     const actual = normalize(promptCodeReview(codeReviewRoundNState, 'main',
-        { diff: 'full diff', truncated: false }, 'cold findings', {
+        { diff: 'full diff', truncated: false }, reviewLenses('cold findings'), {
             scope: 'delta', base: 'a'.repeat(40), reason: 'delta',
             deltaDiff: { diff: 'delta diff', truncated: false },
-        }, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
+        }, [], null, false, ANCHORED_LENS_RETURN));
     recordOrAssert('promptCodeReview_deltaRound', actual);
     assert.match(actual, /Cold Lens Findings — Cold-Claude/);
     assert.match(actual, /delta diff/);
@@ -1105,7 +1112,7 @@ void test('promptCodeReview_deltaRound', () => {
 });
 
 void test('promptCodeReview delta round retrieves the diff when injection fails', () => {
-    const actual = promptCodeReview(codeReviewRoundNState, 'main', null, 'cold findings', {
+    const actual = promptCodeReview(codeReviewRoundNState, 'main', null, reviewLenses('cold findings'), {
         scope: 'delta', base: 'a'.repeat(40), reason: 'delta', deltaDiff: null,
     });
     assert.match(actual, /The delta diff could not be injected\. Retrieve it with `git diff a{40}\.\.HEAD`/);
@@ -1313,7 +1320,7 @@ void test('AC-11 — structural relocation: presence tokens appear in destinatio
     assert.match(implRev, /Referencing deleted/);
 
     const specRevTpl = readRepoFile('src/orchestrator/prompts/templates/spec-review.md');
-    assert.match(specRevTpl, /No agent reviews its own output/);
+    assert.match(specRevTpl, /crossReviewRule/);
     assert.match(specRevTpl, /Each role owns a checkpoint/);
 
     const qa = readRepoFile('src/orchestrator/prompts/templates/qa.md');
@@ -1701,7 +1708,7 @@ for (const [key, getState] of [
     ['claude_code_review_round1', () => baseState], ['claude_code_review_round2', () => codeReviewRoundNState],
 ] as const) {
     void test(`${key} golden`, () => {
-        const prompt = promptCodeReview({ ...getState(), provider: 'claude' }, 'main', null, null, null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
+        const prompt = promptCodeReview({ ...getState(), provider: 'claude' }, 'main', null, reviewLenses(null), null, [], null, false, ANCHORED_LENS_RETURN);
         assert.doesNotMatch(prompt, /cold-Codex|codex review|\bCodex\b/);
         assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
         assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
@@ -1712,7 +1719,7 @@ for (const [key, getState] of [
 for (const interactive of [false, true]) {
     void test(`Claude role prompts gate unattended instructions (interactive=${interactive})`, { concurrency: false }, async () => {
         const { agentBackendFor } = await import('../src/orchestrator/agents/backend.js');
-        const { roleAssignmentFor } = await import('../src/lib/pipeline-policy.js');
+        const { roleConfigFor } = await import('../src/lib/pipeline-policy.js');
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-role-headless-'));
         const argvFile = path.join(dir, 'argv.json');
         const oldPath = process.env.PATH;
@@ -1725,7 +1732,7 @@ console.log(JSON.stringify({type:'result',session_id:'phase-session',result:'don
             const state: PipelineState = { ...baseState, provider: 'claude' };
             for (const role of ['implementer', 'spec_reviewer'] as const) {
                 const prompt = role === 'implementer' ? promptImplement(state) : promptSpecReview(state);
-                await agentBackendFor(role, roleAssignmentFor('claude')).run({ role, phase: role === 'implementer' ? 'implement' : 'spec_review', tasks: state.tasks, prompt, interactive, resumeId: null, cwd: dir });
+                await agentBackendFor(role, roleConfigFor('claude')).run({ role, phase: role === 'implementer' ? 'implement' : 'spec_review', tasks: state.tasks, prompt, interactive, resumeId: null, cwd: dir });
                 const args = JSON.parse(fs.readFileSync(argvFile, 'utf8')) as string[];
                 const sent = interactive ? args.at(-1)! : args[args.indexOf('-p') + 1];
                 assert.equal((sent.match(/this runs non-interactively/g) ?? []).length, interactive ? 0 : 1);
@@ -1801,8 +1808,8 @@ void test('Gemini prompts name their roles without Codex wording', () => {
         gemini_spec_review: promptSpecReview(initial),
         gemini_implement: promptImplement(initial),
         gemini_qa: promptQa(initial),
-        gemini_code_review_round1: promptCodeReview(initial, 'main', null, reviewed, null, [], AGY_PIN, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
-        gemini_code_review_round2: promptCodeReview(gemini(codeReviewRoundNState), 'main', null, reviewed, null, [], AGY_PIN, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        gemini_code_review_round1: promptCodeReview(initial, 'main', null, reviewLenses(reviewed, 'agy'), null, [], AGY_PIN, false, ANCHORED_LENS_RETURN),
+        gemini_code_review_round2: promptCodeReview(gemini(codeReviewRoundNState), 'main', null, reviewLenses(reviewed, 'agy'), null, [], AGY_PIN, false, ANCHORED_LENS_RETURN),
     };
     for (const [key, prompt] of Object.entries(rendered)) {
         assert.doesNotMatch(prompt, /codex/i, key);
@@ -1829,18 +1836,37 @@ void test('every Gemini foreman range ends at the pinned reviewed head', () => {
     const deltaCommand = `git diff ${AGY_PIN.coldRange}`;
     assert.throws(() => promptCodeReview(state, 'main'), /need the pinned head SHA/);
     for (const diff of [null, { diff: 'fixture full diff', truncated: true }]) {
-        const prompt = promptCodeReview(state, 'main', diff, 'No findings.', null, [], AGY_PIN);
+        const prompt = promptCodeReview(state, 'main', diff, reviewLenses('No findings.', 'agy'), null, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
         assert.match(prompt, new RegExp(`cold-Gemini reviewed .${AGY_PIN.coldRange.replace('..', '\\.\\.')}.`));
         assert.ok(prompt.includes(fullCommand));
         if (diff) assert.ok(prompt.includes(`Retrieve the omitted remainder with \`${fullCommand}\``));
     }
     for (const deltaDiff of [null, { diff: 'fixture delta', truncated: false }, { diff: 'fixture delta', truncated: true }]) {
-        const prompt = promptCodeReview(state, 'main', null, 'No findings.', { scope: 'delta', base: deltaBase, reason: 'delta', deltaDiff }, [], AGY_PIN);
+        const prompt = promptCodeReview(state, 'main', null, reviewLenses('No findings.', 'agy'), { scope: 'delta', base: deltaBase, reason: 'delta', deltaDiff }, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
         assert.ok(prompt.includes(`Retrieve the task diff with \`${fullCommand}\``));
         assert.ok(prompt.includes(`cold-Gemini reviewed \`${AGY_PIN.coldRange}\``));
         assert.ok(prompt.includes(deltaDiff ? `Delta diff (\`${AGY_PIN.coldRange}\`)` : `Retrieve it with \`git diff ${AGY_PIN.coldRange}\``));
         if (deltaDiff?.truncated) assert.ok(prompt.includes(`Retrieve the omitted remainder with \`${deltaCommand}\``));
     }
+});
+
+void test('spec review names the effective holders at each review boundary', () => {
+    const rule = (state: PipelineState): string | undefined =>
+        promptSpecReview(state).split('\n').find(line => line.startsWith('**Cross-review rule**'));
+    const prefix = '**Cross-review rule**: No agent reviews its own output.';
+    const independent = 'Reviewers use independent sessions; cold code-review lenses remain spec-blind.';
+    assert.equal(rule(baseState), `${prefix} Claude writes specs → Codex reviews specs. Codex writes code → Claude reviews code.`);
+    assert.equal(rule({ ...baseState, provider: 'gemini' }), `${prefix} Claude writes specs → Gemini reviews specs. Gemini writes code → Claude reviews code.`);
+    assert.equal(rule({ ...baseState, provider: 'agy-codex' }), `${prefix} Gemini writes specs → Codex reviews specs. Codex writes code → Gemini reviews code.`);
+    for (const [provider, display] of [['claude', 'Claude'], ['codex', 'Codex']] as const) {
+        assert.equal(rule({ ...baseState, provider }), `**Cross-review rule**: Separate ${display} sessions write specs, review specs, implement code and review code. ${independent}`);
+    }
+    const roles = { author: 'agy', spec_reviewer: 'agy', implementer: 'codex', reviewer: 'codex', qa: 'agy', cold_reviewers: [] } as const;
+    assert.equal(rule({ ...baseState, roles }), `${prefix} Separate Gemini sessions write specs and review specs. Separate Codex sessions implement code and review code. ${independent}`);
+    assert.equal(rule({ ...baseState, roles: { ...roles, author: 'claude', spec_reviewer: 'codex', implementer: 'agy', reviewer: 'agy' } }),
+        `${prefix} Claude writes specs → Codex reviews specs. Separate Gemini sessions implement code and review code. ${independent}`);
+    assert.match(promptImplement(baseState), /Claude will evaluate/);
+    assert.match(promptImplement({ ...baseState, provider: 'agy-codex' }), /Gemini will evaluate/);
 });
