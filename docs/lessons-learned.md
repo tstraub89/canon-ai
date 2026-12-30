@@ -271,3 +271,11 @@ A stored session ID can still be useful for deciding what to credit, such as whi
 *(2026-12-29, source: codex-failure-reason)*
 
 A flag that serves two unrelated guards (here `--force` covers the delicate startup check and every manifest pre-flight) cannot be computed safely from the conditions at the stop. Anything that changed during the pause can be bypassed by it, including a different bundle member's manifest. Two spec-review rounds flagged this before the spec dropped it. Prevention: print the plain re-run command, and let each guard explain itself when the re-run meets it. Check any recovery command you generate for flags that silently widen scope.
+
+---
+
+### List every bundled prompt and snapshot that restates a changed contract in Affected Files
+
+*(2026-12-30, source: exempt-node-modules-link-implement)*
+
+When a spec changes what a handoff row may contain, the Affected Files table must name each place that tells implementers how to build that row: the bundled reroute prompt, its golden snapshot, and the operator docs that restate it. Here they were left out, so the prompt kept telling implementers to list every dirty path after the new abort made that advice a hard stop. Code review found it in round 2, and the implementer could not fix it because those files were outside the spec's file list. Before finalizing Affected Files, grep the prompt templates and `tests/*.golden.json` for the contract's wording (for example "Changes table" or "git status --porcelain") and add every hit that the change makes stale.

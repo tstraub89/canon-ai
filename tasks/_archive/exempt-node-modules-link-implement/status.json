@@ -1,7 +1,7 @@
 {
   "id": "exempt-node-modules-link-implement",
   "title": "Ignore canon's own node_modules link in implement checks",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-29",
   "updated": "2026-12-30",
   "branch": "task/exempt-node-modules-link-implement",
@@ -63,7 +63,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
