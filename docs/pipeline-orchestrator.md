@@ -167,7 +167,7 @@ Author writes spec+plan → [human spec gate] → Implementer writes code →
 Reviewer reviews code ↔ Implementer iterates → QA writes a summary → Human tests
 ```
 
-- Spec and plan are written in one Claude session.
+- Spec and plan are written in one author session.
 - The `spec_review` phase is skipped; the human spec gate replaces it.
 - The plan phase auto-advances (already written during spec).
 
@@ -180,12 +180,12 @@ QA writes a summary → Human tests
 
 Spec review, implementation, and the code-review lenses use the effective role configuration described under Provider Selection.
 
-- Spec and plan are written in separate Claude sessions.
+- Spec and plan are written in separate author sessions.
 - The spec reviewer runs a real spec review before the gate. Spec review starts with a **Shape Check** (is the problem real? is the framing right? is there a materially simpler solution? is the AC decomposition right?) before the implementability probe. It also asks whether the spec lists every judgment call it makes. A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it.
 - Effective size selects the model/effort cells for each backend in the matrices below.
 - **Recommended pre-pipeline self-review**: after the spec is written and before invoking `canon run`, run `/canon-spec-review` (task ID optional — it defaults to the task under discussion) to dispatch three read-only lenses (structural / factual / spec-quality) at the spec, in parallel when the harness has a subagent tool and one after another otherwise and surface BLOCKING / STRONG / NIT findings inline. Catches the class of issues `spec_review` would surface across 2-3 iterations in one ~15-min pass, and its factual lens also finds gaps the `spec_review` phase tends to miss, such as a second implementation of the changed behavior that the spec does not name. Strongly recommended for every spec with logic to vet; on the fast tier it is the only automated spec review.
 
-**Where validation happens**: Project-specific checks (lint, type-check, unit tests, e2e, etc.) run inside agent phases — the implementer runs them during `implement` and records outcomes in the handoff; Claude verifies the outcomes table in Stage 1 code review and re-runs selectively when anything looks off. There is no separate orchestrator-run validation phase.
+**Where validation happens**: Project-specific checks (lint, type-check, unit tests, e2e, etc.) run inside agent phases — the implementer runs them during `implement` and records outcomes in the handoff; the anchored lens verifies the outcomes table in Stage 1 code review and re-runs selectively when anything looks off. There is no separate orchestrator-run validation phase.
 
 **Bundle mode**: Pass multiple task IDs to `canon run`. All tasks process together per phase (one agent session each). Tier is set by the most complex task — any S/M/L/XL/delicate pulls the whole bundle to full tier. On code-review `changes_requested`, the entire bundle loops back to implement. On code-review `spec_gap`, the whole bundle blocks until the operator chooses fix (`canon run <ids> --reroute` after amending the `spec_gap` task specs) or bless (`canon task accept <ids> code_review --reason "<why>"`).
 

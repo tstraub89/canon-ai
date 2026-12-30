@@ -19,7 +19,7 @@ The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `m
 
 Claude never self-reviews its own inline code. Use this skill to invoke Codex as the independent reviewer.
 
-This skill needs the Codex CLI. If Codex is unavailable, use a separate review session with fresh context and pass it the diff.
+This skill needs the Codex CLI. If Codex is unavailable, use a separate review session with fresh context, pass it the diff (and any steering text), and report its findings directly grouped by severity (`file:line` and concrete failure) — skipping the `codex exec review` and `-o` output-file steps below.
 
 Scope bound: this catches correctness and quality bugs across models. It is not a spec-compliance gate; anything with acceptance criteria goes through `canon run` / `--reroute`, not this skill.
 

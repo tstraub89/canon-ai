@@ -14415,7 +14415,8 @@ async function runRetryForPhase(taskId, phase, evidenceNote, taskIds, context) {
       throw usageLimitError(phase, result.failureMessage, result.sessionId ?? sessionId, context?.implementAttempt);
     }
   }
-  if (result.exitCode && !taskDone) {
+  const allDone = taskIds.every((id) => getPhaseStatus(id === taskId ? retryStatus : readStatus(id), phase) === "done");
+  if (result.exitCode && !allDone) {
     const failure = { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null };
     if (phase === "code_review") return { outcome: "crashed", crash: failure };
     if (checksAuthorOrQaEvidence(phase)) throw failedArtifactPhase(phase, failure);
@@ -14514,6 +14515,13 @@ function parkAgentSessionFailure(phase, taskIds, error) {
         }
       }
       recordPhaseAgent(taskIds, phase, error.agent);
+    }
+  }
+  if (phase === "spec" && !usageLimit && error.agent !== "claude") {
+    for (const id of taskIds) {
+      const status = readStatus(id);
+      clearSessionPair(status, "author");
+      writeStatus(id, status);
     }
   }
   const reason = `${endSentence(error.reason)} ${recovery}`;

@@ -4450,7 +4450,8 @@ async function runRetryForPhase(
         }
     }
 
-    if (result.exitCode && !taskDone) {
+    const allDone = taskIds.every(id => getPhaseStatus(id === taskId ? retryStatus : splitState.readStatus(id), phase) === 'done');
+    if (result.exitCode && !allDone) {
         const failure = { backend: result.backend, status: result.exitCode, message: result.failureMessage ?? null };
         if (phase === 'code_review') return { outcome: 'crashed', crash: failure };
         if (checksAuthorOrQaEvidence(phase)) throw failedArtifactPhase(phase, failure);
@@ -4579,6 +4580,13 @@ function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSe
                 }
             }
             splitState.recordPhaseAgent(taskIds, phase, error.agent);
+        }
+    }
+    if (phase === 'spec' && !usageLimit && error.agent !== 'claude') {
+        for (const id of taskIds) {
+            const status = splitState.readStatus(id);
+            splitState.clearSessionPair(status, 'author');
+            splitState.writeStatus(id, status);
         }
     }
     // Reopen even completed members so the whole bundle re-enters this phase.

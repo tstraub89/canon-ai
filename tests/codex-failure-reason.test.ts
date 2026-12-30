@@ -1045,3 +1045,108 @@ void test('a failed Codex spec bookkeeping retry cannot advance from the file it
         assert.equal(readStatusFromPath(fixture.statusPath).phases.spec?.status, 'blocked');
     });
 });
+
+void test('a crashed Codex spec revision clears the dead author session so the re-run starts fresh', () => {
+    withTempDir('spec-revision-dead-session-', dir => {
+        const id = 'spec-dead-author';
+        const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+        const status = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        status.status = 'spec';
+        status.provider = 'codex';
+        status.phases.spec!.status = 'in_progress';
+        status.phases.spec_review!.status = 'done';
+        status.phases.spec_review!.verdict = 'changes_requested';
+        status.sessions = { author: 'dead-author-thread', reviewer: 'keep-reviewer' };
+        status.session_backends = { author: 'codex', reviewer: 'codex' };
+        fs.writeFileSync(fixture.statusPath, JSON.stringify(status));
+        const argvLog = path.join(dir, 'codex-argv.jsonl');
+        const artifact = path.join(fixture.tasksRoot, id, 'spec.md');
+        const specContent = fs.readFileSync(artifact, 'utf8');
+        fs.writeFileSync(path.join(fixture.fakeBins, 'codex'), [
+            `#!${process.execPath}`,
+            'const fs = require("node:fs");',
+            'const args = process.argv.slice(2);',
+            'if (args.includes("--version")) { console.log("fixture version"); process.exit(0); }',
+            `fs.appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(args) + "\\n");`,
+            'if (args.includes("resume")) {',
+            '  console.log(JSON.stringify({ type: "error", message: "thread not found" }));',
+            '  process.exitCode = 1;',
+            '} else {',
+            `  fs.writeFileSync(${JSON.stringify(artifact)}, ${JSON.stringify(specContent)});`,
+            '  console.log(JSON.stringify({ type: "thread.started", thread_id: "fresh-author-thread" }));',
+            '  console.log(JSON.stringify({ type: "turn.completed" }));',
+            '  const s = JSON.parse(fs.readFileSync(' + JSON.stringify(fixture.statusPath) + ', "utf8"));',
+            '  s.phases.spec.status = "done";',
+            '  s.phases.spec_review.status = "pending";',
+            '  fs.writeFileSync(' + JSON.stringify(fixture.statusPath) + ', JSON.stringify(s));',
+            '}',
+        ].join('\n'), { mode: 0o755 });
+        const env = { CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees') };
+        const first = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, ['--step', '--expect', 'spec'], env);
+        assert.equal(first.status, 2, combinedOutput(first));
+        assert.match(combinedOutput(first), /thread not found/);
+        const afterFirst = readStatusFromPath(fixture.statusPath);
+        assert.equal(afterFirst.phases.spec?.status, 'blocked');
+        assert.deepEqual(afterFirst.sessions, { reviewer: 'keep-reviewer' });
+        assert.deepEqual(afterFirst.session_backends, { reviewer: 'codex' });
+
+        const second = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 3, ['--step', '--expect', 'spec'], env);
+        assert.equal(second.status, 0, combinedOutput(second));
+        const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+        assert.equal(calls.length, 2);
+        assert.ok(calls[0].includes('resume'));
+        assert.ok(!calls[1].includes('resume'), `expected fresh author call, got ${calls[1].join(' ')}`);
+        const afterSecond = readStatusFromPath(fixture.statusPath);
+        assert.equal(afterSecond.phases.spec?.status, 'done');
+        assert.equal(afterSecond.sessions?.author, 'fresh-author-thread');
+    });
+});
+
+void test('a failed bundle bookkeeping retry parks when a sibling is still incomplete', () => {
+    withTempDir('bundle-retry-sibling-incomplete-', dir => {
+        const ids = ['bundle-a', 'bundle-b'];
+        const fixture = prepareReviewEntryMainFixture(dir, ids[0], true, false);
+        const statusA = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+        statusA.status = 'code_review';
+        statusA.provider = 'codex';
+        statusA.phases.code_review = { ...statusA.phases.code_review!, status: 'in_progress', verdict: '' };
+        statusA.sessions = { reviewer: 'bundle-reviewer' };
+        statusA.session_backends = { reviewer: 'codex' };
+        const statusB = structuredClone(statusA);
+        statusB.id = ids[1];
+        fs.mkdirSync(path.join(fixture.tasksRoot, ids[1]), { recursive: true });
+        fs.writeFileSync(path.join(fixture.tasksRoot, ids[0], 'status.json'), JSON.stringify(statusA));
+        fs.writeFileSync(path.join(fixture.tasksRoot, ids[1], 'status.json'), JSON.stringify(statusB));
+        const reviewBPath = path.join(fixture.tasksRoot, ids[1], 'review.md');
+        fs.writeFileSync(path.join(fixture.tasksRoot, ids[0], 'review.md'), '# Review A\n\n(no verdict yet)\n');
+        fs.writeFileSync(reviewBPath, '# Review B\n\n(no verdict yet)\n');
+        fs.writeFileSync(path.join(fixture.fakeBins, 'codex'), [
+            `#!${process.execPath}`,
+            'const fs = require("node:fs");',
+            `const p = ${JSON.stringify(fixture.statusPath)};`,
+            'const s = JSON.parse(fs.readFileSync(p, "utf8"));',
+            's.phases.code_review.status = "done";',
+            's.phases.code_review.verdict = "approved";',
+            'fs.writeFileSync(p, JSON.stringify(s));',
+            `fs.writeFileSync(${JSON.stringify(reviewBPath)}, "# Review B\\n\\n## Final Verdict\\n\\n- [x] **Approved**\\n");`,
+            'console.log(JSON.stringify({ type: "error", message: "retry crashed after updating task A" }));',
+            'process.exitCode = 7;',
+        ].join('\n'), { mode: 0o755 });
+        const mainUrl = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+        const result = runNodeInline(`
+            import { checkAndRoute, withAgentSessionPark } from ${JSON.stringify(mainUrl)};
+            await withAgentSessionPark('code_review', ${JSON.stringify(ids)}, () => checkAndRoute('code_review', ${JSON.stringify(ids)}));
+        `, {
+            ...process.env, CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
+            PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
+        }, fixture.localDir);
+        const output = combinedOutput(result);
+        assert.equal(result.status, 2, output);
+        assert.match(output, /retry crashed after updating task A/);
+        for (const id of ids) {
+            const after = readStatusFromPath(path.join(fixture.tasksRoot, id, 'status.json'));
+            assert.equal(after.phases.code_review?.status, 'blocked');
+            assert.equal(after.sessions?.reviewer, undefined);
+        }
+    });
+});

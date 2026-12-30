@@ -23,7 +23,7 @@ cd your-project
 canon init          # scaffold canon into the repo
 ```
 
-Codex CLI is needed for the default `mixed` provider and for `/canon-inline-review`. For Claude-only pipeline runs (`CANON_PROVIDER=claude`), `npm install -g @anthropic-ai/claude-code canon-ai` is enough. `/canon-inline-review` always runs `codex exec review`; without Codex, use Claude Code's built-in `/code-review` for inline work instead. When Gemini holds a role, install the Antigravity CLI (`agy`) and sign in once in an interactive session. The default `gemini` preset also uses Claude Code.
+Codex CLI is needed for the default `mixed` provider and for `/canon-inline-review`. For Claude-only pipeline runs (`CANON_PROVIDER=claude`), `npm install -g @anthropic-ai/claude-code canon-ai` is enough. `/canon-inline-review` always runs `codex exec review`; without Codex, use a separate fresh review session on your agent (for example, Claude Code's built-in `/code-review` if you use Claude) for inline work instead. When Gemini holds a role, install the Antigravity CLI (`agy`) and sign in once in an interactive session. The default `gemini` preset also uses Claude Code.
 
 Open your coding agent in `your-project` and run `/canon-init` to generate the `docs/` knowledge corpus, then:
 
