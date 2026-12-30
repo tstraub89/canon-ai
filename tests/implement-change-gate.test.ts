@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deriveTopLevelStatus, readStatusFromPath } from '../src/orchestrator/state.js';
 import {
-    WORKTREE_ROOT, assertPorcelainShows, combinedOutput, gitIn,
+    WORKTREE_ROOT, aliasedWorkspaceNodeModules, assertPorcelainShows, combinedOutput, gitIn,
     makeImplementGateFixture as fixture, implementGateBranch as branch, implementGateSeedFile as seedFile,
     readAgentInvocations, runMainInline, runNodeInline, withTempDir,
     writeAffectedFilesSpec, writeImplementEvidenceFixture,
@@ -798,6 +798,14 @@ for (const { affected, workspaces, reroute } of [
         });
     });
 }
+
+void test('a workspace alias with no main install cannot hide the verified link from the implement gate', () => {
+    withTempDir('change-gate-workspace-alias-', dir => {
+        const f = fixture(dir, undefined, true, { nodeModules: aliasedWorkspaceNodeModules });
+        f.spec(f.ids[0], 'packages/b/');
+        assertBlocked(f, f.phase(), /No Affected Files changed/);
+    });
+});
 
 for (const extraDirty of [false, true]) {
     void test(`visible canon link is absent from the accept hint with ${extraDirty ? 'a dirty source edit' : 'an empty branch diff'}`, () => {

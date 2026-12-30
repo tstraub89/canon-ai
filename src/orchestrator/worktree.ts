@@ -352,10 +352,12 @@ export function exemptNodeModulesPath(
         const relativeDestination = path.relative(cwdReal, resolvedDestination).split(path.sep).join('/');
         const expectedEntryPath = `${relativeDestination}/node_modules`;
         if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
-        return probeNodeModulesEntry(
+        const probe = probeNodeModulesEntry(
             path.join(resolvedDestination, 'node_modules'),
             path.join(REPO_ROOT, workspace, 'node_modules'),
-        ).verdict === 'verified-symlink' ? expectedEntryPath : null;
+        );
+        // More than one eligible workspace can resolve to this destination.
+        if (probe.verdict === 'verified-symlink') return expectedEntryPath;
     }
     return null;
 }

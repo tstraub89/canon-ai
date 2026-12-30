@@ -1790,6 +1790,11 @@ export function parityTask(status: StatusJson): TaskContext {
 export const implementGateSeedFile = 'initial-fixture.txt';
 export const implementGateBranch = 'task/change-gate';
 
+export const aliasedWorkspaceNodeModules = {
+    workspaces: ['packages/a', 'packages/b'],
+    alias: { from: 'packages/a', to: 'packages/b' },
+};
+
 export const PLAN_LIMIT = 'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 2:29 AM.';
 export const OUT_OF_CREDITS = 'Your workspace is out of credits. Add credits to continue.';
 export const SPEND_CAP = 'You hit your spend cap set in your workspace. Increase your spend cap to continue.';
@@ -1804,7 +1809,7 @@ export function makeImplementGateFixture(
     dir: string,
     ids = ['change-gate'],
     mode: boolean | 'bootstrap' = false,
-    options: { nodeModules?: { workspaces: readonly string[] } } = {},
+    options: { nodeModules?: { workspaces: readonly string[]; alias?: { from: string; to: string } } } = {},
 ) {
     const { localDir } = makeGitFixture(dir);
     const worktree = mode !== false;
@@ -1826,6 +1831,7 @@ export function makeImplementGateFixture(
         fs.appendFileSync(path.join(rootTasks, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
     }
     const linkPaths: string[] = [];
+    const alias = options.nodeModules?.alias;
     if (options.nodeModules) {
         assert.equal(mode, true);
         fs.writeFileSync(path.join(localDir, '.gitignore'), 'node_modules/\n');
@@ -1838,13 +1844,23 @@ export function makeImplementGateFixture(
             fs.writeFileSync(path.join(localDir, manifest), JSON.stringify({ name: path.basename(workspace) }));
             gitIn(localDir, 'add', manifest);
         }
-        linkPaths.push('node_modules', ...workspaces.map(workspace => `${workspace}/node_modules`));
+        const installedWorkspaces = workspaces.filter(workspace => workspace !== alias?.from);
+        linkPaths.push('node_modules', ...installedWorkspaces.map(workspace => `${workspace}/node_modules`));
         for (const link of linkPaths) fs.mkdirSync(path.join(localDir, link));
     }
     if (worktree) {
         gitIn(localDir, 'add', 'tasks');
         gitIn(localDir, 'commit', '-m', 'add scaffold');
         if (mode === true) gitIn(localDir, 'worktree', 'add', '-b', implementGateBranch, activeCwd);
+    }
+    if (alias) {
+        // Give the task checkout a tracked alias while main retains both workspace directories.
+        const from = path.join(activeCwd, alias.from);
+        const to = path.join(activeCwd, alias.to);
+        fs.renameSync(from, path.join(dir, 'original-workspace'));
+        fs.symlinkSync(path.relative(path.dirname(from), to), from, 'dir');
+        gitIn(activeCwd, 'add', '-A', '--', alias.from);
+        gitIn(activeCwd, 'commit', '-m', 'alias workspace to installed sibling');
     }
     if (linkPaths.length > 0) {
         for (const link of linkPaths) fs.symlinkSync(path.join(localDir, link), path.join(activeCwd, link), 'dir');

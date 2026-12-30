@@ -1000,10 +1000,11 @@ function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
     const relativeDestination = path6.relative(cwdReal, resolvedDestination).split(path6.sep).join("/");
     const expectedEntryPath = `${relativeDestination}/node_modules`;
     if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
-    return probeNodeModulesEntry(
+    const probe = probeNodeModulesEntry(
       path6.join(resolvedDestination, "node_modules"),
       path6.join(REPO_ROOT, workspace, "node_modules")
-    ).verdict === "verified-symlink" ? expectedEntryPath : null;
+    );
+    if (probe.verdict === "verified-symlink") return expectedEntryPath;
   }
   return null;
 }

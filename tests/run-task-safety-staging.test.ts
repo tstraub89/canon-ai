@@ -13,6 +13,7 @@ import { resolveTaskCwd } from '../src/orchestrator/state.js';
 import { classifyNodeModulesLinkFromData, isContainedIn, resolveWorkspaceDirs } from '../src/orchestrator/worktree.js';
 import {
     WORKTREE_ROOT,
+    aliasedWorkspaceNodeModules,
     assertPorcelainShows,
     canonicalizeTestPath,
     withTempDir,
@@ -2537,10 +2538,11 @@ void test('canon run refuses a hand-deleted registered canon worktree', () => {
     });
 });
 
-function makeAutoCommitLinkFixture(dir: string, files: readonly string[], workspace = true) {
-    const f = makeImplementGateFixture(dir, ['task-a'], true, {
-        nodeModules: { workspaces: workspace ? ['packages/x'] : [] },
-    });
+function makeAutoCommitLinkFixture(dir: string, files: readonly string[], workspace: boolean | 'aliased' = true) {
+    const nodeModules = workspace === 'aliased'
+        ? aliasedWorkspaceNodeModules
+        : { workspaces: workspace ? ['packages/x'] : [] };
+    const f = makeImplementGateFixture(dir, ['task-a'], true, { nodeModules });
     const id = f.ids[0];
     writeImplementEvidenceFixture(f.tasksRoot, id, files.map(file => '`' + file + '`'));
     f.edit('src/a.ts', 'export const a = 1;\n');
@@ -2595,10 +2597,15 @@ for (const sourceDirty of [false, true]) {
     });
 }
 
-for (const link of ['packages/x/node_modules', 'node_modules']) {
-    void test(`autoCommitCode refuses the listed verified link at ${link} before staging`, () => {
+for (const { link, workspace } of [
+    { link: 'packages/x/node_modules', workspace: true },
+    { link: 'node_modules', workspace: true },
+    { link: 'packages/b/node_modules', workspace: 'aliased' },
+] as const) {
+    const scenario = workspace === 'aliased' ? ' with a workspace alias' : '';
+    void test(`autoCommitCode refuses the listed verified link at ${link} before staging${scenario}`, () => {
         withTempDir('run-task-autocommit-link-', dir => {
-            const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', link]);
+            const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', link], workspace);
             f.edit('src/a.ts', 'export const b = 2;\n');
             const head = f.gitOutput('rev-parse', 'HEAD');
             const result = f.autoCommit();
