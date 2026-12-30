@@ -33,10 +33,25 @@ export function isValidSpecReviewLensReturn(text: string): boolean {
     const findings = items('FINDINGS');
     if (!shape.length || !findings.length) return false;
     const shapeConcern = shape.some(item => !empty(item));
-    const blocking = findings.some(item => /^\[blocking\]/i.test(item));
-    const tagged = findings.some(item => /^\[(?:blocking|nit)\]/i.test(item));
-    if (!findings.every(empty) && !tagged) return false;
-    return signal === 'approve' ? !shapeConcern && !blocking : shapeConcern || blocking;
+    if (findings.every(empty)) return signal === 'approve' ? !shapeConcern : shapeConcern;
+    let inTaggedItem = false;
+    let blocking = false;
+    let mentionsBlocking = false;
+    for (const line of sections.get('FINDINGS') ?? []) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const isListItem = LENS_LIST_MARKER.test(trimmed);
+        const item = trimmed.replace(LENS_LIST_MARKER, '').replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '');
+        if (!item) continue;
+        const tag = /^\[(blocking|nit)\]/i.exec(item);
+        if (isListItem || tag || !inTaggedItem) {
+            if (!tag) return false;
+            inTaggedItem = tag !== null;
+            if (tag?.[1].toLowerCase() === 'blocking') blocking = true;
+        }
+        if (/\[blocking\]/i.test(item)) mentionsBlocking = true;
+    }
+    return signal === 'approve' ? !shapeConcern && !mentionsBlocking : shapeConcern || blocking;
 }
 
 export function autoBlockSpecReview(taskIds: string[], iterationCount: number, reason: string): void {

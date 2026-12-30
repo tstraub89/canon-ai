@@ -1899,6 +1899,8 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     const { isValidSpecReviewLensReturn } = await import('../src/orchestrator/phases/spec-review.js');
     assert.equal(isValidSpecReviewLensReturn(clean), true);
     assert.doesNotMatch(lens, /canon task phase/);
+    assert.doesNotMatch(lens, /Edit files in the working tree|Record it as a Blocker|git ownership|write it under the Shape Check section/i);
+    assert.match(lens, /Read docs\/patterns\.md/);
     assert.match(lens, /For a judgment call:/);
     const evidence = [{ backend: 'claude' as const, label: 'spec-Claude', path: '/tmp/a', findings: 'FIRST-EVIDENCE' }, { backend: 'codex' as const, label: 'spec-Codex', path: '/tmp/b', findings: 'SECOND-EVIDENCE' }];
     const foreman = promptSpecReviewForeman(state, evidence, 'inline', opts);
@@ -1912,6 +1914,20 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     const amendment = promptSpecReviewForeman(reroute, evidence, 'inline', { isReroute: true, fullSendActive: false });
     assert.match(amendment, /## Amendment Review/);
     assert.doesNotMatch(promptSpecReviewLens(reroute, { backend: 'codex', isReroute: true, fullSendActive: false }), /canon task phase|For a judgment call:/);
+    for (const backend of ['claude', 'codex', 'agy'] as const) {
+        for (const [reviewState, isReroute] of [[state, false], [reroute, true]] as const) {
+            const rendered = promptSpecReviewLens(reviewState, { backend, isReroute, fullSendActive: false });
+            assert.doesNotMatch(rendered, /Edit files in the working tree|Record it as a Blocker|git ownership|write it under the Shape Check section/i);
+            assert.doesNotMatch(rendered, /canon task phase/i);
+            assert.match(rendered, /Read docs\/patterns\.md/);
+        }
+    }
+    assert.doesNotMatch(amendment, /This is Round \d/);
+    const first = makeReroutedTask('first', 1);
+    first.status.phases.spec_review!.iterations_current_loop = 1;
+    const firstAmendment = promptSpecReviewForeman({ ...makeState(first), roles }, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    assert.doesNotMatch(firstAmendment, /This is Round \d/);
+    assert.match(firstAmendment, /`first`: `## Amendment Review`/);
     const rule = promptSpecReview(state).split('\n').find(line => line.startsWith('- For a judgment call:'))!;
     assert.ok(lens.includes(rule));
     assert.ok(foreman.includes(rule));
@@ -1928,6 +1944,7 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     exempt.status.phases.implement = { ...exempt.status.phases.implement!, reroute_exempt: true } as typeof exempt.status.phases.implement;
     const bundle = { ...state, tasks: [second, exempt], isBundle: true };
     const bundlePrompt = promptSpecReviewForeman(bundle, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    assert.doesNotMatch(bundlePrompt, /This is Round \d/);
     assert.match(bundlePrompt, /`second`: `## Amendment Review Round 2`/);
     assert.doesNotMatch(bundlePrompt, /`exempt`: `## Amendment Review/);
     assert.match(bundlePrompt, /EXEMPT/);

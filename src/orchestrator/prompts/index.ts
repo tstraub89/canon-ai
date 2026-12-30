@@ -260,7 +260,7 @@ function isAdvancingPriorVerdict(verdict: string): boolean {
     return verdict === 'approved' || verdict === 'approved_with_nits';
 }
 
-export function promptSpecReview(state: PipelineState, startupBackend = rolesOf(state).spec_reviewer): string {
+export function promptSpecReview(state: PipelineState, startupBackend = rolesOf(state).spec_reviewer, startupOverride?: string): string {
     const { tasks, tier } = state;
     const isReroute = tasks.some(t => t.status.phases.implement?.rerouted === true);
 
@@ -290,7 +290,7 @@ export function promptSpecReview(state: PipelineState, startupBackend = rolesOf(
         return render('spec-review-reroute.md', {
             ...roleView(state),
             projectName: config.projectName,
-            startup: startupFor(startupBackend),
+            startup: startupOverride ?? startupFor(startupBackend),
             taskScope: tasks.length > 1 ? 'a bundle of amended specs' : 'an amended spec',
             roundBanner,
             taskLines,
@@ -307,7 +307,7 @@ export function promptSpecReview(state: PipelineState, startupBackend = rolesOf(
     return render('spec-review.md', {
         ...roleView(state),
         projectName: config.projectName,
-        startup: startupFor(startupBackend),
+        startup: startupOverride ?? startupFor(startupBackend),
         taskScope: tasks.length > 1 ? 'a bundle of specs' : 'a spec',
         taskLines,
         combined,
@@ -328,7 +328,7 @@ function multiSlotSpecCrossReviewRule(roles: RoleConfig): string {
 }
 
 export function promptSpecReviewLens(state: PipelineState, options: { backend: AgentBackendId; isReroute: boolean; fullSendActive: boolean }): string {
-    const reviewBody = promptSpecReview(state, options.backend).split('If you encounter surprising codebase behavior')[0]
+    const reviewBody = promptSpecReview(state, options.backend, CLAUDE_STARTUP).split('If you encounter surprising codebase behavior')[0]
         .split('For each task, append a new amendment-review section')[0]
         .split('**Verdict rules')[0]
         .replace('write it under the Shape Check section in spec-review.md', 'report it under SHAPE_CHECK')
@@ -348,7 +348,7 @@ export function promptSpecReviewForeman(state: PipelineState, lenses: readonly S
         reviewBody = reviewBody.replace('For each task, append a new amendment-review section', `For each non-exempt task, append a new amendment-review section`);
         reviewBody = `Use these required headings for the non-exempt tasks only:\n${headings}\n\n${reviewBody}`;
     }
-    return render('spec-review-foreman.md', { reviewBody, crossReview, evidence, round, followUp: round > 1 });
+    return render('spec-review-foreman.md', { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: !_options.isReroute && round > 1 });
 }
 
 export function promptPlan(state: PipelineState): string {

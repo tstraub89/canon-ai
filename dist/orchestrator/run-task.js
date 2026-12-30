@@ -7554,7 +7554,7 @@ var spec_review_default = "You are reviewing {{taskScope}} for {{projectName}}.\
 var spec_review_lens_default = "You are {{label}}, an independent read-only spec-review lens. Do not write any file, run phase commands, spawn sub-agents, or run review skills or other reviewers. Inspect the specs and relevant code, and return only your structured assessment.\n\n{{{reviewBody}}}\n\n{{{crossReview}}}\n\nReturn exactly these sections. Shape concerns and blocking findings require changes_requested. A nit alone does not.\n```text\nSHAPE_CHECK: no concerns\nFINDINGS: none\nOVERALL_SIGNAL: approve\n```\n\nReplace no concerns with substantive shape concerns when present. Use [blocking] or [nit] at the start of each finding and give concrete evidence for each concern. Use FINDINGS: none when there are no findings. Approve only with no shape concern and no blocking finding; changes_requested requires a shape concern or a blocking finding.\n";
 
 // src/orchestrator/prompts/templates/spec-review-foreman.md
-var spec_review_foreman_default = "This is Round {{round}}. You are the spec-review synthesis foreman. The orchestrator has already run independent lenses. Do not run reviewers, review skills, or sub-agents. Verify findings against the current spec and code, deduplicate them, and make your own verdict. A verified finding stands even if another lens approved.\n\n{{#followUp}}\nThe spec was revised after the previous round, and each lens reviewed the current spec fresh. If your context is cold, re-read the current spec.md and spec-review.md.\n{{/followUp}}\n\n## Lens Findings\n\nBefore adjudicating, read every named evidence file in full when findings are provided by path. Verify that each has SHAPE_CHECK, FINDINGS, and OVERALL_SIGNAL sections; an empty read is not a clean return.\n\n{{{evidence}}}\n\n{{{crossReview}}}\n\n## Foreman Protocol\n\n{{{reviewBody}}}\n";
+var spec_review_foreman_default = "{{^isReroute}}This is Round {{round}}. {{/isReroute}}{{#isReroute}}This is an amendment synthesis pass. {{/isReroute}}You are the spec-review synthesis foreman. The orchestrator has already run independent lenses. Do not run reviewers, review skills, or sub-agents. Verify findings against the current spec and code, deduplicate them, and make your own verdict. A verified finding stands even if another lens approved.\n\n{{#followUp}}\nThe spec was revised after the previous round, and each lens reviewed the current spec fresh. If your context is cold, re-read the current spec.md and spec-review.md.\n{{/followUp}}\n\n## Lens Findings\n\nBefore adjudicating, read every named evidence file in full when findings are provided by path. Verify that each has SHAPE_CHECK, FINDINGS, and OVERALL_SIGNAL sections; an empty read is not a clean return.\n\n{{{evidence}}}\n\n{{{crossReview}}}\n\n## Foreman Protocol\n\n{{{reviewBody}}}\n";
 
 // src/orchestrator/prompts/index.ts
 var TEMPLATES = {
@@ -7749,7 +7749,7 @@ function getRerouteExemptInfo(t) {
 function isAdvancingPriorVerdict(verdict) {
   return verdict === "approved" || verdict === "approved_with_nits";
 }
-function promptSpecReview(state, startupBackend = rolesOf(state).spec_reviewer) {
+function promptSpecReview(state, startupBackend = rolesOf(state).spec_reviewer, startupOverride) {
   const { tasks, tier } = state;
   const isReroute = tasks.some((t) => t.status.phases.implement?.rerouted === true);
   if (isReroute) {
@@ -7773,7 +7773,7 @@ function promptSpecReview(state, startupBackend = rolesOf(state).spec_reviewer) 
     return render3("spec-review-reroute.md", {
       ...roleView(state),
       projectName: config.projectName,
-      startup: startupFor(startupBackend),
+      startup: startupOverride ?? startupFor(startupBackend),
       taskScope: tasks.length > 1 ? "a bundle of amended specs" : "an amended spec",
       roundBanner,
       taskLines: taskLines2,
@@ -7788,7 +7788,7 @@ function promptSpecReview(state, startupBackend = rolesOf(state).spec_reviewer) 
   return render3("spec-review.md", {
     ...roleView(state),
     projectName: config.projectName,
-    startup: startupFor(startupBackend),
+    startup: startupOverride ?? startupFor(startupBackend),
     taskScope: tasks.length > 1 ? "a bundle of specs" : "a spec",
     taskLines,
     combined,
@@ -7807,7 +7807,7 @@ function multiSlotSpecCrossReviewRule(roles) {
   return `**Cross-review rule**: No agent reviews its own output. ${BACKEND_DISPLAY_NAMES[roles.author]} writes specs \u2192 ${lensNames} spec-review lens${names.length === 1 ? "" : "es"} review them \u2192 ${BACKEND_DISPLAY_NAMES[roles.spec_reviewer]} synthesizes the spec review.${overlap ? " Where one backend holds more than one of these roles, each runs in a separate session." : ""}`;
 }
 function promptSpecReviewLens(state, options) {
-  const reviewBody = promptSpecReview(state, options.backend).split("If you encounter surprising codebase behavior")[0].split("For each task, append a new amendment-review section")[0].split("**Verdict rules")[0].replace("write it under the Shape Check section in spec-review.md", "report it under SHAPE_CHECK").replace(/^\*\*Cross-review rule\*\*.*$/gm, "").replace(/For each task, write tasks\/<id>\/spec-review\.md[\s\S]*/, "");
+  const reviewBody = promptSpecReview(state, options.backend, CLAUDE_STARTUP).split("If you encounter surprising codebase behavior")[0].split("For each task, append a new amendment-review section")[0].split("**Verdict rules")[0].replace("write it under the Shape Check section in spec-review.md", "report it under SHAPE_CHECK").replace(/^\*\*Cross-review rule\*\*.*$/gm, "").replace(/For each task, write tasks\/<id>\/spec-review\.md[\s\S]*/, "");
   return render3("spec-review-lens.md", { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)) });
 }
 function promptSpecReviewForeman(state, lenses, mode, _options) {
@@ -7824,7 +7824,7 @@ ${headings}
 
 ${reviewBody}`;
   }
-  return render3("spec-review-foreman.md", { reviewBody, crossReview, evidence, round, followUp: round > 1 });
+  return render3("spec-review-foreman.md", { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: !_options.isReroute && round > 1 });
 }
 function promptPlan(state) {
   const { tasks } = state;
@@ -10355,10 +10355,25 @@ function isValidSpecReviewLensReturn(text) {
   const findings = items("FINDINGS");
   if (!shape.length || !findings.length) return false;
   const shapeConcern = shape.some((item) => !empty(item));
-  const blocking = findings.some((item) => /^\[blocking\]/i.test(item));
-  const tagged = findings.some((item) => /^\[(?:blocking|nit)\]/i.test(item));
-  if (!findings.every(empty) && !tagged) return false;
-  return signal === "approve" ? !shapeConcern && !blocking : shapeConcern || blocking;
+  if (findings.every(empty)) return signal === "approve" ? !shapeConcern : shapeConcern;
+  let inTaggedItem = false;
+  let blocking = false;
+  let mentionsBlocking = false;
+  for (const line of sections.get("FINDINGS") ?? []) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const isListItem = LENS_LIST_MARKER.test(trimmed);
+    const item = trimmed.replace(LENS_LIST_MARKER, "").replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, "");
+    if (!item) continue;
+    const tag = /^\[(blocking|nit)\]/i.exec(item);
+    if (isListItem || tag || !inTaggedItem) {
+      if (!tag) return false;
+      inTaggedItem = tag !== null;
+      if (tag?.[1].toLowerCase() === "blocking") blocking = true;
+    }
+    if (/\[blocking\]/i.test(item)) mentionsBlocking = true;
+  }
+  return signal === "approve" ? !shapeConcern && !mentionsBlocking : shapeConcern || blocking;
 }
 function autoBlockSpecReview(taskIds, iterationCount, reason) {
   autoBlockPhase(taskIds, "spec_review", iterationCount, reason);

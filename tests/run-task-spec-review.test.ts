@@ -11,6 +11,15 @@ void test('spec lens validates shape, findings, signal, and duplicate markers', 
         [render('no concerns.', '(none)', 'approve'), true],
         [render('none', '1. [Blocking] issue', 'changes_requested'), true],
         [render('none', '- [nit] minor\ncontinuation', 'approve'), true],
+        [render('none', '- [nit] a\n- Untagged: AC-2 cannot be implemented', 'approve'), false],
+        [render('none', '- [nit] a\n- none', 'approve'), false],
+        [render('none', '- none', 'approve'), true],
+        [render('none', '- [nit] a\n1. **P1** [blocking] b', 'approve'), false],
+        [render('none', '- [nit] a\n- **Blocking**: AC-2 is wrong', 'approve'), false],
+        [render('none', '- [nit] a\n- spec.md:4 [blocking] AC-2 wrong', 'approve'), false],
+        [render('none', '- [nit] a\ncontinued [blocking] issue', 'approve'), false],
+        [render('none', '- [nit] a\ncontinued [blocking] issue', 'changes_requested'), false],
+        [render('none', '- [blocking] a\n- untagged item', 'changes_requested'), false],
         ['FINDINGS: none\nOVERALL_SIGNAL: approve', false],
         ['SHAPE_CHECK: none\nOVERALL_SIGNAL: approve', false],
         ['SHAPE_CHECK: none\nFINDINGS: none', false],
@@ -21,6 +30,7 @@ void test('spec lens validates shape, findings, signal, and duplicate markers', 
         [render('none', '[blocking] problem', 'approve'), false],
         [render('concern', 'none', 'changes_requested'), true],
         [render('none', '[blocking] problem', 'changes_requested'), true],
+        [render('none', '[nit] small\n[blocking] problem', 'changes_requested'), true],
         [render('none', '[nit] minor', 'changes_requested'), false],
         [render('none', '', 'approve'), false],
         [render('', 'none', 'approve'), false],
@@ -477,6 +487,59 @@ void test('one lens, Gemini bundle, failure mapping, and oversized lens', async 
         assert.equal(calls, 0);
     } finally {
         codex.run = originalCodex; agy.run = originalAgy;
+        if (old === undefined) delete process.env.CANON_TASKS_DIR_OVERRIDE; else process.env.CANON_TASKS_DIR_OVERRIDE = old;
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+void test('resumed multi-slot foreman receives session and budgets the larger fresh fallback', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { agentBackendById, promptArgFor } = await import('../src/orchestrator/agents/backend.js');
+    const { runSpecReviewPhase } = await import('../src/orchestrator/phases/spec-review.js');
+    const { CODE_REVIEW_PROMPT_BYTE_BUDGET } = await import('../src/orchestrator/phases/code-review.js');
+    const { promptSpecReviewForeman } = await import('../src/orchestrator/prompts/index.js');
+    const { roleConfigFor } = await import('../src/orchestrator/policy.js');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-resume-budget-'));
+    const old = process.env.CANON_TASKS_DIR_OVERRIDE;
+    process.env.CANON_TASKS_DIR_OVERRIDE = root;
+    const claude = agentBackendById('claude'), codex = agentBackendById('codex');
+    const originalClaude = claude.run.bind(claude), originalCodex = codex.run.bind(codex);
+    try {
+        const id = 'spec-resume-budget-unique';
+        fs.mkdirSync(path.join(root, id));
+        const status = JSON.parse(fs.readFileSync('.canon/templates/status.json', 'utf8')) as import('../src/orchestrator/types.js').StatusJson;
+        Object.assign(status, { id, title: id, worktree: false, human_spec_gate: false });
+        status.phases.spec!.status = 'done';
+        fs.writeFileSync(path.join(root, id, 'status.json'), JSON.stringify(status));
+        const roles = { ...roleConfigFor('mixed'), spec_reviewer: 'claude' as const, spec_reviewers: ['codex'] as const };
+        const state = { tasks: [{ taskId: id, title: id, status, specReviewVerdict: '' as const, iterations: 0, iterations_current_loop: 0, iterations_total: 0, rerouteCount: 0 }], provider: 'mixed' as const, roles, tier: 'full' as const, isBundle: false };
+        const lensPath = path.join(root, id, 'spec-review-lens-codex.md');
+        const makeText = (n: number): string => `SHAPE_CHECK: none\nFINDINGS: [nit] ${'z'.repeat(n)}\nOVERALL_SIGNAL: approve`;
+        const render = (text: string): string => promptSpecReviewForeman(state, [{ backend: 'codex', label: 'spec-Codex', path: lensPath, findings: text }], 'inline', { isReroute: false, fullSendActive: false });
+        const prompt = render(makeText(0));
+        const bytes = (text: string, resumeId: string | null): number => Buffer.byteLength(promptArgFor('claude', text, { interactive: false, resumeId, role: 'spec_reviewer' }));
+        const fresh = bytes(prompt, null), resumed = bytes(prompt, 'foreman-session');
+        assert.ok(fresh > resumed, `expected fresh ${fresh} to exceed resumed ${resumed}`);
+        const findings = makeText(CODE_REVIEW_PROMPT_BYTE_BUDGET - fresh + Math.floor((fresh - resumed) / 2));
+        assert.ok(bytes(render(findings), null) > CODE_REVIEW_PROMPT_BYTE_BUDGET);
+        assert.ok(bytes(render(findings), 'foreman-session') <= CODE_REVIEW_PROMPT_BYTE_BUDGET);
+        codex.run = request => {
+            assert.equal(request.resumeId, null);
+            assert.equal(request.headlessMode, 'lens');
+            return Promise.resolve({ backend: 'codex', sessionId: 'lens-session', exitCode: 0, capturedStdout: '', text: findings });
+        };
+        claude.run = request => {
+            assert.equal(request.resumeId, 'foreman-session');
+            assert.ok(request.prompt.includes(lensPath));
+            assert.equal(request.prompt.includes('z'.repeat(1000)), false);
+            fs.writeFileSync(path.join(root, id, 'spec-review.md'), '# Review\n');
+            return Promise.resolve({ backend: 'claude', sessionId: 'foreman-session', exitCode: 0, capturedStdout: '', text: '' });
+        };
+        await runSpecReviewPhase(state, false, 'foreman-session');
+    } finally {
+        claude.run = originalClaude; codex.run = originalCodex;
         if (old === undefined) delete process.env.CANON_TASKS_DIR_OVERRIDE; else process.env.CANON_TASKS_DIR_OVERRIDE = old;
         fs.rmSync(root, { recursive: true, force: true });
     }
