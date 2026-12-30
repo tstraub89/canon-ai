@@ -35,3 +35,5 @@ Raw observations from any phase. Prefix with phase name. Distilled into the task
 - [implement-revision] The stage marker alone let bare findings reach synthesis. Regression tests now distinguish an omitted conditional Stage 2 section, an explicit `(none)` return, and a present section with no evidence.
 
 - [implement-revision] Tests for a structured return need both directions when tightening validation. Empty-form variants must continue to pass, and incomplete prose must still retry. Synthetic large returns also need charter tags so their fixtures reach the argument-budget check.
+
+- [implement-revision] A completed Stage 2 with no findings and an explicitly skipped Stage 2 are distinct evidence in carry mode. The first can support approval. The second needs to reach the foreman so it can apply the existing verdict guard instead of causing a retry or park.

@@ -2457,24 +2457,62 @@ void test('cold-Claude retains committed canon doc hunks and excludes committed 
     });
 });
 
-void test('interactive carry round retries only the invalid lens and sends the foreman all returns', async () => {
+const FAILED_ANCHORED_RETURN = ANCHORED_LENS_RETURN.replace('STAGE_1: pass', 'STAGE_1: fail')
+    .replace('STAGE_1_GAPS: (none)', 'STAGE_1_GAPS:\n- AC-1 is missing')
+    .replace('OVERALL_SIGNAL: approve', 'OVERALL_SIGNAL: changes_requested');
+
+void test('explicit Stage 2 not-run is valid only for carry mode after failed Stage 1', () => {
+    const withStage2 = (body: string): string =>
+        FAILED_ANCHORED_RETURN.replace('STAGE_2_FINDINGS: (none)', `STAGE_2_FINDINGS: ${body}`);
+    const skipped = withStage2('Stage 2 did not run');
+    const results = {
+        explicitCarrySkip: isValidAnchoredLensReturn(skipped, true),
+        parenthesizedCarrySkip: isValidAnchoredLensReturn(withStage2('Not run (Stage 1 failed)'), true),
+        formattedCarrySkip: isValidAnchoredLensReturn(withStage2('\n- **Stage 2 was not run.**'), true),
+        taggedCarryFinding: isValidAnchoredLensReturn(withStage2('\n- [correctness bug] src/a.ts:1 wrong value'), true),
+        cleanEmptyCarryStage2: isValidAnchoredLensReturn(withStage2('(none)'), true),
+        blockModeSkip: isValidAnchoredLensReturn(skipped, false),
+        passWithSkip: isValidAnchoredLensReturn(ANCHORED_LENS_RETURN.replace('(none)\nOVERALL_SIGNAL', 'Stage 2 did not run\nOVERALL_SIGNAL'), true),
+        failedWithPlaceholderGap: isValidAnchoredLensReturn(skipped.replace('- AC-1 is missing', 'No gaps found'), true),
+        failedWithApproval: isValidAnchoredLensReturn(skipped.replace('OVERALL_SIGNAL: changes_requested', 'OVERALL_SIGNAL: approve'), true),
+        contradictoryCarryStage2: isValidAnchoredLensReturn(withStage2('Stage 2 did not run\n- (none)'), true),
+        unanchoredSkip: isValidColdLensReturn('COLD_FINDINGS: Stage 2 did not run\nCOLD_OVERALL_SIGNAL: approve'),
+    };
+    assert.deepEqual(results, {
+        explicitCarrySkip: true,
+        parenthesizedCarrySkip: true,
+        formattedCarrySkip: true,
+        taggedCarryFinding: true,
+        cleanEmptyCarryStage2: true,
+        blockModeSkip: false,
+        passWithSkip: false,
+        failedWithPlaceholderGap: false,
+        failedWithApproval: false,
+        contradictoryCarryStage2: false,
+        unanchoredSkip: false,
+    });
+});
+
+void test('interactive carry round retries invalid prose and forwards the explicit Stage 2 skip', async () => {
     await withTempTasksAsync(async (tasksRoot, activeCwd) => {
         const id = 'retry-carry';
         writeTask(tasksRoot, id);
         const events: string[] = [];
         const prompts: ColdReviewRequest[] = [];
+        const skipped = FAILED_ANCHORED_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: Stage 2 did not run');
         const deps = makeDeps({
             activeCwd, events,
             anchoredReturns: [
-                ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: Review incomplete: unable to inspect the diff.'),
-                ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: None.'),
+                FAILED_ANCHORED_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: Review incomplete: unable to inspect the diff.'),
+                skipped,
             ],
             onLens: request => prompts.push(request),
             onClaude: (prompt, request) => {
                 assert.equal(request.interactive, true);
                 assert.equal(request.resumeId, null);
-                assert.match(prompt, /STAGE_2_FINDINGS: None\./);
+                assert.ok(prompt.includes(skipped));
                 assert.doesNotMatch(prompt, /Review incomplete/);
+                assert.match(prompt, /Never choose `approved` or `approved_with_nits` when the anchored lens returned without running Stage 2/);
                 assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
                 assert.match(prompt, /Test Gaps Carried to QA/);
             },
@@ -2482,6 +2520,7 @@ void test('interactive carry round retries only the invalid lens and sends the f
         deps.requireCodeReviewSection = () => ({ testFindings: 'carry' });
         await runCodeReviewPhase({ ...makeState([id]), provider: 'claude' }, true, 'old-round', deps);
         assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', 'anchored', 'foreman']);
+        assert.equal(fs.readFileSync(path.join(tasksRoot, id, 'review-anchored.md'), 'utf8'), skipped);
         assert.deepEqual(prompts[0], prompts[2]);
         assert.match(prompts[0].prompt ?? '', /Run Stage 2 this round even if Stage 1 fails/);
         assert.doesNotMatch(prompts[1].prompt ?? '', /Stage 2/);

@@ -62,6 +62,8 @@ Report every issue you find, including ones you are uncertain about or consider 
 
 Run Stage 2 this round even if Stage 1 fails. Include `STAGE_2_FINDINGS:` in either case, with `(none)` if Stage 2 ran and found nothing. For each test problem in either stage, cite the product-code `file:line` that confirms correct behavior, or say that you could not confirm it. The foreman classifies test problems.
 
+If Stage 1 failed and you were unable to run Stage 2, report `STAGE_2_FINDINGS: Stage 2 did not run` and keep `OVERALL_SIGNAL: changes_requested`.
+
 {{/carryTestGaps}}
 ## Return Format
 

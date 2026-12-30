@@ -202,3 +202,48 @@ The orchestrator collects validated lens returns before it starts synthesis. Eac
 | `npm run sync-templates:check` | Pass | The operator guide mirror and all other managed files matched. |
 | `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
 | Focused validator, retry, park and byte-budget tests | Pass | Seven tests passed, including the round 2 regressions and the fake-Claude launch with oversized returns. |
+
+## Iteration 4 — addressing review round 3
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `src/orchestrator/phases/code-review.ts`, `tests/run-task-code-review.test.ts` | Accepts a standalone Stage 2 skip report after a failed Stage 1 in carry mode. Tests eligibility, retry, persistence and foreman input. |
+| `src/orchestrator/prompts/templates/code-review-anchored.md` | Gives the anchored lens the explicit skip wording for an interrupted carry review. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Documents the skip form and its effect on the foreman’s verdict. |
+| `dist/orchestrator/run-task.js` | Rebuilds the validator and bundled charter. |
+
+### Findings addressed
+
+- **Correctness bug 1 and AC-6.** After a failed Stage 1 with a real gap and a changes-requested signal, the carry validator accepts a standalone status such as `Stage 2 did not run` or `Not run (Stage 1 failed)`. The status is distinct from a completed Stage 2 with `(none)` and reaches the foreman verbatim. The foreman already withholds approval when Stage 2 did not run. Tests cover tagged findings after a failed Stage 1, ordinary empty findings, and the rejection of skip statements on a Stage 1 pass, in block mode or in a cold-Claude return.
+
+### Blockers
+
+- [ambiguity] Which wording counts as an explicit Stage 2 skip? The implementation recognizes standalone not-run status statements, including both review examples, ordinary Markdown emphasis and an optional Stage 1 failure explanation. The carry charter supplies one canonical form. Incomplete prose and a skip combined with `(none)` still fail validation.
+
+### Red-First Evidence
+
+| AC | Command | Ran against | Pre-fix failure | Post-fix result |
+|---|---|---|---|---|
+| AC-6 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='explicit Stage 2' tests/run-task-code-review.test.ts` | `23bb41f` | The classifier returned false for the three explicit skip variants. The integration case parked after sending invalid prose first and the valid skip second, so synthesis never saw the skip. | Both cases passed. The anchored lens retries the prose once and the skip return reaches the foreman and the lens file unchanged. |
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | `tests/run-task-code-review.test.ts` pins provider dispatch, exact persisted outputs, task exclusion alongside changed docs, parallel failure priority, byte-budget fallback and resume-miss routing. Its validators exercise incomplete returns, normalized clean empties, placeholder gaps, tags and carry-mode status. The new test isolates explicit skips to failed Stage 1 in carry mode and checks a tagged finding in the same branch. The interactive fixture rejects incomplete prose, forwards the exact skip on retry, asserts the foreman approval guard and compares the persisted bytes. Both failed before this correction as recorded above. `tests/agent-backend.test.ts` covers stateless lens launch, prompt framing, metric rows and the other-phase resume fallback. `tests/run-task-prompts.test.ts` checks the input boundaries and the synthesis-only template. `tests/red-first-evidence-template.test.ts` checks preserved red-first rules, effective Self-Check and carry guidance in the bundled charter. `tests/pipeline-policy.test.ts`, `tests/sync-canon-templates.test.ts` and `tests/docs-refs-check.test.ts` pin the cold backend lists, internal charter names and the new review-artifact exemptions. Provider and recovery fixtures in `tests/run-task-safety-providers.test.ts`, `tests/run-task-safety-scaffold-push.test.ts` and `tests/recovery-hints.test.ts` check the synthesis, artifact fix-up and pre-flight reset paths. |
+| Restatement sweep | Searched for the retired lens names, foreman spawn and block wording, lens artifacts, metrics parity, interactive permissions, findings markers and skip statements including “Stage 2 did not run” and “Not run — Stage 1 failed”. The anchored carry charter and the operator guide now specify the skip form. The foreman and the two-stage decision in `docs/decisions.md` already describe the skipped-stage consequence. The cold charter is unaffected because it has no Stage 2. The protected QA documentation and dry-run skill restatements remain in the earlier Blockers. |
+| Sibling parity | Confirmed the skip path requires a failed Stage 1, a real gap, a changes-requested signal and carry mode. Stage 1 passes still require findings or a clean empty form. Block mode still rejects a present Stage 2 after a fail, and cold-Claude still requires its own tags or a clean approval with no findings. Codex and Gemini continue through their own result contracts. The cumulative branch uses the same prompt byte accounting for the Claude lenses and foreman, task-excluded full and delta cold-Claude diffs, and existing park, reviewer-blocked, verdict and bookkeeping recovery routes. |
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run lint` | Pass | Type-aware lint completed. |
+| `npm run type-check` | Pass | TypeScript completed. |
+| `npm test` | Pass | 2,762 passed, two skipped, zero failures. |
+| `npm run build` | Pass | Both bundles built. Only the orchestrator bundle changed. |
+| `npm run sync-templates:check` | Pass | All mirrors matched. |
+| `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
+| Focused validator, prompt and carry regression tests | Pass | Seven passed, including both tests in Red-First Evidence. |

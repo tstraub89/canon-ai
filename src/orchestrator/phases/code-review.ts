@@ -28,6 +28,8 @@ const TABLE_SEPARATOR = /^\|[\s:|-]+$/;
 const ANCHORED_FINDING_TAG = /^\[(?:correctness bug|risk\/guardrail|optional cleanup\/nit|spec gap)\]/i;
 const COLD_FINDING_TAG = /^\[(?:correctness bug|race condition|lifecycle issue|consistency gap|security risk|code quality|test integrity)\]/i;
 const EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applicable|no\s+(?:findings|gaps|issues)(?:\s+found)?)$/i;
+const LENS_LIST_MARKER = /^(?:[-*+•]|\d+[.)])(?:\s+|$)/;
+const STAGE_2_NOT_RUN = /^(?:stage\s+2\s+(?:did|was)\s+not\s+run|not\s+run)(?:\s*(?:\(\s*stage\s+1\s+failed\s*\)|[—–-]\s*stage\s+1\s+failed))?$/i;
 
 function readLensSections(text: string, marker: RegExp): Map<string, string[]> | null {
     const sections = new Map<string, string[]>();
@@ -49,13 +51,20 @@ function readLensSections(text: string, marker: RegExp): Map<string, string[]> |
 
 function lensFindingsState(lines: readonly string[] = [], category?: RegExp): 'listed' | 'none' | 'invalid' {
     const items = lines.map(line => line
-        .replace(/^(?:[-*+•]|\d+[.)])(?:\s+|$)/, '')
+        .replace(LENS_LIST_MARKER, '')
         .replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '')).filter(Boolean);
     if (items.length > 0 && items.every(item => EMPTY_LENS_ITEM.test(item))) return 'none';
     const hasFinding = items.some(item => category
         ? category.test(item)
         : /[\p{L}\p{N}]/u.test(item) && !EMPTY_LENS_ITEM.test(item));
     return hasFinding ? 'listed' : 'invalid';
+}
+
+function isStage2NotRun(lines: readonly string[]): boolean {
+    const statements = lines.filter(Boolean);
+    return statements.length === 1 && STAGE_2_NOT_RUN.test(statements[0]
+        .replace(LENS_LIST_MARKER, '')
+        .replace(/^[\s`*_]+|[\s`*_.!?…]+$/g, ''));
 }
 
 export function isValidAnchoredLensReturn(text: string, carryTestGaps: boolean): boolean {
@@ -74,8 +83,9 @@ export function isValidAnchoredLensReturn(text: string, carryTestGaps: boolean):
     if (!hasDataRow || !gaps || (signal !== 'approve' && signal !== 'changes_requested')) return false;
     const stage2 = sections.get('STAGE_2_FINDINGS');
     if (stage === 'pass') return lensFindingsState(stage2, ANCHORED_FINDING_TAG) !== 'invalid';
-    return stage === 'fail' && signal === 'changes_requested' && lensFindingsState(gaps) === 'listed' &&
-        (stage2 === undefined || (carryTestGaps && lensFindingsState(stage2, ANCHORED_FINDING_TAG) !== 'invalid'));
+    if (stage !== 'fail' || signal !== 'changes_requested' || lensFindingsState(gaps) !== 'listed') return false;
+    if (stage2 === undefined) return true;
+    return carryTestGaps && (isStage2NotRun(stage2) || lensFindingsState(stage2, ANCHORED_FINDING_TAG) !== 'invalid');
 }
 
 export function isValidColdLensReturn(text: string): boolean {
