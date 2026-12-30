@@ -25,7 +25,7 @@ canon init          # scaffold canon into the repo
 
 Codex CLI is needed for the default `mixed` provider and for `/canon-inline-review`. For Claude-only pipeline runs (`CANON_PROVIDER=claude`), `npm install -g @anthropic-ai/claude-code canon-ai` is enough. `/canon-inline-review` always runs `codex exec review`; without Codex, use Claude Code's built-in `/code-review` for inline work instead. For Gemini pipeline runs, install Claude Code and the Antigravity CLI (`agy`), then sign in once in an interactive `agy` session.
 
-Open Claude Code in `your-project` and run `/canon-init` to generate the `docs/` knowledge corpus, then:
+Open your coding agent in `your-project` and run `/canon-init` to generate the `docs/` knowledge corpus, then:
 
 ```bash
 canon task new my-first-feature "Short description"
@@ -154,7 +154,7 @@ cd your-project
 canon init
 ```
 
-`canon init` installs the canon task templates, Claude Code skills, the review sub-agents under `.claude/agents/`, the guard hook, and the pipeline-orchestrator doc in your project. Open Claude Code in your project directory and run `/canon-init` to start the interactive setup. The skill grills Claude on your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
+`canon init` installs the canon task templates, agent skills under `.agents/skills/` (mirrored under `.claude/skills/` for Claude Code), the review sub-agents under `.claude/agents/`, the guard hook, and the pipeline-orchestrator doc in your project. Open your coding agent in your project directory and run `/canon-init` to start the interactive setup. The skill explores your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
 
 ### Generate your agent files with the built-in `/init`
 
@@ -191,11 +191,11 @@ canon task new my-first-feature "Short description"
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your environment — it checks Node (24.x or 26.x; warns on other majors >= 24), git, and Claude Code versions, allowlist coverage, the `.canon/config.json` docs-freshness and code-review sections, and outside Gemini mode its Codex config section, that any local Claude settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon (see Discovery nudge below) alongside the installed templates, skills and `.canon/version`, plus the agy binary, the `agy` config section and the model catalog in Gemini mode, or Codex CLI presence, codex project trust, and the Linux Codex sandbox network check when `CANON_PROVIDER` is `mixed`, empty, or unset. Doctor checks that environment setting, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
+Run `canon doctor` after install to verify your environment. It checks Node and git, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the configured provider, not providers pinned on existing tasks, so mixed-pinned tasks still need Codex.
 
 ### Discovery nudge (recommended)
 
-If this repo uses canon, add the following to `CLAUDE.md`:
+Add the following to `AGENTS.md`. If `CLAUDE.md` is standalone (does not import `@AGENTS.md`), Claude Code never loads `AGENTS.md`, so add it to `CLAUDE.md` or make `CLAUDE.md` a one-line `@AGENTS.md` import:
 
 ```text
 This project uses canon, a spec-first multi-agent pipeline.
@@ -347,7 +347,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | Command | What it does |
 |---|---|
 | `canon init` | Install canon into the current repo. Refuses symlinks at destination files or parent directories; replace them with regular files/directories first. |
-| `canon doctor` | Verify environment and canon setup — Node (24.x or 26.x; warns on other majors >= 24), git, Claude Code (≥ 2.1.72), Codex CLI presence, codex project trust, and the Linux Codex sandbox network check (when `CANON_PROVIDER` is `mixed`, empty, or unset), agy, the `agy` config section and the model catalog (Gemini provider), recommended-permission coverage, guard-hook registration, the `.canon/config.json` docs-freshness and code-review sections and, outside Gemini mode, its Codex config section, that any local settings file is gitignored, and that `AGENTS.md` or `CLAUDE.md` mentions canon alongside the installed templates, skills and `.canon/version`. |
+| `canon doctor` | Verify environment and canon setup — Node, git, required agent CLIs, canon skills under `.agents/skills/` (and `.claude/skills/` mirrors when Claude settings apply), Claude settings and guard-hook checks only when the provider uses Claude Code or Claude settings files exist, project config, and that the instruction files each agent loads mention canon. |
 | `canon completion <shell>` | Print a completion script for bash, zsh, fish, or tcsh; see Shell completion. |
 | `canon task new <id> "Title" [--base <branch>]` | Scaffold a new task from templates |
 | `canon task status <id>` | Show full `status.json` detail for a task. |
@@ -526,7 +526,7 @@ Drop this into any repo and you have:
 
 ### Layer 2: The Bootstrap CLI
 
-`canon init` + `/canon-init` — installed as a Claude Code skill in your project. Grills Claude on your codebase and generates the initial knowledge corpus: codebase map, decisions surfaced from your existing conventions, patterns you're already using. The goal: collapse the "fill in your canon as you go" cold start into a single onboarding session.
+`canon init` + `/canon-init` — installed as an agent skill in `.agents/skills/`. Open your coding agent and run `/canon-init`. The skill explores your codebase and generates the initial knowledge corpus: codebase map, decisions surfaced from your existing conventions, patterns you're already using. The goal: collapse the "fill in your canon as you go" cold start into a single onboarding session.
 
 ## Current scope
 
@@ -540,7 +540,7 @@ Drop this into any repo and you have:
 - Agent rules and per-agent guidance delivered just-in-time via per-phase prompt templates (`src/orchestrator/prompts/templates/`) and the `/canon-*` skills; adopters generate their own `AGENTS.md` / `CLAUDE.md` with the built-in `/init`
 - `docs/` — knowledge corpus templates with detailed scaffolding
 - `.claude/hooks/canon-guard.mjs` — Claude Code guard hook (registration is recommend-only; canon never writes `.claude/settings.json`)
-- Claude Code skills installed by `canon init`: `/canon-init` (knowledge-corpus bootstrap), `/canon-spec` (new task authoring), `/canon-spec-review` (pre-flight a spec), `/canon-inline-review` (independent cross-review of below-pipeline work), `/canon-pipeline` (drive an existing task), `/canon-status` (in-flight task map), `/canon-changelog` (release notes for versioned projects), `/canon-sweep` (triage the lessons-learned buffer), `/canon-prune` (prune the permanent docs)
+- Agent skills installed by `canon init` under `.agents/skills/` (mirrored to `.claude/skills/` for Claude Code): `/canon-init` (knowledge-corpus bootstrap), `/canon-spec` (new task authoring), `/canon-spec-review` (pre-flight a spec), `/canon-inline-review` (independent cross-review of below-pipeline work), `/canon-pipeline` (drive an existing task), `/canon-status` (in-flight task map), `/canon-changelog` (release notes for versioned projects), `/canon-sweep` (triage the lessons-learned buffer), `/canon-prune` (prune the permanent docs)
 - Unit-test suite covering the policy module, orchestrator extractors, and validation parsers (`npm test`)
 
 🚧 **Stubbed with `TODO[canon]:` markers — fill in for your project:**

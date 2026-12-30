@@ -4,6 +4,8 @@ canon-ai is a TypeScript/Node CLI published as an npm package. It scaffolds a Cl
 
 This is canon-ai's shared project overview. It gives both agents the same starting picture; detailed operating rules arrive just in time through skills, prompt templates, and the docs below.
 
+Interactive operator sessions (any coding agent): read [docs/operator.md](docs/operator.md) for roles, workflow and conversational norms.
+
 ## Commands
 
 Node 24 or 26 (`engines`), TypeScript, ESM, built with `tsup`; unit tests use the Node native test runner with `tsx`.
@@ -27,37 +29,11 @@ Every string in `src/` that reaches an adopter at runtime — CLI output, error 
 
 Describe what to change rather than citing a canon-ai file the reader cannot open; write "the canon-ai README" so it can't read as the adopter's own; gate anything optional on its existence ("if the project keeps one"). Watch for predicates inherited from the project canon was extracted from — a doc-read condition like "if the task touches Pro features" is unmeetable in a repo with no such concept. The test is whether an adopter can *read* the string, so source comments are exempt — `tsup` strips them (the `// <path>` module separators left in `dist/` are esbuild's own and are never printed).
 
-## Roles
-
-| Agent | Primary Role | Writes | Reviews |
-|---|---|---|---|
-| Claude | Architect, code reviewer, QA | Specs, plans, code reviews, QA summaries | Code |
-| Codex (mixed mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
-| Gemini via agy (gemini mode) | Implementer, spec reviewer, cold code-review lens | Code, handoff reports | Specs |
-| Human | Product owner, final arbiter | Product decisions, priorities | Specs, previews, test plans |
-
-In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. See [Gemini settings](docs/pipeline-orchestrator.md#gemini-settings) for model defaults, configuration and permissions.
-
-In `claude` mode (`CANON_PROVIDER=claude`) every role runs on Claude Code, and code review uses two Claude lenses; see `docs/pipeline-orchestrator.md` §"Provider Selection".
-
-## Shared Norms
-
-- Cross-review: no agent reviews its own output. In mixed mode, Claude writes specs and Codex reviews them; Codex writes code and Claude reviews it. Gemini mode gives Gemini the same cross-review roles. In `claude` mode separate Claude sessions hold each side.
-- Communication: lead with the finding, surface real disagreement, and make risks and tradeoffs visible to the human. Tone is project taste; honest signal is canon discipline.
-
-## Workflow
-
-canon-ai runs a phase pipeline: `spec -> spec_review -> plan -> implement -> code_review -> qa -> human_review`.
-
-- Fast tier collapses spec and plan into one Claude session.
-- Full tier keeps spec, review, plan, implement, code review, and QA separate.
-- `canon task phase` and `canon task accept` manage task state; prefer them over hand-editing `status.json`.
-- `canon run` drives the pipeline, `canon watch` observes detached runs, and `canon stop` terminates them when needed.
 
 ## Conventions
 
 - Task artifacts live under `tasks/<id>/`; `tasks/<id>/notes.md` is the raw scratchpad and `docs/lessons-learned.md` is the promotion buffer.
-- Root canon-managed files are authoritative; `templates/` is a derived mirror. Edit the root copy, then run `npm run sync-templates` and verify with `npm run sync-templates:check`. `AGENTS.md` and `CLAUDE.md` are not part of the managed set; they have no `templates/` mirror and need no sync. Only files in `CANON_OWNED` are mirrors. The other `templates/docs/*.md` files (architecture, codebase-map, decisions, patterns, product-context, lessons-learned and the two logs) are hand-edited adopter scaffolds, independent of the root docs.
+- Root canon-managed files are authoritative; `templates/` is a derived mirror. For canon-managed skills, `.agents/skills/` is authoritative and `.claude/skills/canon-*` is a derived mirror too; edit `.agents/skills/`, never `.claude/skills/canon-*`. `npm run sync-templates` regenerates both mirrors. `AGENTS.md` and `CLAUDE.md` are not part of the managed set; they have no `templates/` mirror and need no sync. Only files in `CANON_OWNED` are mirrors. The other `templates/docs/*.md` files (architecture, codebase-map, decisions, patterns, product-context, lessons-learned and the two logs) are hand-edited adopter scaffolds, independent of the root docs.
 - Use worktrees for task isolation when canon creates them.
 - The managed set lives in `src/lib/canon-owned.ts` as `CANON_OWNED` and `DELIMITED`; add managed files there, not here.
 
@@ -73,6 +49,7 @@ canon-ai runs a phase pipeline: `spec -> spec_review -> plan -> implement -> cod
 
 ## Where to Go Deeper
 
+- `docs/operator.md` for roles, workflow, and interactive operator norms.
 - `docs/codebase-map.md` for file locations and entry points.
 - `docs/patterns.md` for implementation pitfalls and load-bearing patterns.
 - `docs/pipeline-orchestrator.md` for flags, env vars, reroute, worktrees, PR/ship, and recovery.
@@ -81,8 +58,3 @@ canon-ai runs a phase pipeline: `spec -> spec_review -> plan -> implement -> cod
 - `docs/decisions.md` for settled rules and architecture decisions.
 - `docs/lessons-learned.md` for distilled cross-task memory.
 - `docs/task-quality-log.md` for QA trends and task-quality signals.
-
-## Operational Notes
-
-- Append short raw observations to `tasks/<id>/notes.md` with a phase prefix.
-- Re-run `canon doctor` after install or when environment assumptions change.

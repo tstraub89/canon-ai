@@ -132,6 +132,7 @@ jobs:
           PATH="$SHIM_DIR" canon init
           test -d .canon/templates
           test -d .claude/skills
+          test -d .agents/skills
           PATH="$SHIM_DIR" canon doctor
           PATH="$SHIM_DIR" canon task new test-task "Test"
           test -f tasks/test-task/status.json

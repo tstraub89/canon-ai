@@ -7,7 +7,9 @@ effort: low
 
 # Pipeline Status
 
-```!
+At session start, run these shell commands and use their output:
+
+```sh
 echo "Branch:"
 git branch --show-current 2>/dev/null
 echo "Unpushed commits:"

@@ -152,19 +152,19 @@ function writeCanonVersion(cwd: string): void {
 //     console.log('\nUpdated package.json (devDependencies + scripts.canon)');
 // }
 
-function launchGrill(cwd: string, hasExistingAgentFiles: boolean): void {
-    const skillPath = join(cwd, '.claude', 'skills', 'canon-init', 'SKILL.md');
+export function launchGrill(cwd: string, hasExistingAgentFiles: boolean): void {
+    const skillPath = join(cwd, '.agents', 'skills', 'canon-init', 'SKILL.md');
 
     if (!existsSync(skillPath)) {
         console.log('(grill skill not installed — fill docs manually for now)');
         return;
     }
 
-    console.log('Grill skill installed at .claude/skills/canon-init/SKILL.md\n');
-    console.log('To fill your scaffold docs, open Claude Code in this directory and run:\n');
+    console.log('Grill skill installed at .agents/skills/canon-init/SKILL.md\n');
+    console.log('To fill your scaffold docs, open your coding agent in this directory and run:\n');
     console.log('  /canon-init\n');
-    console.log('Claude will read your codebase, confirm its inferences, and ask targeted');
-    console.log('questions to fill all docs in one pass.');
+    console.log('(or ask it to use the canon-init skill). The skill reads your codebase, confirms');
+    console.log('its inferences, and asks targeted questions to fill all docs in one pass.');
     if (hasExistingAgentFiles) {
         for (const line of existingAgentFilesNoticeLines()) console.log(line);
     }

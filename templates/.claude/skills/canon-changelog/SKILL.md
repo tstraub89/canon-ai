@@ -8,9 +8,11 @@ effort: medium
 
 # Changelog & Release
 
-Argument: **$ARGUMENTS** _(empty = auto-detect mode from branch + CHANGELOG state)_
+Argument: **the request or arguments supplied by the user** _(empty = auto-detect mode from branch + CHANGELOG state)_
 
-```!
+At session start, run these shell commands and use their output:
+
+```sh
 git branch --show-current
 git log --oneline -12
 ```
@@ -62,8 +64,8 @@ If `docs/decisions.md` has a "Versioning and release policy" entry, use it for a
 |---|---|---|
 | `main` (or the project's default branch) | no active unreleased block | **Fresh release** — draft a new dated section in the project's own heading style from tasks since the last release |
 | Active release/working branch | active unreleased block exists (any form) | **In-progress append** — add bullets under that block for tasks not yet represented |
-| Active release/working branch | active unreleased block exists, `$ARGUMENTS = "finalize"` | **Finalize** — set its header to a dated entry in the project's own heading style |
-| Any | `$ARGUMENTS` is a single task ID | **Single-task append** — one bullet under the active unreleased block from that task's done.md |
+| Active release/working branch | active unreleased block exists, `the request or arguments supplied by the user = "finalize"` | **Finalize** — set its header to a dated entry in the project's own heading style |
+| Any | `the request or arguments supplied by the user` is a single task ID | **Single-task append** — one bullet under the active unreleased block from that task's done.md |
 
 Confirm the detected mode before proceeding. If multiple modes seem plausible, ask.
 
@@ -142,7 +144,7 @@ Formatting rules:
 - Order within a section: most impactful first
 
 **Version bump** (if applicable to the mode):
-- `$ARGUMENTS` version → use it
+- `the request or arguments supplied by the user` version → use it
 - Otherwise: propose Patch (fixes + improvements only) or Minor (any new user-facing feature). Major bumps require explicit instruction.
 
 ---

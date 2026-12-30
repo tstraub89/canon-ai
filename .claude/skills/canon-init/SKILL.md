@@ -2,7 +2,7 @@
 name: canon-init
 description: Use right after running `canon init` on a fresh repo, or when canon's scaffold docs (`docs/product-context.md`, `docs/architecture.md`, `docs/codebase-map.md`, `docs/decisions.md`, `docs/patterns.md`) still contain `TODO[canon]` markers, `<placeholder>` text or "TBD" stubs. Triggers on "fill in the canon docs", "set up canon for this project", "go from scaffold to real content", or explicit `/canon-init` invocation. Run once per project lifecycle.
 argument-hint: ""
-allowed-tools: Read Glob Grep Write Edit Agent Bash(git add *) Bash(git status *) Bash(canon doctor*)
+allowed-tools: Read Glob Grep Write Edit Bash(git add *) Bash(git status *) Bash(canon doctor*)
 effort: high
 ---
 
@@ -25,7 +25,7 @@ Before doing anything else, check whether `AGENTS.md` or `CLAUDE.md` exists in t
 
 ## Phase 1 — Explore the codebase
 
-Delegate codebase exploration to an Explore sub-agent via the Agent tool. Prompt it to read and return:
+Delegate codebase exploration to a read-only subagent if your harness has one; otherwise read these files directly. Prompt it (or yourself) to read and return:
 
 - `package.json` (or equivalent build file): name, description, main dependencies, scripts
 - `README.md`: product description, setup summary
@@ -111,14 +111,16 @@ For the section-by-section breakdown of what goes in each doc — `docs/product-
 
 ---
 
-## Phase 5 — Set up Claude permissions and guard hook (optional)
+## Phase 5 — Claude Code permissions and guard hook (optional, Claude Code only)
+
+This phase applies only when the project uses Claude Code (the human runs Claude Code, or .claude/settings.json / .claude/settings.local.json exists). Otherwise skip it entirely, say so in one line, and go to Phase 6.
 
 By default, Claude Code prompts on every `git`, `gh`, `codex`, and `canon` subprocess. Canon ships with a recommended allowlist that eliminates the prompts.
 
-1. Run `canon doctor` and read the `.claude/settings.json` line under "Config". The detail tells you whether the recommended canon perms are present, partially present, or absent.
-2. If anything's missing, ask the project owner: *"Want me to add canon's recommended permission allowlist to `.claude/settings.json`? I'll preserve your existing entries."*
+1. Run `canon doctor` and read the .claude/settings.json line under "Config". If `canon doctor` shows no .claude/settings.json line, the Claude settings checks were skipped for this project; skip this phase. The detail tells you whether the recommended canon perms are present, partially present, or absent.
+2. If anything's missing, ask the project owner: *"Want me to add canon's recommended permission allowlist to .claude/settings.json? I'll preserve your existing entries."*
 3. If yes:
-   - Read `.claude/settings.json` if it exists (or start from `{}`).
+   - Read .claude/settings.json if it exists (or start from `{}`).
    - Merge canon's recommended entries into `permissions.allow` — the full block is below. Preserve all existing entries; only add what's missing.
 
      ```json
@@ -149,9 +151,9 @@ By default, Claude Code prompts on every `git`, `gh`, `codex`, and `canon` subpr
      The shell-tool entries are for pipeline composition (e.g. `cat foo.json | jq '.bar'`), not raw file reads — built-in Read/Glob/Grep stay preferred.
    - Write back with 2-space indentation.
 4. If no, skip — canon works without it; every `canon run` will just prompt per subprocess.
-5. Read the `.claude/hooks/canon-guard.mjs` line in `canon doctor`. If the hook is not registered for Bash, Edit, Write and MultiEdit, ask the project owner: *"Want me to add canon's guard hook to `.claude/settings.json`? I'll preserve your existing hook entries."*
+5. Read the `.claude/hooks/canon-guard.mjs` line in `canon doctor`. If the hook is not registered for Bash, Edit, Write and MultiEdit, ask the project owner: *"Want me to add canon's guard hook to .claude/settings.json? I'll preserve your existing hook entries."*
 6. If yes:
-   - Read `.claude/settings.json` if it exists (or start from `{}`).
+   - Read .claude/settings.json if it exists (or start from `{}`).
    - Merge this entry into `hooks.PreToolUse`, preserving existing entries and other hook keys such as `SessionStart`:
 
      ```json
@@ -176,13 +178,13 @@ By default, Claude Code prompts on every `git`, `gh`, `codex`, and `canon` subpr
    - Write back with 2-space indentation.
 7. If no, skip — registration is optional; canon still works without the guard hook.
 
-The allowlist is purely ergonomics: it reduces permission prompts. The guard hook makes canon refuse pipeline bypasses and points Claude at the command to use. The committed `.claude/settings.json` is project-level (shared with the team). Personal "full send" overrides belong in a gitignored `settings.local.json` beside it.
+The allowlist is purely ergonomics: it reduces permission prompts. The guard hook makes canon refuse pipeline bypasses and points Claude at the command to use. The committed .claude/settings.json is project-level (shared with the team). Personal "full send" overrides belong in a gitignored `settings.local.json` beside it.
 
 ---
 
 ## Phase 6 — Stage and summarize
 
-Stage all written docs (and `.claude/settings.json` if Phase 5 modified it):
+Stage all written docs (and .claude/settings.json if Phase 5 modified it):
 
 ```bash
 git add docs/ 2>/dev/null

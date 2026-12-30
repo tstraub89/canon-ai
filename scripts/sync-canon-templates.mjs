@@ -8,6 +8,10 @@ import { CANON_OWNED, DELIMITED } from '../src/lib/canon-owned.ts';
 
 export const WHOLESALE_SYNC = [...CANON_OWNED];
 export const DELIMITED_SYNC = DELIMITED;
+const AGENT_SKILL_MIRRORS = CANON_OWNED
+    .filter(relPath => relPath.startsWith('.agents/skills/canon-'))
+    .map(sourceRel => ({ sourceRel, mirrorRel: sourceRel.replace('.agents/skills/', '.claude/skills/') }));
+const DERIVED_SKILL_MIRRORS = new Set(AGENT_SKILL_MIRRORS.map(pair => pair.mirrorRel));
 
 const CANON_END = '<!-- canon:end -->';
 const CANON_START_RE = /<!-- canon:start[^>]* -->/;
@@ -201,7 +205,9 @@ function buildSyncPlan(repoRoot) {
     const errors = [];
 
     for (const relPath of WHOLESALE_SYNC) {
-        const sourcePath = join(repoRoot, relPath);
+        const agentMirror = AGENT_SKILL_MIRRORS.find(pair => pair.mirrorRel === relPath);
+        const canonicalRel = agentMirror?.sourceRel ?? relPath;
+        const sourcePath = join(repoRoot, canonicalRel);
         const targetPath = getTargetPath(repoRoot, relPath);
         const targetRel = getTemplatesRelPath(relPath);
 
@@ -214,7 +220,9 @@ function buildSyncPlan(repoRoot) {
             // (e.g., someone removes both `.canon/templates/notes.md`
             // and its mirror without updating CANON_OWNED) slipped past
             // the gate.
-            if (existsSync(targetPath)) {
+            if (agentMirror) {
+                errors.push(`[wholesale] canon-managed source ${canonicalRel} is missing (no source, no mirror — likely deleted without removing from CANON_OWNED)`);
+            } else if (existsSync(targetPath)) {
                 errors.push(`[wholesale] ${targetRel} exists but source ${relPath} is missing — cannot sync`);
             } else {
                 errors.push(`[wholesale] canon-managed source ${relPath} is missing (no source, no mirror — likely deleted without removing from CANON_OWNED)`);
@@ -238,10 +246,23 @@ function buildSyncPlan(repoRoot) {
 
         plan.push({
             kind: 'wholesale',
-            sourceRel: relPath,
+            sourceRel: canonicalRel,
             targetRel,
             nextContent: sourceContent,
         });
+    }
+
+    // Keep the Claude Code skill tree derived from the canonical .agents tree.
+    // Its template target is computed from the same canonical bytes in the
+    // wholesale loop above, so one apply pass converges both hops.
+    for (const { sourceRel, mirrorRel } of AGENT_SKILL_MIRRORS) {
+        const sourcePath = join(repoRoot, sourceRel);
+        const mirrorPath = join(repoRoot, mirrorRel);
+        if (!existsSync(sourcePath)) continue; // reported by the wholesale loop
+        const sourceContent = readFileSync(sourcePath, 'utf8');
+        if (!existsSync(mirrorPath) || readFileSync(mirrorPath, 'utf8') !== sourceContent) {
+            plan.push({ kind: 'skill-mirror', sourceRel, targetRel: mirrorRel, nextContent: sourceContent });
+        }
     }
 
     for (const relPath of DELIMITED_SYNC) {
@@ -323,6 +344,7 @@ function buildSyncPlan(repoRoot) {
     // skipped — the backtick-ref grammar is markdown-specific.
     for (const relPath of WHOLESALE_SYNC) {
         if (!relPath.endsWith('.md')) continue;
+        if (DERIVED_SKILL_MIRRORS.has(relPath)) continue;
         const sourcePath = join(repoRoot, relPath);
         if (!existsSync(sourcePath)) continue;
         const content = readFileSync(sourcePath, 'utf8');
@@ -371,6 +393,7 @@ function buildSyncPlan(repoRoot) {
 }
 
 function describePlanEntry(entry) {
+    if (entry.kind === 'skill-mirror') return `[mirror] ${entry.targetRel} differs from ${entry.sourceRel}`;
     if (entry.kind === 'wholesale') {
         return `[wholesale] ${entry.targetRel} differs from ${entry.sourceRel}`;
     }
@@ -441,7 +464,7 @@ export function main(argv = process.argv.slice(2)) {
             '',
             '  --apply   Sync root canon-managed content to templates/ (default).',
             '  --check   Report drift without writing files.',
-            '  --stage   Sync, then stage changed templates/ files with git add.',
+            '  --stage   Sync, then stage changed skill mirrors and templates/ files with git add.',
         ].join('\n'));
         return 0;
     }
