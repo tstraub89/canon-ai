@@ -1,15 +1,15 @@
 {
   "id": "exempt-node-modules-link-implement",
   "title": "Ignore canon's own node_modules link in implement checks",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-29",
-  "updated": "2026-12-29",
-  "branch": "",
+  "updated": "2026-12-30",
+  "branch": "task/exempt-node-modules-link-implement",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "3f3e3c9fba44723fc8a45e19c484558747776e58",
+    "orchestrator_commit": "9ed8651b2fb9ce8bcb0d45d13effbb1dd0a36da5",
     "canon_version": "3.26.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.353 (Claude Code)"
@@ -41,21 +41,25 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "sanctioned",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 2,
+      "changes_requested_total": 1,
+      "auto_block_count": 1,
+      "preflight_rejections_current_loop": 0,
+      "operator_accepted": true,
+      "operator_accepted_at": "2026-12-30",
+      "operator_accepted_sha": "7aab534696a23963f402588715199c87fb47d5c7"
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -69,16 +73,26 @@
       "phase": "spec_review",
       "iteration_count": 3,
       "reason": "Spec review hit 3 changes_requested iterations in a row (limit: 3). Pipeline auto-blocked before the next spec revision. Read the latest spec-review.md: if review is still converging (each round narrows on distinct, legitimate findings), raise the cap and continue — MAX_REVIEW_LOOPS=<n> canon run exempt-node-modules-link-implement. Only rescope if prior iterations no longer apply — run canon task reset-spec-review exempt-node-modules-link-implement to archive the prior review, clear the loop counters, and drop the stored Claude session. Resetting accepts the current spec as-is, so the next run enters `spec_review` without another spec revision. Raise the cap instead if you want the deferred spec revision to run before review. Resuming after raising the cap runs `spec` first — the deferred revision — then `spec_review` again."
+    },
+    {
+      "date": "2026-12-30",
+      "phase": "code_review",
+      "iteration_count": 0,
+      "reason": "Code review surfaced a spec_gap verdict for task(s): exempt-node-modules-link-implement. The implementation cannot resolve this — the root cause is in the spec. Recovery options (both operate on the full blocked bundle [exempt-node-modules-link-implement]):\n  FIX: add ## Amendment to tasks/exempt-node-modules-link-implement/spec.md, then: canon run exempt-node-modules-link-implement --reroute\n  BLESS: canon task accept exempt-node-modules-link-implement code_review --reason \"<why>\""
     }
   ],
   "sessions": {
-    "spec_reviewer": "01a2c423-8336-7c01-9e01-f3d3ee61a9b6"
+    "spec_reviewer": "01a2c423-8336-7c01-9e01-f3d3ee61a9b6",
+    "implementer": "01a2c435-6233-74d3-a083-3807614340fc",
+    "reviewer": "7f43358a-4148-487b-b7fc-d34a9941d1e9"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
   "provider": "mixed",
   "session_backends": {
-    "spec_reviewer": "codex"
+    "spec_reviewer": "codex",
+    "implementer": "codex",
+    "reviewer": "claude"
   }
 }
