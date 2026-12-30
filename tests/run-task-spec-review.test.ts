@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isValidSpecReviewLensReturn } from '../src/orchestrator/phases/spec-review.js';
-import { runNamedLens, runValidatedLens } from '../src/orchestrator/phases/code-review.js';
+import { readLensSections, runNamedLens, runValidatedLens } from '../src/orchestrator/phases/code-review.js';
 
 void test('spec lens validates shape, findings, signal, and duplicate markers', () => {
     const render = (shape: string, findings: string, signal: string): string =>
@@ -11,6 +11,14 @@ void test('spec lens validates shape, findings, signal, and duplicate markers', 
         [render('no concerns.', '(none)', 'approve'), true],
         [render('none', '1. [Blocking] issue', 'changes_requested'), true],
         [render('none', '- [nit] minor\ncontinuation', 'approve'), true],
+        [render('none', '- [blocking] task-a: problem\n  - Evidence: spec.md:4', 'changes_requested'), true],
+        [render('none', '- [nit] task-a: detail\n  - Evidence: spec.md:4', 'approve'), true],
+        [render('none', '- [nit] task-a: detail\n  - Evidence: [blocking] issue', 'approve'), false],
+        [render('none', '- [blocking] a\n  - Evidence: source\n- untagged item', 'changes_requested'), false],
+        ['SHAPE_CHECK: none\nFINDINGS:\n  - [nit] a\n    - evidence\n  - untagged item\nOVERALL_SIGNAL: approve', false],
+        [render('none', '- task-a: [blocking] problem', 'changes_requested'), false],
+        [render('none', '**task-a**\n- [blocking] problem', 'changes_requested'), false],
+        [render('none', '- [nit] task-a: detail\n\t- evidence', 'approve'), true],
         [render('none', '- [nit] a\n- Untagged: AC-2 cannot be implemented', 'approve'), false],
         [render('none', '- [nit] a\n- none', 'approve'), false],
         [render('none', '- none', 'approve'), true],
@@ -40,6 +48,13 @@ void test('spec lens validates shape, findings, signal, and duplicate markers', 
         ['```\n' + render('none', 'none', 'approve') + '\n```', true],
     ];
     for (const [input, expected] of cases) assert.equal(isValidSpecReviewLensReturn(input), expected, input);
+});
+
+void test('lens section reader preserves indentation only when requested', () => {
+    const text = 'FINDINGS:\n  - [nit] issue\n    - evidence\nOVERALL_SIGNAL: approve';
+    const marker = /^(FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
+    assert.deepEqual(readLensSections(text, marker)?.get('FINDINGS'), ['', '- [nit] issue', '- evidence']);
+    assert.deepEqual(readLensSections(text, marker, { preserveIndent: true })?.get('FINDINGS'), ['', '  - [nit] issue', '    - evidence']);
 });
 
 void test('shared lens helpers retain defaults and allow spec-review labels', async () => {

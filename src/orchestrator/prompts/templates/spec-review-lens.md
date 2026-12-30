@@ -11,4 +11,4 @@ FINDINGS: none
 OVERALL_SIGNAL: approve
 ```
 
-Replace no concerns with substantive shape concerns when present. Use [blocking] or [nit] at the start of each finding and give concrete evidence for each concern. Use FINDINGS: none when there are no findings. Approve only with no shape concern and no blocking finding; changes_requested requires a shape concern or a blocking finding.
+Replace no concerns with substantive shape concerns when present. Use one top-level item per finding, with [blocking] or [nit] at the start, and give concrete evidence for each concern. {{#isBundle}}For a bundle, put the tag first, then the task ID. {{/isBundle}}Use no headings between findings; evidence may be nested under its finding. Use FINDINGS: none when there are no findings. Approve only with no shape concern and no blocking finding; changes_requested requires a shape concern or a blocking finding.

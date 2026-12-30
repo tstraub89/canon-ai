@@ -7551,10 +7551,10 @@ var spec_review_reroute_default = "You are reviewing {{taskScope}} for {{project
 var spec_review_default = "You are reviewing {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks to review:\n{{{taskLines}}}\n\n{{#fullSendActive}}\n**Full-send mode active**: The human grilled {{author}} to resolve the decision tree but did not read this spec before pipeline execution, so your review is the primary rigor layer before implementation. The silence default, scope boundary, and verdict rules this prompt sets out still apply \u2014 don't manufacture findings. What full-send changes is *where you look*, not how much you flag: give extra attention to (1) missed cases the spec's ACs might overlook, (2) scope drift between the Decision section and the ACs, and (3) ambiguity in AC verification steps, since no human will catch a gap there before implementation.\n{{/fullSendActive}}\nGrounding rule: if a finding depends on code, a symbol, or a validation result, verify the current file or diff before you claim it exists. If you did not re-open it, do not infer it from memory.\n\n**Your objective: catch genuine blocking problems, precisely.** Read the spec as the implementer would: what would break, be ambiguous, or be missing? A spec with no blocking findings is a valid, expected result \u2014 approving a clean spec is not a shortfall in your review.\n\n**First, a strategic read of the spec itself \u2014 shape before implementability.** Ask:\n- Is the problem real? (Would doing nothing be fine? Is this a symptom of something else?)\n- For a bug or flake fix: does the stated evidence actually establish the targeted mechanism, at the rung its class requires? A deterministic mechanism (fixed inputs hit the same wrong branch every run) may be confirmed by a trace with the verified trigger values; a runtime-dependent mechanism (race, timing, environment/config interaction) requires executed confirmation \u2014 a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro (fault injection, forced race, targeted repro). A paper argument can rule out a wrong hypothesis but doesn't by itself verify a runtime-dependent cause. Blocking Shape Check concerns: no confirmation evidence at all, evidence below the mechanism class's required rung, or a missing red-first regression-test AC without the environment-bound-and-impractical escape. Each role owns a checkpoint: the spec author states the confirmed mechanism and its evidence in *Problem*; the reviewer ({{specReviewer}}) challenges whether that evidence establishes the root cause; the implementer runs the spec's red-first test against the pre-fix code (or, under the environment-bound-and-impractical escape, its named deterministic alternative) and reports the result in the handoff.\n- For a refactor: correctness audit \u2014 does the spec record, for each behavior it declares preserved, whether it is correct today and one outcome: correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk? A behavior confirmed correct needs only a one-line record. A missing audit is a Blocking Shape Check concern (requires a changes_requested verdict), matching the bug-fix evidence bullet above.\n- Is the framing right? (Does the spec solve the stated problem, or one adjacent to it?)\n- For a judgment call: A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it. If the spec makes a call that its *Judgment Calls* section does not list, apply this bar: Name the call, a defensible alternative the spec does not record, and the AC or behavior that would differ under it; if you cannot name all three, do not raise it. An unlisted call that meets this bar is a **Blocking** finding requiring `changes_requested`. A missing or empty *Judgment Calls* section alone is not a finding; the check still applies to an unlisted call when the section is absent.\n- Is there a materially simpler solution that changes the shape of the work?\n- Is the AC decomposition right? (Compound ACs, missing ACs, ACs solving symptoms not causes?)\n\n**Silence is the default \u2014 for this whole review, Shape Check and implementability alike.** Only write a finding where something is actually off; do not manufacture one to fill a section or satisfy an obligation. A real shape concern becomes the lead reason for a `changes_requested` verdict; write it under the Shape Check section in spec-review.md. If none, leave that section as \"no concerns\" and proceed.\n\nThen for each task, apply that same default while probing implementability: Can this be implemented as written? Are ACs testable and unambiguous? Are edge cases handled? Are there type safety gaps? Are there file/interaction dependencies {{author}} missed? Does this conflict with existing patterns in the codebase? An empty list here is a valid result, not a gap in your review.{{#isBundle}}\nAlso probe for cross-task conflicts or missing dependencies between tasks.{{/isBundle}}\n{{#combined}}\nReview plan.md for each task as well \u2014 flag if the approach is unsound.{{/combined}}\n\n**Scope boundary.** Pre-existing behavior the task's spec *explicitly excludes and verifies as unaffected* (for example, named in Non-Goals) is out of scope for this review \u2014 a nit at most, never blocking. This carve-out does not cover: a change the spec *should* make but omitted (a required caller, parser, migration, or test surface), a transitive effect of the change, or an internal contradiction between spec sections \u2014 those remain **blocking** implementability findings even though the affected code is pre-existing. The test is not \"can I reach this code\" \u2014 it's whether the spec named it out of scope and showed it stays unaffected.\n\n**Classify every finding before deciding your verdict:**\n- **Blocking**: would cause wrong behavior, a silent bug, or make an AC unimplementable as written. Requires `changes_requested`.\n- **Non-blocking (nit)**: an implementation detail {{implementer}} can resolve by reading the codebase (prop flow, state threading, naming); a minor ambiguity with an obvious default; a question the plan phase should address. Does NOT require `changes_requested`.\n- *Example*: an under-specification whose intended value the surrounding task context makes obvious (e.g. a field name implied by an adjacent example or existing convention) is a nit for the plan phase, not Blocking.\n\n**Verdict rules:**\n- `changes_requested` \u2014 one or more blocking findings. Spec must be revised before the plan phase.\n- `approved_with_nits` \u2014 no blocking findings, but non-blocking nits worth passing forward. **Loop exits immediately.** Nits are written to spec-review.md and the plan phase picks them up.\n- `approved` \u2014 no findings worth noting.\n\n**Batch related nits.** If you have multiple non-blocking observations, include them all in one `approved_with_nits` verdict rather than raising one per round.\n\n{{{crossReviewRule}}}\n\nIf you encounter surprising codebase behavior, append to tasks/<id>/notes.md (prefix: [spec_review]).\n\nFor each task, write tasks/<id>/spec-review.md using the template. Set your verdict: approved, approved_with_nits, or changes_requested.\n\nWhen done, run (one per task with actual verdict):\n{{{phaseCommands}}}\n";
 
 // src/orchestrator/prompts/templates/spec-review-lens.md
-var spec_review_lens_default = "You are {{label}}, an independent read-only spec-review lens. Do not write any file, run phase commands, spawn sub-agents, or run review skills or other reviewers. Inspect the specs and relevant code, and return only your structured assessment.\n\n{{{reviewBody}}}\n\n{{{crossReview}}}\n\nReturn exactly these sections. Shape concerns and blocking findings require changes_requested. A nit alone does not.\n```text\nSHAPE_CHECK: no concerns\nFINDINGS: none\nOVERALL_SIGNAL: approve\n```\n\nReplace no concerns with substantive shape concerns when present. Use [blocking] or [nit] at the start of each finding and give concrete evidence for each concern. Use FINDINGS: none when there are no findings. Approve only with no shape concern and no blocking finding; changes_requested requires a shape concern or a blocking finding.\n";
+var spec_review_lens_default = "You are {{label}}, an independent read-only spec-review lens. Do not write any file, run phase commands, spawn sub-agents, or run review skills or other reviewers. Inspect the specs and relevant code, and return only your structured assessment.\n\n{{{reviewBody}}}\n\n{{{crossReview}}}\n\nReturn exactly these sections. Shape concerns and blocking findings require changes_requested. A nit alone does not.\n```text\nSHAPE_CHECK: no concerns\nFINDINGS: none\nOVERALL_SIGNAL: approve\n```\n\nReplace no concerns with substantive shape concerns when present. Use one top-level item per finding, with [blocking] or [nit] at the start, and give concrete evidence for each concern. {{#isBundle}}For a bundle, put the tag first, then the task ID. {{/isBundle}}Use no headings between findings; evidence may be nested under its finding. Use FINDINGS: none when there are no findings. Approve only with no shape concern and no blocking finding; changes_requested requires a shape concern or a blocking finding.\n";
 
 // src/orchestrator/prompts/templates/spec-review-foreman.md
-var spec_review_foreman_default = "{{^isReroute}}This is Round {{round}}. {{/isReroute}}{{#isReroute}}This is an amendment synthesis pass. {{/isReroute}}You are the spec-review synthesis foreman. The orchestrator has already run independent lenses. Do not run reviewers, review skills, or sub-agents. Verify findings against the current spec and code, deduplicate them, and make your own verdict. A verified finding stands even if another lens approved.\n\n{{#followUp}}\nThe spec was revised after the previous round, and each lens reviewed the current spec fresh. If your context is cold, re-read the current spec.md and spec-review.md.\n{{/followUp}}\n\n## Lens Findings\n\nBefore adjudicating, read every named evidence file in full when findings are provided by path. Verify that each has SHAPE_CHECK, FINDINGS, and OVERALL_SIGNAL sections; an empty read is not a clean return.\n\n{{{evidence}}}\n\n{{{crossReview}}}\n\n## Foreman Protocol\n\n{{{reviewBody}}}\n";
+var spec_review_foreman_default = "{{^isReroute}}This is Round {{round}}. {{/isReroute}}{{#isReroute}}This is an amendment synthesis pass. {{/isReroute}}You are the spec-review synthesis foreman. The orchestrator has already run independent lenses. Do not run reviewers, review skills, or sub-agents. Verify findings against the current spec and code, deduplicate them, and make your own verdict. A verified finding stands even if another lens approved.\n\n{{#followUp}}\nThe spec was revised after the previous round, and each lens reviewed the current spec fresh. Re-read the current spec.md and spec-review.md.\n{{/followUp}}\n\n## Lens Findings\n\nBefore adjudicating, read every named evidence file in full when findings are provided by path. Verify that each has SHAPE_CHECK, FINDINGS, and OVERALL_SIGNAL sections; an empty read is not a clean return.\n\n{{{evidence}}}\n\n{{{crossReview}}}\n\n## Foreman Protocol\n\n{{{reviewBody}}}\n";
 
 // src/orchestrator/prompts/index.ts
 var TEMPLATES = {
@@ -7808,7 +7808,7 @@ function multiSlotSpecCrossReviewRule(roles) {
 }
 function promptSpecReviewLens(state, options) {
   const reviewBody = promptSpecReview(state, options.backend, CLAUDE_STARTUP).split("If you encounter surprising codebase behavior")[0].split("For each task, append a new amendment-review section")[0].split("**Verdict rules")[0].replace("write it under the Shape Check section in spec-review.md", "report it under SHAPE_CHECK").replace(/^\*\*Cross-review rule\*\*.*$/gm, "").replace(/For each task, write tasks\/<id>\/spec-review\.md[\s\S]*/, "");
-  return render3("spec-review-lens.md", { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)) });
+  return render3("spec-review-lens.md", { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)), isBundle: state.tasks.length > 1 });
 }
 function promptSpecReviewForeman(state, lenses, mode, _options) {
   const crossReview = multiSlotSpecCrossReviewRule(rolesOf(state));
@@ -7824,7 +7824,7 @@ ${headings}
 
 ${reviewBody}`;
   }
-  return render3("spec-review-foreman.md", { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: !_options.isReroute && round > 1 });
+  return render3("spec-review-foreman.md", { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: round > 1 });
 }
 function promptPlan(state) {
   const { tasks } = state;
@@ -9222,7 +9222,7 @@ var COLD_FINDING_TAG = /^\[(?:correctness bug|race condition|lifecycle issue|con
 var EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applicable|no\s+(?:findings|gaps|issues)(?:\s+found)?)$/i;
 var LENS_LIST_MARKER = /^(?:[-*+•]|\d+[.)])(?:\s+|$)/;
 var STAGE_2_NOT_RUN = /^(?:stage\s+2\s+(?:did|was)\s+not\s+run|not\s+run)(?:\s*(?:\(\s*stage\s+1\s+failed\s*\)|[—–-]\s*stage\s+1\s+failed))?$/i;
-function readLensSections(text, marker) {
+function readLensSections(text, marker, options = {}) {
   const sections = /* @__PURE__ */ new Map();
   let section;
   for (const raw of text.split(/\r?\n/)) {
@@ -9234,7 +9234,7 @@ function readLensSections(text, marker) {
       section = [match[2]];
       sections.set(match[1], section);
     } else {
-      section?.push(line);
+      section?.push(options.preserveIndent ? raw.trimEnd() : line);
     }
   }
   return sections;
@@ -10345,11 +10345,11 @@ import fs25 from "fs";
 import path23 from "path";
 var SPEC_LENS_MARKER = /^(SHAPE_CHECK|FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
 function isValidSpecReviewLensReturn(text) {
-  const sections = readLensSections(text, SPEC_LENS_MARKER);
+  const sections = readLensSections(text, SPEC_LENS_MARKER, { preserveIndent: true });
   if (!sections) return false;
   const signal = sections.get("OVERALL_SIGNAL")?.[0]?.toLowerCase();
   if (signal !== "approve" && signal !== "changes_requested") return false;
-  const items = (key) => (sections.get(key) ?? []).map((line) => line.replace(LENS_LIST_MARKER, "").replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, "")).filter(Boolean);
+  const items = (key) => (sections.get(key) ?? []).map((line) => line.trim().replace(LENS_LIST_MARKER, "").replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, "")).filter(Boolean);
   const empty = (item) => EMPTY_LENS_ITEM.test(item) || /^no\s+concerns$/i.test(item);
   const shape = items("SHAPE_CHECK");
   const findings = items("FINDINGS");
@@ -10357,18 +10357,22 @@ function isValidSpecReviewLensReturn(text) {
   const shapeConcern = shape.some((item) => !empty(item));
   if (findings.every(empty)) return signal === "approve" ? !shapeConcern : shapeConcern;
   let inTaggedItem = false;
+  let parentIndent = 0;
   let blocking = false;
   let mentionsBlocking = false;
   for (const line of sections.get("FINDINGS") ?? []) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const isListItem = LENS_LIST_MARKER.test(trimmed);
+    const indent = (line.match(/^[ \t]*/)?.[0] ?? "").replace(/\t/g, "    ").length;
+    const nested = inTaggedItem && isListItem && indent > parentIndent;
     const item = trimmed.replace(LENS_LIST_MARKER, "").replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, "");
     if (!item) continue;
     const tag = /^\[(blocking|nit)\]/i.exec(item);
-    if (isListItem || tag || !inTaggedItem) {
+    if (!nested && (isListItem || tag || !inTaggedItem)) {
       if (!tag) return false;
       inTaggedItem = tag !== null;
+      parentIndent = indent;
       if (tag?.[1].toLowerCase() === "blocking") blocking = true;
     }
     if (/\[blocking\]/i.test(item)) mentionsBlocking = true;

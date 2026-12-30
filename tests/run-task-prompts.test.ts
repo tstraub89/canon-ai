@@ -1928,6 +1928,8 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     const firstAmendment = promptSpecReviewForeman({ ...makeState(first), roles }, evidence, 'inline', { isReroute: true, fullSendActive: false });
     assert.doesNotMatch(firstAmendment, /This is Round \d/);
     assert.match(firstAmendment, /`first`: `## Amendment Review`/);
+    assert.match(firstAmendment, /re-read the current spec\.md and spec-review\.md/i);
+    assert.doesNotMatch(firstAmendment, /If your context is cold/i);
     const rule = promptSpecReview(state).split('\n').find(line => line.startsWith('- For a judgment call:'))!;
     assert.ok(lens.includes(rule));
     assert.ok(foreman.includes(rule));
@@ -1944,6 +1946,9 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     exempt.status.phases.implement = { ...exempt.status.phases.implement!, reroute_exempt: true } as typeof exempt.status.phases.implement;
     const bundle = { ...state, tasks: [second, exempt], isBundle: true };
     const bundlePrompt = promptSpecReviewForeman(bundle, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    const bundleLens = promptSpecReviewLens(bundle, { backend: 'claude', isReroute: true, fullSendActive: false });
+    assert.match(bundleLens, /tag first, then the task ID/i);
+    assert.match(bundleLens, /no headings between findings/i);
     assert.doesNotMatch(bundlePrompt, /This is Round \d/);
     assert.match(bundlePrompt, /`second`: `## Amendment Review Round 2`/);
     assert.doesNotMatch(bundlePrompt, /`exempt`: `## Amendment Review/);
@@ -1954,4 +1959,6 @@ void test('multi-slot spec prompts preserve review framing and ordered evidence'
     const follow = promptSpecReviewForeman({ ...state, tasks: [followTask] }, evidence, 'inline', opts);
     assert.match(follow, /This is Round 2/);
     assert.match(follow, /each lens reviewed the current spec fresh/);
+    assert.match(follow, /re-read the current spec\.md and spec-review\.md/i);
+    assert.doesNotMatch(follow, /If your context is cold/i);
 });

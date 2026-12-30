@@ -21,11 +21,11 @@ import { readLensSections, EMPTY_LENS_ITEM, LENS_LIST_MARKER, CODE_REVIEW_PROMPT
 const SPEC_LENS_MARKER = /^(SHAPE_CHECK|FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
 
 export function isValidSpecReviewLensReturn(text: string): boolean {
-    const sections = readLensSections(text, SPEC_LENS_MARKER);
+    const sections = readLensSections(text, SPEC_LENS_MARKER, { preserveIndent: true });
     if (!sections) return false;
     const signal = sections.get('OVERALL_SIGNAL')?.[0]?.toLowerCase();
     if (signal !== 'approve' && signal !== 'changes_requested') return false;
-    const items = (key: string): string[] => (sections.get(key) ?? []).map(line => line
+    const items = (key: string): string[] => (sections.get(key) ?? []).map(line => line.trim()
         .replace(LENS_LIST_MARKER, '')
         .replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '')).filter(Boolean);
     const empty = (item: string): boolean => EMPTY_LENS_ITEM.test(item) || /^no\s+concerns$/i.test(item);
@@ -35,18 +35,22 @@ export function isValidSpecReviewLensReturn(text: string): boolean {
     const shapeConcern = shape.some(item => !empty(item));
     if (findings.every(empty)) return signal === 'approve' ? !shapeConcern : shapeConcern;
     let inTaggedItem = false;
+    let parentIndent = 0;
     let blocking = false;
     let mentionsBlocking = false;
     for (const line of sections.get('FINDINGS') ?? []) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         const isListItem = LENS_LIST_MARKER.test(trimmed);
+        const indent = (line.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
+        const nested = inTaggedItem && isListItem && indent > parentIndent;
         const item = trimmed.replace(LENS_LIST_MARKER, '').replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '');
         if (!item) continue;
         const tag = /^\[(blocking|nit)\]/i.exec(item);
-        if (isListItem || tag || !inTaggedItem) {
+        if (!nested && (isListItem || tag || !inTaggedItem)) {
             if (!tag) return false;
             inTaggedItem = tag !== null;
+            parentIndent = indent;
             if (tag?.[1].toLowerCase() === 'blocking') blocking = true;
         }
         if (/\[blocking\]/i.test(item)) mentionsBlocking = true;

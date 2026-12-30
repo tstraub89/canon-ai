@@ -30,7 +30,7 @@ export const EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applic
 export const LENS_LIST_MARKER = /^(?:[-*+•]|\d+[.)])(?:\s+|$)/;
 const STAGE_2_NOT_RUN = /^(?:stage\s+2\s+(?:did|was)\s+not\s+run|not\s+run)(?:\s*(?:\(\s*stage\s+1\s+failed\s*\)|[—–-]\s*stage\s+1\s+failed))?$/i;
 
-export function readLensSections(text: string, marker: RegExp): Map<string, string[]> | null {
+export function readLensSections(text: string, marker: RegExp, options: { preserveIndent?: boolean } = {}): Map<string, string[]> | null {
     const sections = new Map<string, string[]>();
     let section: string[] | undefined;
     for (const raw of text.split(/\r?\n/)) {
@@ -42,7 +42,7 @@ export function readLensSections(text: string, marker: RegExp): Map<string, stri
             section = [match[2]];
             sections.set(match[1], section);
         } else {
-            section?.push(line);
+            section?.push(options.preserveIndent ? raw.trimEnd() : line);
         }
     }
     return sections;

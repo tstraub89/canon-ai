@@ -334,7 +334,7 @@ export function promptSpecReviewLens(state: PipelineState, options: { backend: A
         .replace('write it under the Shape Check section in spec-review.md', 'report it under SHAPE_CHECK')
         .replace(/^\*\*Cross-review rule\*\*.*$/gm, '')
         .replace(/For each task, write tasks\/<id>\/spec-review\.md[\s\S]*/, '');
-    return render('spec-review-lens.md', { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)) });
+    return render('spec-review-lens.md', { label: specLensLabel(options.backend), reviewBody, crossReview: multiSlotSpecCrossReviewRule(rolesOf(state)), isBundle: state.tasks.length > 1 });
 }
 
 export function promptSpecReviewForeman(state: PipelineState, lenses: readonly SpecLensInput[], mode: 'inline' | 'by_path', _options: { isReroute: boolean; fullSendActive: boolean }): string {
@@ -348,7 +348,7 @@ export function promptSpecReviewForeman(state: PipelineState, lenses: readonly S
         reviewBody = reviewBody.replace('For each task, append a new amendment-review section', `For each non-exempt task, append a new amendment-review section`);
         reviewBody = `Use these required headings for the non-exempt tasks only:\n${headings}\n\n${reviewBody}`;
     }
-    return render('spec-review-foreman.md', { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: !_options.isReroute && round > 1 });
+    return render('spec-review-foreman.md', { reviewBody, crossReview, evidence, round, isReroute: _options.isReroute, followUp: round > 1 });
 }
 
 export function promptPlan(state: PipelineState): string {
