@@ -788,6 +788,13 @@ export function gitIn(cwd: string, ...args: string[]): void {
     execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
+export function assertPorcelainShows(cwd: string, ...expected: string[]): void {
+    const status = execFileSync('git', ['status', '--porcelain=v1', '-uall'], { cwd, encoding: 'utf8' });
+    for (const line of expected) {
+        assert.ok(status.split('\n').includes(line), `Expected "${line}" in git status:\n${status}`);
+    }
+}
+
 export function makeGitFixture(dir: string): { localDir: string; originDir: string } {
     const originDir = path.join(dir, 'origin.git');
     const localDir = path.join(dir, 'local');
@@ -1533,18 +1540,19 @@ export function runCommitQaArtifactsInline(taskId: string, cwd: string): { statu
     ].join('\n'), childEnvWithoutTasksOverride(), cwd);
 }
 
-export function runAutoCommitCodeInline(taskId: string, cwd: string): { status: number | null; stderr: string; stdout: string } {
+export function runAutoCommitCodeInline(taskId: string, cwd: string, env: NodeJS.ProcessEnv = {}): { status: number | null; stderr: string; stdout: string } {
     return runNodeInline([
         `import(${JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href)})`,
         `.then(m => { m.autoCommitCode([${JSON.stringify(taskId)}], ${JSON.stringify(cwd)}); })`,
         '.catch(err => { console.error(err); process.exit(1); });',
-    ].join('\n'), childEnvWithoutTasksOverride(), cwd);
+    ].join('\n'), { ...childEnvWithoutTasksOverride(), ...env }, cwd);
 }
 
-export function runReviewEntryRetryInline(taskId: string, cwd: string): { status: number | null; stderr: string; stdout: string } {
+export function runReviewEntryRetryInline(taskId: string, cwd: string, reportResult = false): { status: number | null; stderr: string; stdout: string } {
     return runNodeInline([
         `import(${JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href)})`,
         `.then(m => m.retryImplementAutoCommitAtReviewEntry([${JSON.stringify(taskId)}], ${JSON.stringify(cwd)}))`,
+        reportResult ? '.then(result => console.log(String(result)))' : '',
         '.catch(err => { console.error(err); process.exit(1); });',
     ].join('\n'), { ...childEnvWithoutTasksOverride(), CANON_TASKS_DIR_OVERRIDE: path.join(cwd, 'tasks') }, cwd);
 }
@@ -1570,7 +1578,7 @@ export function runIsExemptNodeModulesEntryInline(
     cwd: string,
 ): { status: number | null; stderr: string; stdout: string } {
     return runNodeInline([
-        `import(${JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href)})`,
+        `import(${JSON.stringify(pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/worktree.ts')).href)})`,
         `.then(m => { console.log(String(m.isExemptNodeModulesEntry(${JSON.stringify(entry)}, ${JSON.stringify(cwd)}))); })`,
         `.catch(err => { console.error(err); process.exit(1); });`,
     ].join('\n'), childEnvWithoutTasksOverride(), cwd);
@@ -1782,6 +1790,11 @@ export function parityTask(status: StatusJson): TaskContext {
 export const implementGateSeedFile = 'initial-fixture.txt';
 export const implementGateBranch = 'task/change-gate';
 
+export const aliasedWorkspaceNodeModules = {
+    workspaces: ['packages/a', 'packages/b'],
+    alias: { from: 'packages/a', to: 'packages/b' },
+};
+
 export const PLAN_LIMIT = 'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 2:29 AM.';
 export const OUT_OF_CREDITS = 'Your workspace is out of credits. Add credits to continue.';
 export const SPEND_CAP = 'You hit your spend cap set in your workspace. Increase your spend cap to continue.';
@@ -1792,7 +1805,12 @@ export function codexLimitEvents(message = PLAN_LIMIT): object[] {
     return [{ type: 'error', message }, { type: 'turn.failed', error: { message } }];
 }
 
-export function makeImplementGateFixture(dir: string, ids = ['change-gate'], mode: boolean | 'bootstrap' = false) {
+export function makeImplementGateFixture(
+    dir: string,
+    ids = ['change-gate'],
+    mode: boolean | 'bootstrap' = false,
+    options: { nodeModules?: { workspaces: readonly string[]; alias?: { from: string; to: string } } } = {},
+) {
     const { localDir } = makeGitFixture(dir);
     const worktree = mode !== false;
     const worktreesRoot = path.join(dir, 'worktrees');
@@ -1812,10 +1830,41 @@ export function makeImplementGateFixture(dir: string, ids = ['change-gate'], mod
         writeAffectedFilesSpec(rootTasks, id, ['`' + implementGateSeedFile + '`']);
         fs.appendFileSync(path.join(rootTasks, id, 'spec.md'), '\n## Validation Required\n\n- [x] lint\n');
     }
+    const linkPaths: string[] = [];
+    const alias = options.nodeModules?.alias;
+    if (options.nodeModules) {
+        assert.equal(mode, true);
+        fs.writeFileSync(path.join(localDir, '.gitignore'), 'node_modules/\n');
+        const { workspaces } = options.nodeModules;
+        fs.writeFileSync(path.join(localDir, 'package.json'), JSON.stringify({ name: 'fixture', workspaces }));
+        gitIn(localDir, 'add', '.gitignore', 'package.json');
+        for (const workspace of workspaces) {
+            fs.mkdirSync(path.join(localDir, workspace), { recursive: true });
+            const manifest = `${workspace}/package.json`;
+            fs.writeFileSync(path.join(localDir, manifest), JSON.stringify({ name: path.basename(workspace) }));
+            gitIn(localDir, 'add', manifest);
+        }
+        const installedWorkspaces = workspaces.filter(workspace => workspace !== alias?.from);
+        linkPaths.push('node_modules', ...installedWorkspaces.map(workspace => `${workspace}/node_modules`));
+        for (const link of linkPaths) fs.mkdirSync(path.join(localDir, link));
+    }
     if (worktree) {
         gitIn(localDir, 'add', 'tasks');
         gitIn(localDir, 'commit', '-m', 'add scaffold');
         if (mode === true) gitIn(localDir, 'worktree', 'add', '-b', implementGateBranch, activeCwd);
+    }
+    if (alias) {
+        // Give the task checkout a tracked alias while main retains both workspace directories.
+        const from = path.join(activeCwd, alias.from);
+        const to = path.join(activeCwd, alias.to);
+        fs.renameSync(from, path.join(dir, 'original-workspace'));
+        fs.symlinkSync(path.relative(path.dirname(from), to), from, 'dir');
+        gitIn(activeCwd, 'add', '-A', '--', alias.from);
+        gitIn(activeCwd, 'commit', '-m', 'alias workspace to installed sibling');
+    }
+    if (linkPaths.length > 0) {
+        for (const link of linkPaths) fs.symlinkSync(path.join(localDir, link), path.join(activeCwd, link), 'dir');
+        assertPorcelainShows(activeCwd, ...linkPaths.map(link => `?? ${link}`));
     }
     const env = {
         ...process.env,
@@ -1876,7 +1925,7 @@ export function makeImplementGateFixture(dir: string, ids = ['change-gate'], mod
         writeAffectedFilesSpec(tasksRoot, id, paths.map(file => '`' + file + '`'));
     const argv = () => readAgentInvocations(argvLog)
         .map(line => JSON.parse(line) as { agent: string; argv: string[] });
-    return { ids, localDir, activeCwd, tasksRoot, rootTasks, env, status, main, script, agentLog, phase, edit, save, reroute, spec, argv };
+    return { ids, localDir, activeCwd, tasksRoot, rootTasks, env, linkPaths, status, main, script, agentLog, phase, edit, save, reroute, spec, argv };
 }
 
 function fixtureSourceUrl(file: string): string {

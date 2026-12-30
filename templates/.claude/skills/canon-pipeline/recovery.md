@@ -32,10 +32,12 @@ A headless re-run resumes the stored implement or spec review Codex session; an 
 
 ## Implement changed no Affected Files (auto-block)
 
-After an implement session, canon requires a change to at least one Affected File: for each gated task on a first pass, or for any one gated task on a reroute. Telemetry and the run's own `tasks/<id>/` files don't count, and a task that lists only those is exempt. Otherwise it blocks `implement` for every task in the run, exits `2` and clears the implementer sessions. Read the newest `escalations[]` entry and each `handoff.md` Blockers section.
+After an implement session, canon requires a change to at least one Affected File: for each gated task on a first pass, or for any one gated task on a reroute. Telemetry and the run's own `tasks/<id>/` files don't count, and a task that lists only those is exempt. Canon’s verified `node_modules` links also do not count as changes and need no cleanup before implement accept. When the run falls short of that requirement, canon blocks `implement` for every task in the run, exits `2` and clears the implementer sessions. Read the newest `escalations[]` entry and each `handoff.md` Blockers section.
 
 - **The work is still needed:** fix the cause, then run the printed `canon run <ids>` command for a fresh session. It adds `--force` when a manifest problem or a delicate full-send task requires it.
 - **No change is correct:** a human decides. Fill in `handoff.md`, commit or discard uncommitted files outside the ignored paths, then run the printed `canon task accept <ids> implement` command. It needs `--force` if a task has no `base_branch` or the committed branch diff is empty or unreadable.
+
+If auto-commit stops on a listed dependency link, remove the link from the Changes table in `handoff.md`, including any iteration table that lists it. Then run canon again. The exception is removing a link that git already tracks: commit the removal and the task’s other changes by hand, keep the row only if the base branch has the link, then run `canon task accept <ids> implement` with every task in the run.
 
 See "Implement change gate" in `docs/pipeline-orchestrator.md`.
 

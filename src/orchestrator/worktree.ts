@@ -4,6 +4,7 @@ import path from 'node:path';
 import { info, warn, die } from './cli.js';
 import { REPO_ROOT, WORKTREES_ROOT } from './env.js';
 import { git, gitSafe } from './git.js';
+import type { PorcelainEntry } from './git.js';
 import { readStatus } from './state.js';
 
 export const PIPELINE_TELEMETRY_FILES = [
@@ -282,6 +283,100 @@ export function probeNodeModulesEntry(
     const expectedTarget = realpathOrNull(expectedTargetPath);
     const verdict = classifyNodeModulesLinkFromData({ lstatKind, resolvedTarget, expectedTarget });
     return { verdict, lstatKind, resolvedTarget };
+}
+
+// Porcelain paths arrive decoded from parsePorcelainEntries; only Unicode
+// normalization remains so NFD and NFC spellings compare equal.
+export function normalizeGitPath(filePath: string): string {
+    return filePath.normalize('NFC');
+}
+
+function matchesPorcelainPath(actual: string, expected: string): boolean {
+    return normalizeGitPath(actual) === expected.normalize('NFC');
+}
+
+export function untrackedPorcelainPath(entry: PorcelainEntry): string | null {
+    if (entry.indexStatus !== '?' || entry.worktreeStatus !== '?') return null;
+    return entry.paths.length === 1 ? entry.paths[0] : null;
+}
+
+export function isNodeModulesEntryPath(filePath: string): boolean {
+    const segments = normalizeGitPath(filePath).split('/');
+    return segments[segments.length - 1] === 'node_modules';
+}
+
+export function workspaceDirsForNodeModulesEntries(
+    entries: readonly PorcelainEntry[],
+    options: { emitWarnings?: boolean } = {},
+): string[] {
+    const hasWorkspaceCandidate = entries.some(entry => {
+        const entryPath = untrackedPorcelainPath(entry);
+        return entryPath !== null && !matchesPorcelainPath(entryPath, 'node_modules') &&
+            isNodeModulesEntryPath(entryPath);
+    });
+    return hasWorkspaceCandidate ? resolveWorkspaceDirs(REPO_ROOT, options) : [];
+}
+
+export function exemptNodeModulesPath(
+    entry: PorcelainEntry,
+    cwd: string,
+    resolvedWorkspaceDirs?: readonly string[],
+): string | null {
+    // Untracked-only: a staged node_modules (e.g. `git add -f`) is a deliberate
+    // departure from canon's own untracked worktree symlink and must still hit
+    // the normal staged-files safety checks, not be waved through as clean.
+    const entryPath = untrackedPorcelainPath(entry);
+    if (entryPath === null) return null;
+    if (matchesPorcelainPath(entryPath, 'node_modules')) {
+        return probeNodeModulesEntry(
+            path.join(cwd, entryPath),
+            path.join(REPO_ROOT, entryPath),
+        ).verdict === 'verified-symlink' ? 'node_modules' : null;
+    }
+    if (!isNodeModulesEntryPath(entryPath)) return null;
+
+    let cwdReal: string;
+    let repoRootReal: string;
+    try {
+        cwdReal = fs.realpathSync(cwd);
+        repoRootReal = fs.realpathSync(REPO_ROOT);
+    } catch {
+        return null;
+    }
+    if (cwdReal === repoRootReal) return null;
+
+    const workspaceDirs = resolvedWorkspaceDirs ?? resolveWorkspaceDirs(REPO_ROOT);
+    for (const workspace of workspaceDirs) {
+        const resolvedDestination = resolveContainedPath(path.join(cwd, workspace), cwd);
+        if (resolvedDestination === null) continue;
+        const relativeDestination = path.relative(cwdReal, resolvedDestination).split(path.sep).join('/');
+        const expectedEntryPath = `${relativeDestination}/node_modules`;
+        if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
+        const probe = probeNodeModulesEntry(
+            path.join(resolvedDestination, 'node_modules'),
+            path.join(REPO_ROOT, workspace, 'node_modules'),
+        );
+        // More than one eligible workspace can resolve to this destination.
+        if (probe.verdict === 'verified-symlink') return expectedEntryPath;
+    }
+    return null;
+}
+
+export function isExemptNodeModulesEntry(
+    entry: PorcelainEntry,
+    cwd: string,
+    resolvedWorkspaceDirs?: readonly string[],
+): boolean {
+    return exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) !== null;
+}
+
+/**
+ * Drops verified dependency links from porcelain before callers classify the
+ * remaining entries. Worktree setup already reports workspace lookup warnings.
+ */
+export function withoutCanonNodeModulesLinks(entries: readonly PorcelainEntry[], cwd: string): PorcelainEntry[] {
+    const workspaceDirs = workspaceDirsForNodeModulesEntries(entries, { emitWarnings: false });
+    return entries.filter(entry => !isExemptNodeModulesEntry(entry, cwd, workspaceDirs));
 }
 
 export function ensureWorktree(taskId: string, branch: string, startPoint?: string): string {

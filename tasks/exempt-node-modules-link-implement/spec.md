@@ -104,6 +104,9 @@ In every AC, "link-visible worktree" means a linked task worktree of a repo whos
 | `tests/run-task-safety-helpers.ts` | Fixture support and the moved import |
 | `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | State the exemption for the implement-phase checks |
 | `.claude/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | The link does not count and needs no cleanup |
+| `src/orchestrator/prompts/templates/implement-reroute.md`, `tests/run-task-prompts.golden.json` | Leave canon's link out of the Changes table (added after code review round 2) |
+| `docs/patterns.md`, `docs/architecture.md` | Same exception, and the listed-link stop (added after code review round 2) |
+| `tests/recovery-hints.test.ts` | Register the listed-link recovery hint (added after code review round 2) |
 | `dist/cli/index.js`, `dist/orchestrator/run-task.js` | Rebuilt bundles |
 
 ### Implementation Notes

@@ -13,6 +13,8 @@ import { resolveTaskCwd } from '../src/orchestrator/state.js';
 import { classifyNodeModulesLinkFromData, isContainedIn, resolveWorkspaceDirs } from '../src/orchestrator/worktree.js';
 import {
     WORKTREE_ROOT,
+    aliasedWorkspaceNodeModules,
+    assertPorcelainShows,
     canonicalizeTestPath,
     withTempDir,
     writeTaskStatus,
@@ -24,6 +26,7 @@ import {
     childEnvWithoutTasksOverride,
     gitIn,
     makeGitFixture,
+    makeImplementGateFixture,
     makeBootstrappedTaskWorktreeFixture,
     makeNodeModulesGateFixture,
     makeWorkspaceResolverFixture,
@@ -37,6 +40,7 @@ import {
     writeQaArtifacts,
     runCommitQaArtifactsInline,
     runAutoCommitCodeInline,
+    runReviewEntryRetryInline,
     runEnsureWorktreeInline,
     runIsExemptNodeModulesEntryInline,
     writeImplementEvidenceFixture,
@@ -2532,4 +2536,175 @@ void test('canon run refuses a hand-deleted registered canon worktree', () => {
             assert.equal(fs.existsSync(path.join(worktreeDir, 'tasks', taskId, runtimeFile)), false);
         }
     });
+});
+
+function makeAutoCommitLinkFixture(dir: string, files: readonly string[], workspace: boolean | 'aliased' = true) {
+    const nodeModules = workspace === 'aliased'
+        ? aliasedWorkspaceNodeModules
+        : { workspaces: workspace ? ['packages/x'] : [] };
+    const f = makeImplementGateFixture(dir, ['task-a'], true, { nodeModules });
+    const id = f.ids[0];
+    writeImplementEvidenceFixture(f.tasksRoot, id, files.map(file => '`' + file + '`'));
+    f.edit('src/a.ts', 'export const a = 1;\n');
+    gitIn(f.activeCwd, 'add', 'src/a.ts', 'tasks');
+    gitIn(f.activeCwd, 'commit', '-m', 'seed tracked source and handoff');
+    const gitOutput = (...args: string[]) => execFileSync('git', args, { cwd: f.activeCwd, encoding: 'utf8' }).trim();
+    const taskEnv = { CANON_TASKS_DIR_OVERRIDE: f.tasksRoot };
+    return {
+        ...f, id, gitOutput, taskEnv,
+        autoCommit: () => runAutoCommitCodeInline(id, f.activeCwd, taskEnv),
+    };
+}
+
+void test('operator acceptance at HEAD survives visible canon links', () => {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['src/a.ts']);
+        const head = f.gitOutput('rev-parse', 'HEAD');
+        f.save(f.id, state => {
+            Object.assign(state.phases.implement!, { status: 'done', operator_accepted: true, operator_accepted_sha: head });
+        });
+        const result = f.autoCommit();
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.match(result.stdout, /Auto-commit skipped.*operator-accepted/);
+        assert.equal(f.gitOutput('rev-parse', 'HEAD'), head);
+        const mainUrl = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+        const accepted = runNodeInline(`
+            import { operatorAcceptedImplement } from ${JSON.stringify(mainUrl)};
+            console.log(String(operatorAcceptedImplement(['task-a'], process.cwd())));
+        `, { ...childEnvWithoutTasksOverride(), ...f.taskEnv }, f.activeCwd);
+        assert.equal(accepted.status, 0, combinedOutput(accepted));
+        assert.equal(accepted.stdout.trim(), 'true');
+    });
+});
+
+for (const sourceDirty of [false, true]) {
+    void test(`autoCommitCode with empty Changes and visible canon links ${sourceDirty ? 'reports the dirty source' : 'returns without staging'}`, () => {
+        withTempDir('run-task-autocommit-link-', dir => {
+            const f = makeAutoCommitLinkFixture(dir, []);
+            if (sourceDirty) f.edit('src/a.ts');
+            const head = f.gitOutput('rev-parse', 'HEAD');
+            const result = f.autoCommit();
+            assert.equal(f.gitOutput('diff', '--cached', '--name-only'), '');
+            assert.equal(f.gitOutput('rev-parse', 'HEAD'), head);
+            if (sourceDirty) {
+                assert.notEqual(result.status, 0);
+                assert.match(result.stderr, /Changes table is empty[\s\S]*src\/a\.ts/);
+                assert.doesNotMatch(result.stderr, /node_modules/);
+            } else {
+                assert.equal(result.status, 0, combinedOutput(result));
+            }
+        });
+    });
+}
+
+for (const { link, workspace } of [
+    { link: 'packages/x/node_modules', workspace: true },
+    { link: 'node_modules', workspace: true },
+    { link: 'packages/b/node_modules', workspace: 'aliased' },
+] as const) {
+    const scenario = workspace === 'aliased' ? ' with a workspace alias' : '';
+    void test(`autoCommitCode refuses the listed verified link at ${link} before staging${scenario}`, () => {
+        withTempDir('run-task-autocommit-link-', dir => {
+            const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', link], workspace);
+            f.edit('src/a.ts', 'export const b = 2;\n');
+            const head = f.gitOutput('rev-parse', 'HEAD');
+            const result = f.autoCommit();
+            assert.equal(f.gitOutput('rev-parse', 'HEAD'), head, combinedOutput(result));
+            assert.equal(f.gitOutput('diff', '--cached', '--name-only'), '');
+            assertPorcelainShows(f.activeCwd, `?? ${link}`);
+            assert.notEqual(result.status, 0);
+            assert.ok(result.stderr.includes(`[task-a] ${link}`), result.stderr);
+            assert.match(result.stderr, /never commits/);
+            assert.match(result.stderr, /Remove .*row/);
+        });
+    });
+}
+
+void test('autoCommitCode commits a listed workspace file beside unlisted visible canon links', () => {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['packages/x/b.ts']);
+        f.edit('packages/x/b.ts', 'export const b = 2;\n');
+        const result = f.autoCommit();
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.deepEqual(latestNameStatuses(f.activeCwd), new Set(['A\tpackages/x/b.ts']));
+        assert.doesNotMatch(f.gitOutput('ls-tree', '-r', '--name-only', 'HEAD'), /node_modules/);
+        assertPorcelainShows(f.activeCwd, ...f.linkPaths.map(link => `?? ${link}`));
+    });
+});
+
+void test('review-entry retry returns false when the only dirty listed path is a visible canon link', () => {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', 'node_modules'], false);
+        const head = f.gitOutput('rev-parse', 'HEAD');
+        const result = runReviewEntryRetryInline(f.id, f.activeCwd, true);
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.equal(result.stdout.trim().split('\n').at(-1), 'false', combinedOutput(result));
+        assert.equal(f.gitOutput('rev-parse', 'HEAD'), head);
+        assertPorcelainShows(f.activeCwd, '?? node_modules');
+    });
+});
+
+void test('autoCommitCode commits a listed regular file at node_modules', () => {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['node_modules']);
+        fs.unlinkSync(path.join(f.activeCwd, 'node_modules'));
+        f.edit('node_modules', 'regular file\n');
+        assertPorcelainShows(f.activeCwd, '?? node_modules', '?? packages/x/node_modules');
+        const result = f.autoCommit();
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.deepEqual(latestNameStatuses(f.activeCwd), new Set(['A\tnode_modules']));
+        assertPorcelainShows(f.activeCwd, '?? packages/x/node_modules');
+    });
+});
+
+function checkTrackedLinkRemoval(onBase: boolean): void {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', 'node_modules'], false);
+        gitIn(f.activeCwd, 'add', '-f', 'node_modules');
+        gitIn(f.activeCwd, 'commit', '-m', 'track the link');
+        if (onBase) {
+            gitIn(f.activeCwd, 'branch', 'base-with-link');
+            f.save(f.id, state => { state.base_branch = 'base-with-link'; });
+        }
+        f.edit('src/a.ts', 'export const b = 2;\n');
+        gitIn(f.activeCwd, 'rm', '--cached', 'node_modules');
+        assertPorcelainShows(f.activeCwd, 'D  node_modules', '?? node_modules');
+
+        const refused = f.autoCommit();
+        assert.notEqual(refused.status, 0);
+        const tokens = refused.stderr.match(/`(canon task accept [^`]+)`/)?.[1].split(' ');
+        assert.deepEqual(tokens, ['canon', 'task', 'accept', f.id, 'implement'], combinedOutput(refused));
+
+        gitIn(f.activeCwd, 'add', 'src/a.ts');
+        gitIn(f.activeCwd, 'commit', '-m', 'remove the tracked link');
+        const taskUrl = pathToFileURL(path.join(WORKTREE_ROOT, 'src/task/index.ts')).href;
+        const accept = () => runNodeInline(`
+            import { taskCmd } from ${JSON.stringify(taskUrl)};
+            taskCmd(${JSON.stringify(tokens.slice(2))});
+        `, f.env, f.activeCwd);
+        const writeRows = (files: readonly string[]) =>
+            writeImplementEvidenceFixture(f.tasksRoot, f.id, files.map(file => '`' + file + '`'));
+
+        // The wrong row choice must be refused, or the message's row advice is untested.
+        writeRows(onBase ? ['src/a.ts'] : ['src/a.ts', 'node_modules']);
+        const wrongRows = accept();
+        assert.notEqual(wrongRows.status, 0, combinedOutput(wrongRows));
+        assert.match(wrongRows.stderr, /node_modules/);
+
+        writeRows(onBase ? ['src/a.ts', 'node_modules'] : ['src/a.ts']);
+        const accepted = accept();
+        assert.equal(accepted.status, 0, combinedOutput(accepted));
+        const rerun = f.autoCommit();
+        assert.equal(rerun.status, 0, combinedOutput(rerun));
+        assert.match(rerun.stdout, /Auto-commit skipped.*operator-accepted/);
+        assertPorcelainShows(f.activeCwd, '?? node_modules');
+    });
+}
+
+void test('listed-link accept hint: removing a link the base branch has accepts with its row kept', () => {
+    checkTrackedLinkRemoval(true);
+});
+
+void test('listed-link accept hint: removing a link only the task branch has accepts with its row removed', () => {
+    checkTrackedLinkRemoval(false);
 });

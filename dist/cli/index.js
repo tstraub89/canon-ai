@@ -741,6 +741,75 @@ var SCAFFOLD_ARTIFACTS_SUBJECT = new RegExp(`^task\\(${CANON_TASK_ID_PATTERN}\\)
 var SCAFFOLD_TELEMETRY_SUBJECT = new RegExp(
   `^chore: absorb pre-implement telemetry into scaffold for ${CANON_TASK_ID_PATTERN}(?:, ${CANON_TASK_ID_PATTERN})*$`
 );
+var C_QUOTE_ESCAPES = {
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92
+};
+function readQuotedPorcelainPath(text, start) {
+  if (text[start] !== '"') return null;
+  const bytes = [];
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') return { path: Buffer.from(bytes).toString("utf8"), end: i + 1 };
+    if (ch === "\\" && i + 1 < text.length) {
+      const octal = /^[0-7]{1,3}/.exec(text.slice(i + 1))?.[0];
+      if (octal !== void 0) {
+        bytes.push(Number.parseInt(octal, 8));
+        i += octal.length;
+        continue;
+      }
+      const escaped = C_QUOTE_ESCAPES[text[i + 1]];
+      if (escaped !== void 0) {
+        bytes.push(escaped);
+        i += 1;
+        continue;
+      }
+    }
+    const codePoint = text.codePointAt(i) ?? 0;
+    bytes.push(...Buffer.from(String.fromCodePoint(codePoint), "utf8"));
+    if (codePoint > 65535) i += 1;
+  }
+  return null;
+}
+function decodePorcelainPath(text) {
+  const quoted = readQuotedPorcelainPath(text, 0);
+  return quoted !== null && quoted.end === text.length ? quoted.path : text;
+}
+function splitRenamePaths(raw) {
+  const quotedOld = readQuotedPorcelainPath(raw, 0);
+  if (quotedOld !== null && raw.startsWith(" -> ", quotedOld.end)) {
+    return [quotedOld.path, decodePorcelainPath(raw.slice(quotedOld.end + 4))];
+  }
+  const quotedNewArrow = raw.endsWith('"') ? raw.lastIndexOf(' -> "') : -1;
+  const arrow = quotedNewArrow >= 0 ? quotedNewArrow : raw.indexOf(" -> ");
+  if (arrow < 0) return [decodePorcelainPath(raw)];
+  return [decodePorcelainPath(raw.slice(0, arrow)), decodePorcelainPath(raw.slice(arrow + 4))];
+}
+function parsePorcelainEntries(output) {
+  return output.split("\n").filter((line) => line.length >= 3).flatMap((line) => {
+    if (!line.trim()) return [];
+    if (line[2] !== " ") {
+      throw new Error(`Malformed git porcelain line. Preserve leading whitespace before parsing: ${JSON.stringify(line)}`);
+    }
+    const raw = line.slice(3).trim();
+    if (!raw) return [];
+    const isRenameOrCopy = /[RC]/.test(line[0] + line[1]);
+    const paths = isRenameOrCopy ? splitRenamePaths(raw) : [decodePorcelainPath(raw)];
+    return [{
+      raw: line,
+      indexStatus: line[0],
+      worktreeStatus: line[1],
+      paths
+    }];
+  });
+}
 
 // src/orchestrator/worktree.ts
 var PIPELINE_TELEMETRY_FILES = [
@@ -748,6 +817,204 @@ var PIPELINE_TELEMETRY_FILES = [
   "docs/task-quality-log.md",
   "docs/lessons-learned.md"
 ];
+function classifyNodeModulesLinkFromData(input) {
+  if (input.lstatKind !== "symlink") return "not-exempt";
+  if (input.resolvedTarget === null || input.expectedTarget === null) return "not-exempt";
+  return input.resolvedTarget === input.expectedTarget ? "verified-symlink" : "not-exempt";
+}
+function probeNodeModulesLstatKind(candidatePath) {
+  let stat;
+  try {
+    stat = fs7.lstatSync(candidatePath);
+  } catch (err) {
+    return err.code === "ENOENT" ? "missing" : "error";
+  }
+  if (stat.isSymbolicLink()) return "symlink";
+  if (stat.isDirectory()) return "directory";
+  return "file";
+}
+function realpathOrNull(candidatePath) {
+  try {
+    return fs7.realpathSync(candidatePath);
+  } catch {
+    return null;
+  }
+}
+function isAbsentPathError(err) {
+  const code = err.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+function resolveContainedPath(candidateAbsPath, rootAbsPath) {
+  const resolvedCandidate = realpathOrNull(candidateAbsPath);
+  const resolvedRoot = realpathOrNull(rootAbsPath);
+  if (resolvedCandidate === null || resolvedRoot === null) return null;
+  const relative4 = path6.relative(resolvedRoot, resolvedCandidate);
+  const contained = relative4 !== "" && relative4 !== ".." && !relative4.startsWith(`..${path6.sep}`) && !path6.isAbsolute(relative4);
+  return contained ? resolvedCandidate : null;
+}
+function isContainedIn(candidateAbsPath, rootAbsPath) {
+  return resolveContainedPath(candidateAbsPath, rootAbsPath) !== null;
+}
+function extractWorkspacePatterns(pkg, emitWarnings) {
+  if (typeof pkg !== "object" || pkg === null) return [];
+  const workspaces = pkg.workspaces;
+  let entries;
+  if (Array.isArray(workspaces)) {
+    entries = workspaces;
+  } else if (typeof workspaces === "object" && workspaces !== null) {
+    const packages = workspaces.packages;
+    if (!Array.isArray(packages)) return [];
+    entries = packages;
+  } else {
+    return [];
+  }
+  const patterns = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") continue;
+    if (entry.startsWith("!")) {
+      if (emitWarnings) warn(`Ignoring unsupported negated workspace pattern: ${entry}`);
+      continue;
+    }
+    patterns.push(entry);
+  }
+  return patterns;
+}
+function resolveWorkspaceDirs(repoRoot, options = {}) {
+  const emitWarnings = options.emitWarnings !== false;
+  let pkg;
+  try {
+    pkg = JSON.parse(fs7.readFileSync(path6.join(repoRoot, "package.json"), "utf8"));
+  } catch (err) {
+    if (emitWarnings && !isAbsentPathError(err)) {
+      warn(`Could not read or parse ${path6.join(repoRoot, "package.json")}; workspace links are disabled.`);
+    }
+    return [];
+  }
+  const patterns = extractWorkspacePatterns(pkg, emitWarnings);
+  if (patterns.length === 0) return [];
+  const matches = /* @__PURE__ */ new Set();
+  for (const pattern of patterns) {
+    const normalizedPattern = path6.normalize(pattern);
+    const patternSegments = normalizedPattern.split(path6.sep);
+    if (normalizedPattern === "" || normalizedPattern === "." || path6.isAbsolute(normalizedPattern) || patternSegments.includes("..")) {
+      if (emitWarnings) {
+        warn(`Skipping invalid workspace pattern '${pattern}': expected a relative pattern beneath REPO_ROOT.`);
+      }
+      continue;
+    }
+    try {
+      for (const match of fs7.globSync(pattern, {
+        cwd: repoRoot,
+        exclude: (entry) => typeof entry === "string" && entry.split(/[\\/]/).includes("node_modules")
+      })) {
+        matches.add(match);
+      }
+    } catch {
+      if (emitWarnings) warn(`Could not evaluate workspace pattern '${pattern}'; skipping it.`);
+    }
+  }
+  const eligible = /* @__PURE__ */ new Set();
+  for (const match of matches) {
+    const normalizedNative = path6.normalize(match);
+    const normalized = normalizedNative.split(path6.sep).join("/");
+    const segments = normalized.split("/");
+    if (normalized === "" || normalized === "." || path6.isAbsolute(normalizedNative) || segments.includes("..")) {
+      if (emitWarnings) {
+        warn(`Skipping invalid workspace path '${match}': expected a non-empty relative path beneath REPO_ROOT.`);
+      }
+      continue;
+    }
+    if (segments.includes("node_modules")) continue;
+    const workspacePath = path6.join(repoRoot, normalizedNative);
+    let workspaceStat;
+    let manifestStat;
+    try {
+      workspaceStat = fs7.statSync(workspacePath);
+      manifestStat = fs7.statSync(path6.join(workspacePath, "package.json"));
+    } catch (err) {
+      if (emitWarnings && !isAbsentPathError(err)) {
+        warn(`Could not inspect workspace candidate '${normalized}'; skipping it.`);
+      }
+      continue;
+    }
+    if (!workspaceStat.isDirectory() || !manifestStat.isFile()) continue;
+    if (!isContainedIn(workspacePath, repoRoot)) {
+      if (emitWarnings) warn(`Skipping workspace outside REPO_ROOT: ${normalized}`);
+      continue;
+    }
+    eligible.add(normalized);
+  }
+  return [...eligible].sort();
+}
+function probeNodeModulesEntry(candidatePath, expectedTargetPath) {
+  const lstatKind = probeNodeModulesLstatKind(candidatePath);
+  const resolvedTarget = lstatKind === "symlink" ? realpathOrNull(candidatePath) : null;
+  const expectedTarget = realpathOrNull(expectedTargetPath);
+  const verdict = classifyNodeModulesLinkFromData({ lstatKind, resolvedTarget, expectedTarget });
+  return { verdict, lstatKind, resolvedTarget };
+}
+function normalizeGitPath(filePath) {
+  return filePath.normalize("NFC");
+}
+function matchesPorcelainPath(actual, expected) {
+  return normalizeGitPath(actual) === expected.normalize("NFC");
+}
+function untrackedPorcelainPath(entry) {
+  if (entry.indexStatus !== "?" || entry.worktreeStatus !== "?") return null;
+  return entry.paths.length === 1 ? entry.paths[0] : null;
+}
+function isNodeModulesEntryPath(filePath) {
+  const segments = normalizeGitPath(filePath).split("/");
+  return segments[segments.length - 1] === "node_modules";
+}
+function workspaceDirsForNodeModulesEntries(entries, options = {}) {
+  const hasWorkspaceCandidate = entries.some((entry) => {
+    const entryPath = untrackedPorcelainPath(entry);
+    return entryPath !== null && !matchesPorcelainPath(entryPath, "node_modules") && isNodeModulesEntryPath(entryPath);
+  });
+  return hasWorkspaceCandidate ? resolveWorkspaceDirs(REPO_ROOT, options) : [];
+}
+function exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) {
+  const entryPath = untrackedPorcelainPath(entry);
+  if (entryPath === null) return null;
+  if (matchesPorcelainPath(entryPath, "node_modules")) {
+    return probeNodeModulesEntry(
+      path6.join(cwd, entryPath),
+      path6.join(REPO_ROOT, entryPath)
+    ).verdict === "verified-symlink" ? "node_modules" : null;
+  }
+  if (!isNodeModulesEntryPath(entryPath)) return null;
+  let cwdReal;
+  let repoRootReal;
+  try {
+    cwdReal = fs7.realpathSync(cwd);
+    repoRootReal = fs7.realpathSync(REPO_ROOT);
+  } catch {
+    return null;
+  }
+  if (cwdReal === repoRootReal) return null;
+  const workspaceDirs = resolvedWorkspaceDirs ?? resolveWorkspaceDirs(REPO_ROOT);
+  for (const workspace of workspaceDirs) {
+    const resolvedDestination = resolveContainedPath(path6.join(cwd, workspace), cwd);
+    if (resolvedDestination === null) continue;
+    const relativeDestination = path6.relative(cwdReal, resolvedDestination).split(path6.sep).join("/");
+    const expectedEntryPath = `${relativeDestination}/node_modules`;
+    if (!matchesPorcelainPath(entryPath, expectedEntryPath)) continue;
+    const probe = probeNodeModulesEntry(
+      path6.join(resolvedDestination, "node_modules"),
+      path6.join(REPO_ROOT, workspace, "node_modules")
+    );
+    if (probe.verdict === "verified-symlink") return expectedEntryPath;
+  }
+  return null;
+}
+function isExemptNodeModulesEntry(entry, cwd, resolvedWorkspaceDirs) {
+  return exemptNodeModulesPath(entry, cwd, resolvedWorkspaceDirs) !== null;
+}
+function withoutCanonNodeModulesLinks(entries, cwd) {
+  const workspaceDirs = workspaceDirsForNodeModulesEntries(entries, { emitWarnings: false });
+  return entries.filter((entry) => !isExemptNodeModulesEntry(entry, cwd, workspaceDirs));
+}
 
 // src/orchestrator/docs-freshness.ts
 var DOCS_FRESHNESS_CONFIG_PATH = ".canon/config.json";
@@ -5536,9 +5803,8 @@ ${noteLine}
     const statusResult = runGit(["status", "--porcelain=v1", "-uall"], { cwd: gitCwd });
     if (statusResult.error) throw new Error(statusResult.error.message);
     if (statusResult.status !== 0) throw new Error((statusResult.stderr ?? "").trim() || "git status --porcelain=v1 -uall failed");
-    const dirty = statusResult.stdout ?? "";
-    const dirtyLines = dirty.split("\n").filter((line) => line.trim() !== "");
-    const sourceDirty = dirtyLines.filter((line) => {
+    const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(statusResult.stdout ?? ""), gitCwd);
+    const sourceDirty = entries.map((entry) => entry.raw).filter((line) => {
       const dirtyPath = parsePorcelainPath(line);
       if (!dirtyPath) return true;
       return !ids.some((id) => isPipelineOwnedAcceptPath(dirtyPath, id, gitCwd));

@@ -6,7 +6,7 @@ import { REPO_ROOT } from './env.js';
 import { die, info, warn } from './cli.js';
 import { tickAllHeartbeats } from './heartbeat.js';
 import { readStatus, readStatusFromPath, taskDirForRepoRoot, writeStatus, writeStatusToFile } from './state.js';
-import { ensureWorktree, PIPELINE_TELEMETRY_FILES } from './worktree.js';
+import { ensureWorktree, PIPELINE_TELEMETRY_FILES, withoutCanonNodeModulesLinks } from './worktree.js';
 import type { CommandResult } from './types.js';
 
 export function runCommand(command: string, args: string[]): CommandResult {
@@ -657,7 +657,8 @@ export function collectImplementChangeSet(
     const status = gitSafeAtRaw(cwd, 'status', '--porcelain=v1', '-uall');
     if (!status.ok) return { ok: false, detail: status.stderr || 'git status failed' };
     try {
-        const uncommitted = [...parsePorcelain(status.stdout)].sort();
+        const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(status.stdout), cwd);
+        const uncommitted = [...new Set(entries.flatMap(entry => entry.paths))].sort();
         const paths = [...new Set([...diff.files, ...uncommitted])].sort();
         return { ok: true, paths, uncommitted, committed: diff.files };
     } catch (error) {

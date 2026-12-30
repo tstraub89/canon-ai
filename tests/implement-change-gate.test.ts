@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deriveTopLevelStatus, readStatusFromPath } from '../src/orchestrator/state.js';
 import {
-    WORKTREE_ROOT, combinedOutput, gitIn,
+    WORKTREE_ROOT, aliasedWorkspaceNodeModules, assertPorcelainShows, combinedOutput, gitIn,
     makeImplementGateFixture as fixture, implementGateBranch as branch, implementGateSeedFile as seedFile,
     readAgentInvocations, runMainInline, runNodeInline, withTempDir,
     writeAffectedFilesSpec, writeImplementEvidenceFixture,
@@ -780,3 +780,102 @@ void test('the no-change revision escalation includes the ordinary Codex failure
         assert.equal(f.status().escalations?.[0].usage_limit, undefined);
     });
 });
+
+for (const { affected, workspaces, reroute } of [
+    { affected: 'packages/x/', workspaces: ['packages/x'], reroute: false },
+    { affected: './', workspaces: [], reroute: false },
+    { affected: 'packages/x/', workspaces: ['packages/x'], reroute: true },
+]) {
+    void test(`visible canon link alone cannot satisfy ${affected} on ${reroute ? 'reroute' : 'first pass'}`, () => {
+        withTempDir('change-gate-link-', dir => {
+            const f = fixture(dir, undefined, true, { nodeModules: { workspaces } });
+            f.spec(f.ids[0], affected);
+            if (reroute) {
+                commitEarlierChange(f);
+                f.reroute();
+            }
+            assertBlocked(f, f.phase(), reroute ? /This reroute changed no Affected Files/ : /No Affected Files changed/);
+        });
+    });
+}
+
+void test('a workspace alias with no main install cannot hide the verified link from the implement gate', () => {
+    withTempDir('change-gate-workspace-alias-', dir => {
+        const f = fixture(dir, undefined, true, { nodeModules: aliasedWorkspaceNodeModules });
+        f.spec(f.ids[0], 'packages/b/');
+        assertBlocked(f, f.phase(), /No Affected Files changed/);
+    });
+});
+
+for (const extraDirty of [false, true]) {
+    void test(`visible canon link is absent from the accept hint with ${extraDirty ? 'a dirty source edit' : 'an empty branch diff'}`, () => {
+        withTempDir('change-gate-link-', dir => {
+            const f = fixture(dir, undefined, true, { nodeModules: { workspaces: [] } });
+            if (extraDirty) f.edit('unrelated.txt');
+            const reason = assertBlocked(f, f.phase(), /No Affected Files changed/);
+            if (extraDirty) {
+                assert.match(reason, /Other files that did change: "unrelated\.txt"/);
+                assert.match(reason, /Commit or discard the uncommitted files first: "unrelated\.txt"/);
+            } else {
+                assert.doesNotMatch(reason, /Other files that did change|Commit or discard/);
+                assert.match(reason, /\x60canon task accept change-gate implement --force\x60/);
+            }
+            assert.doesNotMatch(reason, /node_modules/);
+        });
+    });
+}
+
+for (const { title, visible, action, blocks } of [
+    { title: 'only the visible canon link', visible: true, action: '', blocks: true },
+    { title: 'a source edit beside the visible canon link', visible: true, action: appendSeed, blocks: false },
+    { title: 'a regular file under another task', visible: false, action: 'other-task', blocks: true },
+    { title: 'a regular file under another task beside the visible canon link', visible: true, action: 'other-task', blocks: true },
+]) {
+    void test(`revision with ${title} ${blocks ? 'blocks' : 'proceeds'}`, () => {
+        withTempDir('revision-link-', dir => {
+            const f = fixture(dir, undefined, true, visible ? { nodeModules: { workspaces: [] } } : {});
+            const id = f.ids[0];
+            f.save(id, state => { state.phases.code_review!.iterations_current_loop = 1; });
+            writeImplementEvidenceFixture(f.tasksRoot, id, ['`' + seedFile + '`']);
+            f.spec(id, seedFile);
+            f.edit(`tasks/${id}/notes.md`, 'Previous revision notes\n');
+            gitIn(f.activeCwd, 'add', 'tasks');
+            gitIn(f.activeCwd, 'commit', '-m', 'prior revision artifacts');
+
+            const script = action === 'other-task'
+                ? "fs.mkdirSync('tasks/other'); fs.writeFileSync('tasks/other/node_modules', 'regular file');"
+                : action;
+            const result = f.phase({ resumeId: 'revision-thread', env: f.script(script) });
+            if (blocks) {
+                assertBlocked(f, result, /resumed-session hallucination signature/);
+                assert.match(result.stderr, /produced no source-file changes/);
+                assert.equal(f.status().sessions?.implementer, undefined);
+                assert.equal(f.status().sessions?.codex, undefined);
+            } else {
+                assertPassed(f, result);
+                assert.doesNotMatch(result.stderr, /produced no source-file changes/);
+            }
+        });
+    });
+}
+
+for (const linkPath of ['node_modules', 'packages/x/node_modules']) {
+    for (const variant of ['wrong-target symlink', 'regular file', 'staged symlink']) {
+        void test(`${variant} at ${linkPath} satisfies the implement change gate`, () => {
+            withTempDir('change-gate-altered-link-', dir => {
+                const f = fixture(dir, undefined, true, { nodeModules: { workspaces: ['packages/x'] } });
+                f.spec(f.ids[0], linkPath);
+                const link = JSON.stringify(linkPath);
+                const target = path.join(dir, 'other-dependencies');
+                fs.mkdirSync(target);
+                const edit = variant === 'staged symlink'
+                    ? `execFileSync('git', ['add', '-f', '--', ${link}]);`
+                    : `fs.unlinkSync(${link}); ` + (variant === 'regular file'
+                        ? `fs.writeFileSync(${link}, 'real change');`
+                        : `fs.symlinkSync(${JSON.stringify(target)}, ${link}, 'dir');`);
+                assertPassed(f, f.phase({ env: f.script(edit) }));
+                assertPorcelainShows(f.activeCwd, `${variant === 'staged symlink' ? 'A ' : '??'} ${linkPath}`);
+            });
+        });
+    }
+}

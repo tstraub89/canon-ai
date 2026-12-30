@@ -12,9 +12,9 @@ import {
     parseHandoffChangesRows,
     verifyHandoffAgainstDiffFromData,
 } from '../orchestrator/validation.js';
-import { filterGitIgnoredPaths } from '../orchestrator/git.js';
+import { filterGitIgnoredPaths, parsePorcelainEntries } from '../orchestrator/git.js';
 import { assertManagedInvocationRoot, clearMismatchedSessions, clearSessionPair, deriveTopLevelStatus, effectiveWorktreesRoot, isOrphanedWorktreeState, isRerouteAdmitted, resolveTaskCwd, storedSessionBackend, taskDirForRepoRoot, validateBranchField } from '../orchestrator/state.js';
-import { PIPELINE_TELEMETRY_FILES } from '../orchestrator/worktree.js';
+import { PIPELINE_TELEMETRY_FILES, withoutCanonNodeModulesLinks } from '../orchestrator/worktree.js';
 import { PHASE_ORDER, type Phase, type PhaseEntry, type PhaseStatus, type StatusJson, type Verdict } from '../orchestrator/types.js';
 import { isPlanCombined, PROVIDERS, SIZE_ORDER, type AgentBackendId, type TaskSize } from '../lib/pipeline-policy.js';
 import { isInsideGitRepository, isTaskEntry, isValidTaskId, resolveProjectRoot, tasksDirOverride } from '../lib/project-root.js';
@@ -885,7 +885,7 @@ export function taskAccept(ids: readonly string[], phaseArg: string, options: { 
 
         ensureGitAvailable();
 
-        // Filter out pipeline-owned paths from the dirty check:
+        // Filter out verified dependency links and pipeline-owned paths from the dirty check:
         //   - `tasks/<id>/...` for every task being accepted (each command run
         //     mutates that task's status.json and notes.md, so these are always
         //     "dirty" by the time the check runs)
@@ -894,9 +894,8 @@ export function taskAccept(ids: readonly string[], phaseArg: string, options: { 
         const statusResult = runGit(['status', '--porcelain=v1', '-uall'], { cwd: gitCwd });
         if (statusResult.error) throw new Error(statusResult.error.message);
         if (statusResult.status !== 0) throw new Error((statusResult.stderr ?? '').trim() || 'git status --porcelain=v1 -uall failed');
-        const dirty = statusResult.stdout ?? '';
-        const dirtyLines = dirty.split('\n').filter(line => line.trim() !== '');
-        const sourceDirty = dirtyLines.filter(line => {
+        const entries = withoutCanonNodeModulesLinks(parsePorcelainEntries(statusResult.stdout ?? ''), gitCwd);
+        const sourceDirty = entries.map(entry => entry.raw).filter(line => {
             const dirtyPath = parsePorcelainPath(line);
             if (!dirtyPath) return true;
             return !ids.some(id => isPipelineOwnedAcceptPath(dirtyPath, id, gitCwd));

@@ -12,6 +12,15 @@ type HintSite =
 const HINT_PATTERN = /--reroute|reset-code-review|reset-spec-review|canon task accept/;
 const HINT_SITES: readonly HintSite[] = [
   {
+    file: 'src/orchestrator/main.ts',
+    snippet: "`  Then run \\`canon task accept ${taskIds.join(' ')} implement\\`.`,",
+    kind: 'actionable',
+    covers: [
+      { state: 'tracked link that the base branch has', test: 'listed-link accept hint: removing a link the base branch has accepts with its row kept' },
+      { state: 'tracked link added on the task branch', test: 'listed-link accept hint: removing a link only the task branch has accepts with its row removed' },
+    ],
+  },
+  {
     file: 'src/orchestrator/phases/implement.ts',
     snippet: 'const acceptCommand =',
     kind: 'actionable',
