@@ -195,7 +195,7 @@ Run `canon doctor` after install to verify your environment. It checks Node and 
 
 ### Discovery nudge (recommended)
 
-Add the following to `AGENTS.md`. If `CLAUDE.md` is standalone (does not import `@AGENTS.md`), Claude Code never loads `AGENTS.md`, so add it to `CLAUDE.md` or make `CLAUDE.md` a one-line `@AGENTS.md` import:
+Add the following to `AGENTS.md`. If `CLAUDE.md` is standalone (does not import `@AGENTS.md`), Claude Code never loads `AGENTS.md`, so add it to `CLAUDE.md` or add `@AGENTS.md` as the first line of `CLAUDE.md`:
 
 ```text
 This project uses canon, a spec-first multi-agent pipeline.

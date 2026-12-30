@@ -14,8 +14,7 @@ Which agents hold which roles depends on the provider, so don't assume one. Clau
 
 ## Session context
 
-In-progress tasks:
-At session start, run `canon task list`. If it returns no tasks, treat the in-progress task list as empty.
+At session start, run `canon task list`. If it fails, report the failure; if it returns no tasks, treat the in-progress task list as empty.
 
 At session start, run `git branch --show-current` and use its output as the current branch.
 

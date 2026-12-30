@@ -395,7 +395,7 @@ function buildSyncPlan(repoRoot) {
 }
 
 function describePlanEntry(entry) {
-    if (entry.kind === 'skill-mirror') return `[mirror] ${entry.targetRel} differs from ${entry.sourceRel} — edit ${entry.sourceRel}; the mirror is generated`;
+    if (entry.kind === 'skill-mirror') return `[mirror] ${entry.targetRel} differs from ${entry.sourceRel} — run \`npm run sync-templates\`; edit ${entry.sourceRel}, not the mirror`;
     if (entry.kind === 'wholesale') {
         return `[wholesale] ${entry.targetRel} differs from ${entry.sourceRel}`;
     }

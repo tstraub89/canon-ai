@@ -120,6 +120,9 @@ void test('skill mirror drift is planned and a missing source is an error', () =
         syncCanonTemplates.applySync(root);
         assert.equal(fs.readFileSync(path.join(root, '.claude/skills/canon-init/write-guide.md'), 'utf8'), 'placeholder\n');
         fs.rmSync(path.join(root, '.agents/skills/canon-sweep/SKILL.md'));
+        const missingWithTemplateErrors = syncCanonTemplates.findSyncErrors(root);
+        assert.equal(missingWithTemplateErrors.filter(error => error.includes('.agents/skills/canon-sweep/SKILL.md')).length, 1);
+        assert.equal(missingWithTemplateErrors.filter(error => error.includes('.claude/skills/canon-sweep/SKILL.md')).length, 0);
         fs.rmSync(path.join(root, 'templates/.agents/skills/canon-sweep/SKILL.md'));
         assert.ok(syncCanonTemplates.findSyncErrors(root).some(error => /no source, no mirror/.test(error) && error.includes('.agents/skills/canon-sweep/SKILL.md')));
     });
@@ -132,7 +135,7 @@ void test('skill mirror drift check reports canonical and mirror paths', () => {
         writeFile(root, '.claude/skills/canon-spec/SKILL.md', 'edited\n');
         const result = runCheckCli(root);
         assert.equal(result.status, 1);
-        assert.match(result.stderr ?? '', /\[mirror\] \.claude\/skills\/canon-spec\/SKILL\.md differs from \.agents\/skills\/canon-spec\/SKILL\.md/);
+        assert.match(result.stderr ?? '', /\[mirror\] \.claude\/skills\/canon-spec\/SKILL\.md differs from \.agents\/skills\/canon-spec\/SKILL\.md — run `npm run sync-templates`; edit \.agents\/skills\/canon-spec\/SKILL\.md, not the mirror/);
     });
 });
 

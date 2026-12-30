@@ -184,11 +184,10 @@ The allowlist is purely ergonomics: it reduces permission prompts. The guard hoo
 
 ## Phase 6 — Stage and summarize
 
-Stage all written docs (and .claude/settings.json if Phase 5 modified it):
+Stage all written docs (if Phase 5 modified .claude/settings.json, also run `git add .claude/settings.json`):
 
 ```bash
-git add docs/ 2>/dev/null
-[ -f .claude/settings.json ] && git add .claude/settings.json
+git add docs/
 git status --short
 ```
 
