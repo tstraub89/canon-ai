@@ -1,9 +1,8 @@
 import {
-    PLAN_LIMIT, codexLimitEvents, combinedOutput, prepareReviewEntryMainFixture, readAgentInvocations,
+    ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN, PLAN_LIMIT, codexLimitEvents, combinedOutput, prepareReviewEntryMainFixture, readAgentInvocations,
     runMainInline, setupInvocationLoggingCliTools, withTempDir,
 } from './run-task-safety-helpers.js';
-import { MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
-import type { AgentBackend } from '../src/orchestrator/agents/backend.js';
+import { agentBackendById, agentBackendFor, type AgentBackend, type AgentRunRequest, type ColdReviewRequest } from '../src/orchestrator/agents/backend.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,12 +14,14 @@ import { AgentSessionError } from '../src/orchestrator/agents/errors.js';
 import { requireCodeReviewSection } from '../src/orchestrator/policy.js';
 import { CODEX_HEADLESS } from '../src/orchestrator/prompts/helpers.js';
 import { invalidCodexEffortMessage, runCodex, runColdCodexReview } from '../src/orchestrator/agents/codex.js';
+import { claudePromptArg } from '../src/orchestrator/agents/claude.js';
+import { promptColdReviewClaude } from '../src/orchestrator/prompts/index.js';
 import { recordMetric } from '../src/orchestrator/metrics.js';
-import { findUnjudgedFullSendFilesFromData, runCodeReviewPhase, type CodeReviewPhaseDeps } from '../src/orchestrator/phases/code-review.js';
+import { CODE_REVIEW_PROMPT_BYTE_BUDGET, isValidAnchoredLensReturn, isValidColdLensReturn, findUnjudgedFullSendFilesFromData, runCodeReviewPhase, type CodeReviewPhaseDeps } from '../src/orchestrator/phases/code-review.js';
 import { writeColdCodexArchive, findColdCodexArchiveForRound, hasMalformedColdCodexArchive, writeRoundRecord, hasConflictingRoundRecords, ROUND_RECORD_PREFIX } from '../src/orchestrator/review-archive.js';
 import { getPathsInRange, getDeltaLineStats, resolveCommit, resolveMergeBase, isAncestorCommit, getScopedDiffInRange } from '../src/orchestrator/git.js';
 import { evaluateCodeReviewLoop, evaluateSpecReviewLoop } from '../src/orchestrator/review-loop.js';
-import { readStatus, writeStatusToFile } from '../src/orchestrator/state.js';
+import { deriveTopLevelStatus, readStatus, writeStatusToFile } from '../src/orchestrator/state.js';
 import type { PipelineState, StatusJson, TaskContext, Verdict } from '../src/orchestrator/types.js';
 
 async function withTempTasksAsync<T>(fn: (tasksRoot: string, activeCwd: string) => Promise<T>): Promise<T> {
@@ -269,7 +270,10 @@ function makeDeps(options: {
     events: string[];
     coldSuccess?: boolean;
     findings?: string;
-    onClaude?: (prompt: string) => void;
+    onClaude?: (prompt: string, request: AgentRunRequest) => void;
+    onLens?: (request: ColdReviewRequest) => void;
+    anchoredReturns?: string[];
+    coldClaudeReturns?: string[];
 }): CodeReviewPhaseDeps {
     const coldBackend: AgentBackend = {
         id: 'codex', displayName: 'Codex',
@@ -285,10 +289,17 @@ function makeDeps(options: {
     const reviewerBackend: AgentBackend = {
         id: 'claude', displayName: 'Claude',
         resolveConfig: () => ({ model: 'sonnet', effort: 'high', budget: '20.00' }),
-        coldReview: () => Promise.reject(new Error('unexpected foreman cold review')),
+        coldReview: request => {
+            const anchored = request.metricAgent === 'claude:code-review-anchored';
+            options.events.push(anchored ? 'anchored' : 'cold-claude');
+            options.onLens?.(request);
+            const findings = anchored ? options.anchoredReturns?.shift() ?? ANCHORED_LENS_RETURN
+                : options.coldClaudeReturns?.shift() ?? COLD_CLAUDE_LENS_RETURN;
+            return Promise.resolve({ success: true, findings, durationMs: 1 });
+        },
         run: request => {
             options.events.push('foreman');
-            options.onClaude?.(request.prompt);
+            options.onClaude?.(request.prompt, request);
             return Promise.resolve({ backend: 'claude', exitCode: 0, capturedStdout: '',
                 sessionId: 'claude-session', text: '' });
         },
@@ -314,8 +325,17 @@ function makeDeps(options: {
         hasConflictingRoundRecords: () => false,
         getMaxReviewLoops: () => 3,
         requireCodeReviewSection: () => ({}),
-        agentBackendFor: role => role === 'cold_reviewer' ? coldBackend : reviewerBackend,
+        agentBackendFor: () => reviewerBackend,
+        agentBackendById: id => {
+            if (id === 'claude') return reviewerBackend;
+            if (id === 'agy') return { ...coldBackend, id: 'agy', displayName: 'Gemini' };
+            return coldBackend;
+        },
     };
+}
+
+function assertAbsentLensArtifacts(taskDir: string): void {
+    assert.deepEqual(fs.readdirSync(taskDir).filter(name => /^review-(?:anchored|cold-|round-)/.test(name)), []);
 }
 
 function gitAt(cwd: string, ...args: string[]): string {
@@ -339,7 +359,9 @@ function initReviewRepo(cwd: string): string {
     return gitAt(cwd, 'rev-parse', 'HEAD');
 }
 
-function runCheckAndRouteInFixture(tasksRoot: string, activeCwd: string, taskIds: string | readonly string[]): { status: number | null; output: string } {
+function runCheckAndRouteInFixture(
+    tasksRoot: string, activeCwd: string, taskIds: string | readonly string[], env: NodeJS.ProcessEnv = {},
+): { status: number | null; output: string } {
     const ids = typeof taskIds === 'string' ? [taskIds] : [...taskIds];
     const script = `import { checkAndRoute } from ${JSON.stringify(path.join(process.cwd(), 'src/orchestrator/main.ts'))}; await checkAndRoute('code_review', ${JSON.stringify(ids)});`;
     const result = spawnSync(process.execPath, [
@@ -347,7 +369,7 @@ function runCheckAndRouteInFixture(tasksRoot: string, activeCwd: string, taskIds
         '--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script,
     ], {
         cwd: activeCwd,
-        env: { ...process.env, CANON_TASKS_DIR_OVERRIDE: tasksRoot },
+        env: { ...process.env, ...env, CANON_TASKS_DIR_OVERRIDE: tasksRoot },
         encoding: 'utf8',
     });
     return { status: result.status, output: String(result.stdout) + String(result.stderr) };
@@ -1469,12 +1491,16 @@ void test('runCodeReviewPhase runs cold-Codex before the foreman and writes arti
             events,
             findings: '[P2] src/foo.ts:10 - null deref',
             onClaude: (prompt) => {
-                assert.deepEqual(events, ['verifyBranch', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`, 'foreman']);
+                assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`, 'foreman']);
                 assert.match(prompt, /\[P2\] src\/foo\.ts:10 - null deref/);
-                assert.match(prompt, /third lens input/);
+                assert.match(prompt, /Cold Lens Findings — Cold-Codex/);
+                assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
+                assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
                 for (const taskId of ['task-a', 'task-b']) {
                     const artifact = fs.readFileSync(path.join(tasksRoot, taskId, 'review-cold-codex.md'), 'utf8');
                     assert.equal(artifact, '[P2] src/foo.ts:10 - null deref');
+                    assert.equal(fs.readFileSync(path.join(tasksRoot, taskId, 'review-anchored.md'), 'utf8'), ANCHORED_LENS_RETURN);
+                    assert.equal(fs.readFileSync(path.join(tasksRoot, taskId, 'review-cold-claude.md'), 'utf8'), COLD_CLAUDE_LENS_RETURN);
                     fs.writeFileSync(path.join(tasksRoot, taskId, 'review.md'), [
                         `# Code Review: ${taskId}`,
                         '',
@@ -1490,7 +1516,7 @@ void test('runCodeReviewPhase runs cold-Codex before the foreman and writes arti
         const result = await runCodeReviewPhase(makeState(['task-a', 'task-b']), false, null, deps);
 
         assert.deepEqual(result, { agent: 'claude', sessionId: 'claude-session', exitCode: 0 });
-        assert.deepEqual(events, ['verifyBranch', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`, 'foreman']);
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`, 'foreman']);
         for (const taskId of ['task-a', 'task-b']) {
             const status = readStatus(taskId);
             assert.equal(status.phases.code_review?.status, 'in_progress');
@@ -1521,10 +1547,10 @@ void test('runCodeReviewPhase stops the whole bundle before foreman when cold-Co
             (error: unknown) => error instanceof AgentSessionError && error.agent === 'codex' && /cold-Codex review could not be obtained.*no findings output \/ spawn error \/ stall \/ signal/.test(error.reason),
         );
 
-        assert.deepEqual(events, ['verifyBranch', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`]);
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', `cold:mini-from-policy:high:${activeCwd}:task-a+task-b:0`]);
         for (const taskId of ['task-a', 'task-b']) {
             assert.equal(fs.existsSync(path.join(tasksRoot, taskId, 'review-cold-codex.md')), false);
-            assert.equal(fs.readdirSync(path.join(tasksRoot, taskId)).some(name => name.startsWith('review-cold-codex-run-')), false);
+            assertAbsentLensArtifacts(path.join(tasksRoot, taskId));
             const status = readStatus(taskId);
             assert.equal(status.phases.code_review?.status, 'in_progress');
             assert.equal(status.phases.qa?.status, 'pending');
@@ -1573,9 +1599,9 @@ void test('rename-aware delta path set forces full when an untouched source move
         writeColdCodexArchive(dir, { round: 1, reviewedSha: prior, scope: 'full', base: 'main', reason: 'Round 1' }, 'prior');
         const bases: string[] = [];
         const deps = realGitDeps(activeCwd, []);
-        const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+        const coldBackend = deps.agentBackendById('codex');
         const cold = coldBackend.coldReview.bind(coldBackend);
-        deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
+        deps.agentBackendById('codex').coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
         await runCodeReviewPhase(makeState(['rename']), false, null, deps);
         assert.deepEqual(bases, ['main']);
         assert.match(fs.readFileSync(path.join(dir, 'review-cold-codex-run-2.md'), 'utf8'), /X is outside the previous round's change set/);
@@ -1604,13 +1630,21 @@ void test('review scope follows prompt round, archives each invocation, and choo
         const previousSha = initReviewRepo(activeCwd);
         const bases: string[] = [];
         const prompts: string[] = [];
+        const lensPrompts: ColdReviewRequest[] = [];
         const deps = realGitDeps(activeCwd, [], prompt => {
             prompts.push(prompt);
             fs.writeFileSync(path.join(tasksRoot, taskId, 'review.md'), '# Review\n\n## Stage 1\n\nfilled\n');
         });
-        const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+        const lookup = deps.agentBackendById;
+        const claude = lookup('claude');
+        const originalClaudeReview = claude.coldReview.bind(claude);
+        claude.coldReview = request => {
+            lensPrompts.push(request);
+            return originalClaudeReview(request);
+        };
+        const coldBackend = deps.agentBackendById('codex');
         const cold = coldBackend.coldReview.bind(coldBackend);
-        deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
+        deps.agentBackendById('codex').coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
 
         // A stale counter with no real Stage 1 still renders and archives Round 1.
         const statusPath = path.join(tasksRoot, taskId, 'status.json');
@@ -1638,7 +1672,16 @@ void test('review scope follows prompt round, archives each invocation, and choo
         assert.match(second, /\n\n\[P2\] src\/foo.ts:10 - null deref$/);
         assert.equal(fs.readFileSync(path.join(dir, 'review-cold-codex.md'), 'utf8'), '[P2] src/foo.ts:10 - null deref');
         assert.match(prompts[1], /Scope:\*\* Delta/);
-        assert.match(prompts[1], /subagent_type: code-review-cold/);
+        const anchor = lensPrompts[2];
+        const coldClaude = lensPrompts[3];
+        assert.equal(anchor.role, 'reviewer');
+        assert.match(anchor.prompt ?? '', /Retrieve the full task diff with `git diff main\.\.\.HEAD`/);
+        assert.doesNotMatch(anchor.prompt ?? '', /^\+fix$/m);
+        assert.equal(coldClaude.baseBranch, previousSha);
+        assert.match(coldClaude.prompt ?? '', /^\+fix$/m);
+        assert.doesNotMatch(coldClaude.prompt ?? '', /^\+task$/m);
+        assert.ok(coldClaude.prompt?.includes(`git diff ${previousSha}..${gitAt(activeCwd, 'rev-parse', 'HEAD')} -- ':(top,exclude)tasks'`));
+        assert.ok(prompts[1].includes(COLD_CLAUDE_LENS_RETURN));
     });
 });
 
@@ -1661,9 +1704,9 @@ void test('review retry uses round N-1 archive; equal HEAD and non-ancestor forc
         writeColdCodexArchive(dir, { ...header, round: 2, reviewedSha: gitAt(activeCwd, 'rev-parse', 'HEAD') }, 'aborted attempt');
         const bases: string[] = [];
         const deps = realGitDeps(activeCwd, []);
-        const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+        const coldBackend = deps.agentBackendById('codex');
         const cold = coldBackend.coldReview.bind(coldBackend);
-        deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
+        deps.agentBackendById('codex').coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
         await runCodeReviewPhase(makeState([id]), false, null, deps);
         assert.equal(bases.at(-1), prior);
         assert.equal(findColdCodexArchiveForRound(dir, 2)?.base, prior);
@@ -1698,9 +1741,9 @@ void test('missing, malformed, and unresolved previous records force full review
         writeStatusToFile(path.join(dir, 'status.json'), status);
         const deps = realGitDeps(activeCwd, []);
         const bases: string[] = [];
-        const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+        const coldBackend = deps.agentBackendById('codex');
         const cold = coldBackend.coldReview.bind(coldBackend);
-        deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
+        deps.agentBackendById('codex').coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
         await runCodeReviewPhase(makeState([id]), false, null, deps);
         assert.match(fs.readFileSync(path.join(dir, 'review-cold-codex-run-1.md'), 'utf8'), /no round record for the previous round/);
         fs.writeFileSync(path.join(dir, 'review-cold-codex-run-2.md'), 'malformed header\n');
@@ -1734,9 +1777,9 @@ void test('failed delta facts force full scope before cold-Codex runs', { concur
             };
             deps.getDeltaLineStats = () => failedProbe === 'lines'
                 ? null : [{ path: 'src/foo.ts', added: 1, deleted: 0 }];
-            const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+            const coldBackend = deps.agentBackendById('codex');
             const cold = coldBackend.coldReview.bind(coldBackend);
-            deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
+            deps.agentBackendById('codex').coldReview = (request) => { bases.push(request.baseBranch); return cold(request); };
             await runCodeReviewPhase(makeState([name]), false, null, deps);
             assert.deepEqual(bases, ['main']);
             assert.match(fs.readFileSync(path.join(tasksRoot, name, 'review-cold-codex-run-1.md'), 'utf8'), expectedReason);
@@ -1801,9 +1844,9 @@ void test('archive records the SHA captured before cold-Codex if HEAD moves duri
         writeTask(tasksRoot, 'moving-head');
         const pinnedSha = initReviewRepo(activeCwd);
         const deps = realGitDeps(activeCwd, []);
-        const coldBackend = deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT);
+        const coldBackend = deps.agentBackendById('codex');
         const cold = coldBackend.coldReview.bind(coldBackend);
-        deps.agentBackendFor('cold_reviewer', MIXED_ROLE_ASSIGNMENT).coldReview = (...args) => {
+        deps.agentBackendById('codex').coldReview = (...args) => {
             fs.appendFileSync(path.join(activeCwd, 'src/a.ts'), 'arrived during review\n');
             gitAt(activeCwd, 'add', '.');
             gitAt(activeCwd, 'commit', '-m', 'concurrent');
@@ -1819,7 +1862,6 @@ void test('archive records the SHA captured before cold-Codex if HEAD moves duri
 for (const iteration of [0, 1]) {
     void test(`review invocation parity: foreman round ${iteration + 1} and cold lens`, { concurrency: false }, async () => {
         await withTempTasksAsync(async (tasksRoot, activeCwd) => {
-            const { agentBackendFor } = await import('../src/orchestrator/agents/backend.js');
             const { runClaude } = await import('../src/orchestrator/agents/claude.js');
             const { getClaudeConfig, getCodexConfig } = await import('../src/orchestrator/policy.js');
             const { promptCodeReview } = await import('../src/orchestrator/prompts/index.js');
@@ -1830,7 +1872,11 @@ for (const iteration of [0, 1]) {
                 fs.writeFileSync(path.join(activeCwd, binary), `#!${process.execPath}
 const fs = require('fs');
 fs.appendFileSync(process.env.REVIEW_PARITY_LOG,JSON.stringify({binary:'${binary}',argv:process.argv.slice(2),cwd:process.cwd()})+'\\n');
-console.log(JSON.stringify({type:'result',result:'clean review',session_id:'foreman-session'}));
+const prompt = process.argv[process.argv.indexOf('-p') + 1];
+const result = prompt?.startsWith('Read-only review lens:')
+    ? prompt.includes('COLD_OVERALL_SIGNAL') ? ${JSON.stringify(COLD_CLAUDE_LENS_RETURN)} : ${JSON.stringify(ANCHORED_LENS_RETURN)}
+    : 'clean review';
+console.log(JSON.stringify({type:'result',result,session_id:'foreman-session'}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'clean review'}}));
 console.log(JSON.stringify({type:'turn.completed'}));
 `, { mode: 0o755 });
@@ -1848,21 +1894,30 @@ console.log(JSON.stringify({type:'turn.completed'}));
                 const state = makeState(['parity-review']);
                 const deps = makeDeps({ activeCwd, events: [] });
                 deps.agentBackendFor = agentBackendFor;
+                deps.agentBackendById = agentBackendById;
                 const result = await runCodeReviewPhase(state, false, 'prior-review', deps);
                 assert.equal(result?.agent, 'claude');
                 const scope = { scope: 'full' as const, base: 'main', reason: iteration === 0
                     ? 'Round 1 (initial review)' : 'no round record for the previous round' };
-                const prompt = promptCodeReview(state, 'main', deps.getScopedDiff('main', activeCwd), 'clean review', { ...scope, deltaDiff: null }, []);
+                const prompt = promptCodeReview(state, 'main', deps.getScopedDiff('main', activeCwd), 'clean review', { ...scope, deltaDiff: null }, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
                 const claude = getClaudeConfig('code_review', state.tasks);
                 await runClaude(prompt, false, iteration > 0 ? 'prior-review' : null, claude.model, claude.effort, claude.budget, undefined, activeCwd);
                 const codex = getCodexConfig('code_review', state.tasks);
                 await runColdCodexReview('main', codex.model, codex.effort, activeCwd);
                 const captures = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as {binary:string;argv:string[];cwd:string});
-                assert.equal(captures.length, 4);
-                assert.deepEqual(captures[1], captures[2]);
-                assert.deepEqual(captures[0], captures[3]);
-                assert.deepEqual(captures[0].argv, ['exec','review','--json','-c','model_reasoning_effort=high','--base','main','-m',codex.model]);
-                assert.equal(fs.realpathSync(captures[0].cwd), fs.realpathSync(activeCwd));
+                assert.equal(captures.length, 6);
+                const lenses = captures.slice(0, 3).filter(call => call.binary === 'claude');
+                assert.equal(lenses.length, 2);
+                for (const lens of lenses) {
+                    assert.match(lens.argv[1], /^Read-only review lens:/);
+                    assert.ok(!lens.argv.includes('--resume'));
+                }
+                const cold = captures.slice(0, 3).find(call => call.binary === 'codex');
+                assert.ok(cold);
+                assert.deepEqual(captures[3], captures[4]);
+                assert.deepEqual(cold, captures[5]);
+                assert.deepEqual(cold.argv, ['exec','review','--json','-c','model_reasoning_effort=high','--base','main','-m',codex.model]);
+                assert.equal(fs.realpathSync(cold.cwd), fs.realpathSync(activeCwd));
             } finally {
                 if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
                 if (previousLog === undefined) delete process.env.REVIEW_PARITY_LOG; else process.env.REVIEW_PARITY_LOG = previousLog;
@@ -1923,7 +1978,7 @@ console.log(JSON.stringify({type:'turn.completed'}));
     });
 });
 
-void test('Claude provider skips orchestrator cold lens, removes stale findings and preserves delta round records', { concurrency: false }, async () => {
+void test('Claude provider dispatches both Claude lenses, removes stale findings and preserves delta round records', { concurrency: false }, async () => {
     await withTempTasksAsync(async (tasksRoot, activeCwd) => {
         const id = 'claude-review';
         writeTask(tasksRoot, id);
@@ -1931,7 +1986,8 @@ void test('Claude provider skips orchestrator cold lens, removes stale findings 
         fs.writeFileSync(path.join(dir, 'review-cold-codex.md'), 'stale Codex finding');
         const events: string[] = [];
         const deps = makeDeps({ activeCwd, events, onClaude: prompt => {
-            assert.match(prompt, /two-lens synthesis/);
+            assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
+            assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
             assert.doesNotMatch(prompt, /cold-Codex|codex review|\bCodex\b/);
         } });
         const lookup = deps.agentBackendFor;
@@ -1943,7 +1999,7 @@ void test('Claude provider skips orchestrator cold lens, removes stale findings 
         deps.findColdCodexArchiveForRound = findColdCodexArchiveForRound;
         const state = makeState([id]); state.provider = 'claude';
         await runCodeReviewPhase(state, false, null, deps);
-        assert.deepEqual(events, ['verifyBranch', 'foreman']);
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', 'foreman']);
         assert.equal(fs.existsSync(path.join(dir, 'review-cold-codex.md')), false);
         const first = findColdCodexArchiveForRound(dir, 1);
         assert.deepEqual(first, { round: 1, reviewedSha: 'a'.repeat(40), scope: 'full', base: 'main', reason: 'Round 1 (initial review)' });
@@ -2099,7 +2155,7 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
         const events: string[] = [];
         const findings = '[P2] Example finding — src/a.ts:2\n';
         const deps = realGitDeps(activeCwd, events, prompt => {
-            assert.match(prompt, /Injected Cold-Gemini Findings/);
+            assert.match(prompt, /Cold Lens Findings — Cold-Gemini/);
             assert.ok(prompt.includes(findings));
             assert.ok(prompt.includes(`cold-Gemini reviewed \`${base}..${head}\``));
             assert.match(prompt, /diff --git a\/src\/a\.ts/);
@@ -2112,11 +2168,10 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
             gitAt(activeCwd, 'commit', '-m', 'concurrent change');
             return resolveMergeBase(...args);
         };
-        const lookup = deps.agentBackendFor;
-        deps.agentBackendFor = (role, assignment) => {
-            const backend = lookup(role, assignment);
-            if (role !== 'cold_reviewer') return backend;
-            assert.equal(assignment.cold_reviewer, 'agy');
+        const lookup = deps.agentBackendById;
+        deps.agentBackendById = id => {
+            const backend = lookup(id);
+            if (id !== 'agy') return backend;
             return { ...backend, id: 'agy', coldReview: async request => {
                 events.push('cold');
                 assert.deepEqual(request.range, { baseSha: base, headSha: head, files: ['src/a.ts', 'tasks-guide.md', 'tasks/archived-task/spec.md'] });
@@ -2137,7 +2192,7 @@ void test('Gemini cold review and foreman keep the pinned head when the checkout
             } };
         };
         await runCodeReviewPhase({ ...makeState(ids), provider: 'gemini' }, false, null, deps);
-        assert.deepEqual(events, ['verifyBranch', 'cold', 'foreman']);
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', 'cold', 'foreman']);
         for (const id of ids) {
             const dir = path.join(tasksRoot, id);
             assert.equal(findColdCodexArchiveForRound(dir, 1)?.reviewedSha, head);
@@ -2169,7 +2224,7 @@ for (const failure of ['merge base', 'changed-file list', 'agy result'] as const
             );
             assert.equal(events.includes('foreman'), false);
             assert.equal(events.some(event => event.startsWith('cold:')), failure === 'agy result');
-            assert.equal(fs.readdirSync(path.join(tasksRoot, id)).some(name => /^review-(?:cold-agy|round-)/.test(name)), false);
+            assertAbsentLensArtifacts(path.join(tasksRoot, id));
         });
     });
 }
@@ -2190,10 +2245,10 @@ void test('Gemini delta reuses the previous mixed scope record without resolving
         deps.findColdCodexArchiveForRound = findColdCodexArchiveForRound;
         deps.resolveCommit = ref => ref === 'HEAD' ? head : ref;
         deps.resolveMergeBase = () => { throw new Error('delta already has a base SHA'); };
-        const lookup = deps.agentBackendFor;
-        deps.agentBackendFor = (role, assignment) => {
-            const mock = lookup(role, assignment);
-            return role === 'cold_reviewer' ? { ...mock, coldReview: request => {
+        const lookup = deps.agentBackendById;
+        deps.agentBackendById = id => {
+            const mock = lookup(id);
+            return id === 'agy' ? { ...mock, coldReview: request => {
                 assert.deepEqual(request.range, { baseSha: prior, headSha: head, files: ['src/foo.ts'] });
                 return mock.coldReview(request);
             } } : mock;
@@ -2228,6 +2283,7 @@ for (const scenario of ['ordinary failure', 'usage limit', 'long usage limit mes
                 CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon', 'worktrees'),
                 PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
                 FAKE_AGENT_LOG: path.join(dir, 'agents.log'),
+                FAKE_LENS_LOG: path.join(dir, 'lenses.log'),
                 FAKE_CODEX_RESULTS: JSON.stringify([{ events: codexLimitEvents(message), exit: 1 }]),
             };
             const run = runMainInline(id, delicate ? ['--force'] : [], env, fixture.localDir);
@@ -2240,6 +2296,7 @@ for (const scenario of ['ordinary failure', 'usage limit', 'long usage limit mes
             assert.doesNotMatch(escalation.reason, /x{500}/);
             assert.equal(escalation.usage_limit, usageLimit ? true : undefined);
             assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['codex']);
+            assert.deepEqual(readAgentInvocations(env.FAKE_LENS_LOG).sort(), ['anchored', 'cold']);
             assert.match(escalation.reason, /cold-Codex review could not be obtained/);
             assert.match(escalation.reason, /the code_review phase has not advanced/i);
             if (!usageLimit) {
@@ -2260,3 +2317,321 @@ for (const scenario of ['ordinary failure', 'usage limit', 'long usage limit mes
         });
     });
 }
+
+void test('lens validators require compliance evidence and accept fenced, indented returns', () => {
+    const passed = ANCHORED_LENS_RETURN;
+    const failed = passed.replace('STAGE_1: pass', 'STAGE_1: fail')
+        .replace('STAGE_1_GAPS: (none)', 'STAGE_1_GAPS:\n- AC-1 has no implementation')
+        .replace('OVERALL_SIGNAL: approve', 'OVERALL_SIGNAL: changes_requested');
+    const failWithoutStage2 = failed.replace('STAGE_2_FINDINGS: (none)\n', '');
+    const frame = (body: string) => '```text\r\n' + body.split('\n').map(line => '    ' + line + ' ').join('\r\n') + '\r\n```';
+    const markerOnly = 'STAGE_1: pass\nSTAGE_2_FINDINGS: (none)\nOVERALL_SIGNAL: approve';
+    const emptyTable = passed.replace('| AC-1 | Met | fixture evidence |\n', '');
+    for (const [label, body, carry, valid] of [
+        ['pass', passed, false, true],
+        ['fenced pass', frame(passed), false, true],
+        ['markers only', markerOnly, false, false],
+        ['header and separator only', emptyTable, false, false],
+        ['no Stage 1 gaps section', passed.replace('STAGE_1_GAPS: (none)\n', ''), false, false],
+        ['failed without a gap', failWithoutStage2.replace('- AC-1 has no implementation', '(none)'), false, false],
+        ['failed with a blank bullet', failWithoutStage2.replace('- AC-1 has no implementation', '- '), false, false],
+        ['failed without Stage 2', failWithoutStage2, false, true],
+        ['failed without Stage 2 in carry', frame(failWithoutStage2), true, true],
+        ['failed with Stage 2 in carry', frame(failed), true, true],
+        ['failed with Stage 2 in block', failed, false, false],
+        ['failed with approve in block', failWithoutStage2.replace('changes_requested', 'approve'), false, false],
+        ['failed with approve in carry', failed.replace('changes_requested', 'approve'), true, false],
+    ] as const) assert.equal(isValidAnchoredLensReturn(body, carry), valid, label);
+    assert.ok(isValidColdLensReturn(COLD_CLAUDE_LENS_RETURN));
+    assert.ok(isValidColdLensReturn(frame('COLD_FINDINGS:\n- src/a.ts:1 bug\nCOLD_OVERALL_SIGNAL: changes_requested')));
+    assert.ok(!isValidColdLensReturn('COLD_FINDINGS: (none)\nOVERALL_SIGNAL: approve'));
+    assert.ok(!isValidColdLensReturn('COLD_OVERALL_SIGNAL: approve'));
+    assert.ok(!isValidColdLensReturn(''));
+    assert.ok(!isValidColdLensReturn('COLD_FINDINGS: (none)\nCOLD_OVERALL_SIGNAL: approve_this'));
+});
+
+void test('cold-Claude retains committed canon doc hunks and excludes committed task paths', async () => {
+    await withTempTasksAsync((_, activeCwd) => {
+        const prior = initReviewRepo(activeCwd);
+        fs.mkdirSync(path.join(activeCwd, 'tasks/example-task'), { recursive: true });
+        fs.mkdirSync(path.join(activeCwd, 'docs'));
+        fs.writeFileSync(path.join(activeCwd, 'tasks/example-task/spec.md'), 'spec-only sentinel\n');
+        fs.writeFileSync(path.join(activeCwd, 'docs/decisions.md'), 'changed decision sentinel\n');
+        gitAt(activeCwd, 'add', 'tasks', 'docs');
+        gitAt(activeCwd, 'commit', '-m', 'docs and artifacts');
+        const coldRange = `${prior}..HEAD`;
+        assert.match(gitAt(activeCwd, 'diff', coldRange), /spec-only sentinel/);
+        const diff = getScopedDiffInRange(coldRange, activeCwd, 50_000, { excludeTasks: true });
+        assert.ok(diff);
+        const prompt = promptColdReviewClaude({ diff, coldRange, scopeWord: 'Delta', pinned: false });
+        assert.match(prompt, /diff --git a\/docs\/decisions\.md b\/docs\/decisions\.md/);
+        assert.match(prompt, /^\+changed decision sentinel$/m);
+        assert.doesNotMatch(prompt, /tasks\/|spec-only sentinel/);
+        return Promise.resolve();
+    });
+});
+
+void test('interactive carry round retries only the invalid lens and sends the foreman all returns', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'retry-carry';
+        writeTask(tasksRoot, id);
+        const events: string[] = [];
+        const prompts: ColdReviewRequest[] = [];
+        const deps = makeDeps({
+            activeCwd, events, anchoredReturns: ['', ANCHORED_LENS_RETURN],
+            onLens: request => prompts.push(request),
+            onClaude: (prompt, request) => {
+                assert.equal(request.interactive, true);
+                assert.equal(request.resumeId, null);
+                assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
+                assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
+                assert.match(prompt, /Test Gaps Carried to QA/);
+            },
+        });
+        deps.requireCodeReviewSection = () => ({ testFindings: 'carry' });
+        await runCodeReviewPhase({ ...makeState([id]), provider: 'claude' }, true, 'old-round', deps);
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', 'anchored', 'foreman']);
+        assert.deepEqual(prompts[0], prompts[2]);
+        assert.match(prompts[0].prompt ?? '', /Run Stage 2 this round even if Stage 1 fails/);
+        assert.doesNotMatch(prompts[1].prompt ?? '', /Stage 2/);
+        for (const request of prompts) {
+            assert.ok(!('interactive' in request));
+            assert.ok(!('resumeId' in request));
+        }
+    });
+});
+
+for (const label of ['anchored', 'cold-Claude'] as const) {
+    void test(`${label} invalid return twice leaves no round artifacts`, async () => {
+        await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+            const id = 'bad-lens';
+            writeTask(tasksRoot, id);
+            const events: string[] = [];
+            const invalid = ['', 'unstructured'];
+            const deps = makeDeps({
+                activeCwd, events, anchoredReturns: label === 'anchored' ? invalid : undefined,
+                coldClaudeReturns: label === 'cold-Claude' ? invalid : undefined,
+            });
+            await assert.rejects(runCodeReviewPhase(makeState([id]), false, null, deps),
+                (error: unknown) => error instanceof AgentSessionError && error.kind === 'exit_code' &&
+                    error.reason.includes(`${label} code-review lens`) && /invalid or empty response twice/.test(error.reason));
+            assert.equal(events.filter(event => event === label.toLowerCase()).length, 2);
+            assert.ok(!events.includes('foreman'));
+            assertAbsentLensArtifacts(path.join(tasksRoot, id));
+        });
+    });
+}
+
+void test('all lenses settle and Codex usage limit takes precedence over an anchored failure', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'parallel-failure';
+        writeTask(tasksRoot, id);
+        const events: string[] = [];
+        const deps = makeDeps({
+            activeCwd, events, onLens: request => {
+                if (request.role === 'reviewer') throw new AgentSessionError({ agent: 'claude', kind: 'exit_code', reason: 'lost authorization' });
+            },
+        });
+        const lookup = deps.agentBackendById;
+        let finishCold!: () => void;
+        const delayed = new Promise<void>(resolve => { finishCold = resolve; });
+        deps.agentBackendById = id => {
+            const backend = lookup(id);
+            return { ...backend, coldReview: async request => {
+                if (id === 'codex') {
+                    events.push('codex limit');
+                    return { success: false, findings: '', durationMs: 0, usageLimit: true, failureMessage: PLAN_LIMIT };
+                }
+                const review = await backend.coldReview(request);
+                await delayed;
+                events.push('cold-Claude settled');
+                return review;
+            } };
+        };
+        let settled = false;
+        const run = runCodeReviewPhase(makeState([id]), false, null, deps).finally(() => { settled = true; });
+        const rejection = assert.rejects(run, (error: unknown) => error instanceof AgentSessionError &&
+            error.kind === 'usage_limit' && error.agent === 'codex' && error.reason.includes(PLAN_LIMIT));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(settled, false, 'must wait for the cold-Claude process to finish even after the other failures');
+        assertAbsentLensArtifacts(path.join(tasksRoot, id));
+        finishCold();
+        await rejection;
+        assert.deepEqual(events, ['verifyBranch', 'anchored', 'cold-claude', 'codex limit', 'cold-Claude settled']);
+        assertAbsentLensArtifacts(path.join(tasksRoot, id));
+    });
+});
+
+const OVERSIZED_FINDING = 'uncut-lens-evidence '.repeat(32_000);
+const LARGE_ANCHORED = ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', `STAGE_2_FINDINGS:\n- ${OVERSIZED_FINDING}`);
+const LARGE_COLD = COLD_CLAUDE_LENS_RETURN.replace('COLD_FINDINGS: (none)', `COLD_FINDINGS:\n- ${OVERSIZED_FINDING}`);
+
+void test('oversized lens returns are read by path and persisted exactly, including with real Claude argv', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'oversized-returns';
+        writeTask(tasksRoot, id);
+        const dir = path.join(tasksRoot, id);
+        const deps = makeDeps({
+            activeCwd, events: [], anchoredReturns: [LARGE_ANCHORED], coldClaudeReturns: [LARGE_COLD],
+            onClaude: prompt => {
+                assert.match(prompt, /read each file below in full/);
+                assert.match(prompt, /tasks\/oversized-returns\/review-anchored\.md/);
+                assert.match(prompt, /tasks\/oversized-returns\/review-cold-claude\.md/);
+                assert.match(prompt, /tasks\/oversized-returns\/review-cold-codex\.md/);
+                assert.doesNotMatch(prompt, /uncut-lens-evidence|null deref/);
+                assert.ok(Buffer.byteLength(claudePromptArg(prompt, { interactive: false, resumeId: null })) <= CODE_REVIEW_PROMPT_BYTE_BUDGET);
+            },
+        });
+        deps.getScopedDiff = () => ({ diff: 'é'.repeat(25_000), truncated: false });
+        await runCodeReviewPhase(makeState([id]), false, null, deps);
+        assert.equal(fs.readFileSync(path.join(dir, 'review-anchored.md'), 'utf8'), LARGE_ANCHORED);
+        assert.equal(fs.readFileSync(path.join(dir, 'review-cold-claude.md'), 'utf8'), LARGE_COLD);
+
+        // Isolate CLI stdout from the test runner since the mock returns over 1 MB of findings.
+        const log = path.join(activeCwd, 'foreman-arg');
+        fs.writeFileSync(path.join(activeCwd, 'claude'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const prompt = args[args.indexOf('-p') + 1];
+let result = 'foreman finished';
+if (prompt.startsWith('Read-only review lens:')) {
+    const file = prompt.includes('COLD_OVERALL_SIGNAL') ? 'review-cold-claude.md' : 'review-anchored.md';
+    result = fs.readFileSync(${JSON.stringify(dir)} + '/' + file, 'utf8');
+} else {
+    fs.writeFileSync(${JSON.stringify(log)}, prompt);
+}
+console.log(JSON.stringify({type:'result',result,session_id:'fixture'}));
+`, { mode: 0o755 });
+        const modulePath = (file: string) => JSON.stringify(path.join(process.cwd(), file));
+        const script = `
+            import { runCodeReviewPhase } from ${modulePath('src/orchestrator/phases/code-review.ts')};
+            import { agentBackendFor, agentBackendById } from ${modulePath('src/orchestrator/agents/backend.ts')};
+            const cwd = process.cwd();
+            const diff = { diff: 'é'.repeat(25_000), truncated: false };
+            const deps = {
+                agentBackendFor, agentBackendById, getActiveCwd: () => cwd, verifyBranch() {},
+                getBaseBranch: () => 'main', getAffectedFiles: () => ({ ok: true, files: [] }),
+                verifyHandoffAgainstDiff: () => [], getMaxReviewLoops: () => 3, getEffectiveSize: () => 'M',
+                resolveCommit: () => 'a'.repeat(40), getScopedDiff: () => diff, getScopedDiffInRange: () => diff,
+                requireCodeReviewSection: () => ({}), writeRoundRecord() {},
+            };
+            await runCodeReviewPhase(${JSON.stringify({ ...makeState([id]), provider: 'claude' })}, false, null, deps);
+        `;
+        const run = spawnSync(process.execPath, [
+            '--import', path.join(process.cwd(), 'tests/md-loader-register.mjs'),
+            '--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script,
+        ], { cwd: activeCwd, env: { ...process.env, PATH: `${activeCwd}${path.delimiter}${process.env.PATH ?? ''}` },
+            encoding: 'utf8', maxBuffer: 4_000_000 });
+        assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+        const sent = fs.readFileSync(log, 'utf8');
+        assert.match(sent, /^Unattended session:/);
+        assert.ok(Buffer.byteLength(sent) <= CODE_REVIEW_PROMPT_BYTE_BUDGET);
+        assert.match(sent, /review-anchored\.md/);
+        assert.match(sent, /review-cold-claude\.md/);
+        assert.doesNotMatch(sent, /uncut-lens-evidence/);
+        assert.equal(fs.readFileSync(path.join(dir, 'review-anchored.md'), 'utf8'), LARGE_ANCHORED);
+        assert.equal(fs.readFileSync(path.join(dir, 'review-cold-claude.md'), 'utf8'), LARGE_COLD);
+    });
+});
+
+void test('oversized foreman by-path and lens argv park before the corresponding launch', async () => {
+    await withTempTasksAsync(async (tasksRoot, activeCwd) => {
+        const id = 'argv-budget';
+        writeTask(tasksRoot, id);
+        const events: string[] = [];
+        const deps = makeDeps({ activeCwd, events });
+        const state = { ...makeState([id]), provider: 'claude' as const };
+        deps.getScopedDiff = () => ({ diff: 'é'.repeat(50_000), truncated: false });
+        await assert.rejects(runCodeReviewPhase(state, false, null, deps), /anchored lens prompt is \d+ bytes.*prompt budget/);
+        assert.deepEqual(events, ['verifyBranch']);
+        assertAbsentLensArtifacts(path.join(tasksRoot, id));
+
+        state.tasks[0].status.full_send = true;
+        deps.getScopedDiff = () => ({ diff: 'diff', truncated: false });
+        deps.getAffectedFiles = () => ({ ok: true, files: Array.from({ length: 2000 }, (_, i) => `src/${i}/${'é'.repeat(28)}.ts`) });
+        await assert.rejects(runCodeReviewPhase(state, false, null, deps), /code_review foreman prompt is \d+ bytes.*prompt budget/);
+        assert.deepEqual(events, ['verifyBranch', 'verifyBranch', 'anchored', 'cold-claude']);
+    });
+});
+
+for (const delicate of [false, true]) {
+    void test(`foreman bookkeeping stops without a fresh Claude session (delicate full-send=${delicate})`, () => {
+        withTempDir('review-resume-miss-', dir => {
+            const id = 'resume-miss';
+            const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
+            const before = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            Object.assign(before, { provider: 'claude', delicate, full_send: delicate });
+            writeStatusToFile(fixture.statusPath, before);
+            fs.writeFileSync(path.join(fixture.tasksRoot, id, 'review.md'), '# Code Review\n');
+            const log = path.join(dir, 'argv.jsonl');
+            const env = {
+                ...process.env, CANON_PROVIDER: undefined, CANON_TASKS_DIR_OVERRIDE: fixture.tasksRoot,
+                CANON_WORKTREES_ROOT: path.join(fixture.localDir, '.canon/worktrees'),
+                PATH: fixture.fakeBins + path.delimiter + process.env.PATH,
+                FAKE_AGENT_LOG: path.join(dir, 'agents.log'),
+                FAKE_AGENT_ARGV_LOG: log,
+                FAKE_LENS_LOG: path.join(dir, 'lenses.log'),
+                FAKE_CLAUDE_SESSION_ID: 'unavailable-review-session',
+                FAKE_CLAUDE_RESUME_MISSING: '1',
+            };
+            const run = runMainInline(id, delicate ? ['--force'] : [], env, fixture.localDir);
+            const output = combinedOutput(run);
+            assert.equal(run.status, 2, output);
+            assert.match(output, /Phase 'code_review' did not reach 'done'.*stored reviewer session.*could not be resumed/);
+            assert.match(output, /Re-running `canon run resume-miss` runs a fresh review round with all lenses/);
+            assert.equal(output.includes('startup requires --force'), delicate);
+            assert.deepEqual(readAgentInvocations(env.FAKE_LENS_LOG).sort(), ['anchored', 'cold']);
+            const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { agent: string; argv: string[] });
+            assert.deepEqual(calls.map(({ agent, argv }) => [agent, argv.includes('--resume')]), [['claude', false], ['claude', true]]);
+            assert.doesNotMatch(calls[0].argv[1], /PIPELINE GUARDRAIL/);
+            assert.match(calls[1].argv[1], /PIPELINE GUARDRAIL/);
+            assert.equal(calls[1].argv.at(-1), 'unavailable-review-session');
+            const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
+            assert.ok(!['done', 'blocked'].includes(after.phases.code_review?.status ?? ''));
+            for (const key of ['iterations', 'iterations_current_loop', 'iterations_total', 'changes_requested_total', 'preflight_rejections_current_loop', 'preflight_rejections_total', 'auto_block_count'] as const) {
+                assert.equal(after.phases.code_review?.[key], before.phases.code_review?.[key], key);
+            }
+            assert.deepEqual(after.escalations, before.escalations);
+            if (delicate) {
+                assert.match(output, /A delicate task in this run has full-send on, so startup requires --force\. Canon still checks every Affected Files manifest, but --force lets implement continue past manifest problems and skips the change gate for each task with a manifest problem\. Fix any Affected Files problem first, or turn full-send off\./);
+                const next = runMainInline(id, [], env, fixture.localDir);
+                assert.equal(next.status, 1, combinedOutput(next));
+                assert.match(combinedOutput(next), /requires --force/);
+                assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['claude', 'claude']);
+            }
+        });
+    });
+}
+
+void test('foreman bookkeeping resume miss names the bundle phases at the stop', async () => {
+    await withTempTasksAsync((tasksRoot, activeCwd) => {
+        const ids = ['bundle-first', 'bundle-second'];
+        for (const id of ids) {
+            writeTask(tasksRoot, id);
+            const status = readStatus(id);
+            status.phases.code_review!.status = 'in_progress';
+            status.sessions = { reviewer: 'stored-review-session' };
+            status.session_backends = { reviewer: 'claude' };
+            writeStatusToFile(path.join(tasksRoot, id, 'status.json'), status);
+            assert.equal(deriveTopLevelStatus(status), 'code_review');
+        }
+        // A checked verdict is enough to recover the first member at routing time.
+        fs.writeFileSync(path.join(tasksRoot, ids[0], 'review.md'), '# Review\n\n## Final Verdict\n\n- [x] **Approved**\n');
+        setupInvocationLoggingCliTools(activeCwd);
+        const env = {
+            PATH: activeCwd + path.delimiter + process.env.PATH,
+            FAKE_AGENT_LOG: path.join(activeCwd, 'agents.log'),
+            FAKE_CLAUDE_RESUME_MISSING: '1',
+        };
+        const run = runCheckAndRouteInFixture(tasksRoot, activeCwd, ids, env);
+        assert.equal(run.status, 2, run.output);
+        assert.match(run.output, /could not be resumed/);
+        assert.match(run.output, /different phases \(bundle-first: qa, bundle-second: code_review\)/);
+        assert.match(run.output, /same-phase check until they are brought back to one phase/);
+        assert.doesNotMatch(run.output, /runs a fresh review round/);
+        assert.equal(deriveTopLevelStatus(readStatus(ids[0])), 'qa');
+        assert.equal(deriveTopLevelStatus(readStatus(ids[1])), 'code_review');
+        assert.deepEqual(readAgentInvocations(env.FAKE_AGENT_LOG), ['claude']);
+        return Promise.resolve();
+    });
+});

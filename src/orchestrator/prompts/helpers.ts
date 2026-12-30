@@ -50,6 +50,12 @@ export const QA_STARTUP =
     'Read docs/lessons-learned.md for recent insights to distill.\n' +
     'No full codebase context needed for QA — read each task\'s spec.md, handoff.md, and notes.md directly.';
 
+export const LENS_HEADLESS =
+    'Read-only review lens: this runs non-interactively and nobody will answer questions. ' +
+    'Do the review yourself and reply in the return format this prompt defines. That reply is the only output canon reads. ' +
+    'Do not create, modify, or delete files. Do not spawn sub-agents or run review skills or other reviewers. ' +
+    'Do not run `canon task phase` or any other command that changes the repository, worktree, or task state.';
+
 export const CLAUDE_HEADLESS =
     'Unattended session: this runs non-interactively — nobody reads your messages or answers questions until the phase ends. Don\'t stop to ask for confirmation or clarification. When something is ambiguous, record the question and the interpretation you chose in this phase\'s artifact or in `tasks/<id>/notes.md`, and proceed on it.\n' +
     '\n' +

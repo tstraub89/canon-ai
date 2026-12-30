@@ -15,6 +15,9 @@ import { PITFALLS_DOCS_ROOT_ENV, PITFALLS_HEADING } from '../src/orchestrator/pi
 import {
     SPEC_MANIFEST_CONTRACT,
     promptCodeReview,
+    promptAnchoredReview,
+    promptColdReviewClaude,
+    type CodeReviewScopeForPrompt,
     promptImplement,
     promptImplementResume,
     promptImplementParkResume,
@@ -28,7 +31,9 @@ import {
     promptSpecRevision,
     promptSpecReview,
 } from '../src/orchestrator/prompts/index.js';
-import { runClaude } from '../src/orchestrator/agents/claude.js';
+import { ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN } from './run-task-safety-helpers.js';
+import { CODE_REVIEW_PROMPT_BYTE_BUDGET } from '../src/orchestrator/phases/code-review.js';
+import { claudePromptArg, runClaude } from '../src/orchestrator/agents/claude.js';
 import { CLAUDE_HEADLESS, CLAUDE_STARTUP, CODEX_STARTUP, toResumePrompt } from '../src/orchestrator/prompts/helpers.js';
 import type { PipelineState, StatusJson, TaskContext } from '../src/orchestrator/types.js';
 
@@ -640,9 +645,57 @@ for (const resumed of [false, true]) {
     });
 }
 
-void test('round-N foreman reads red-first evidence across the whole handoff', () => {
-    assert.doesNotMatch(promptCodeReview(baseState), /red-first evidence is read across the whole handoff/);
-    assert.match(promptCodeReview(codeReviewRoundNState), /red-first evidence is read across the whole handoff \(baseline section and every Iteration subsection\)/);
+const FULL_REVIEW_SCOPE = { scope: 'full', reason: 'Round 1 (initial review)', base: 'main', deltaDiff: null } as const;
+
+function anchoredPrompt(state: PipelineState, carryTestGaps = false, scope: CodeReviewScopeForPrompt = FULL_REVIEW_SCOPE): string {
+    return promptAnchoredReview(state, {
+        baseBranch: 'main', scope, carryTestGaps, pin: null, diff: { diff: 'inline full patch', truncated: false },
+    });
+}
+
+void test('anchored prompts read task files by path, with delta and carry instructions per round', () => {
+    const first = anchoredPrompt(baseState);
+    assert.match(first, /Round 1 \(implementation iteration 1\)/);
+    assert.ok(first.includes('inline full patch'));
+    assert.match(first, /Read each file listed below before reviewing/);
+    assert.ok(first.includes(`tasks/${TASK_ID}/spec.md`));
+    assert.ok(first.includes(`tasks/${TASK_ID}/handoff.md`));
+    assert.ok(!first.includes(`tasks/${TASK_ID}/review.md`));
+    assert.doesNotMatch(first, /Run Stage 2 this round even if Stage 1 fails/);
+    const later = anchoredPrompt(codeReviewRoundNState, true, { scope: 'delta', base: 'prior', reason: 'delta', deltaDiff: null });
+    assert.match(later, /Round 2.*review scope: Delta/i);
+    assert.ok(later.includes(`tasks/${TASK_ID}/review.md`));
+    assert.match(later, /Read the Iteration 1 section.*red-first evidence across the whole handoff.*latest filled Self-Check row/);
+    assert.match(later, /Retrieve the full task diff with `git diff main\.\.\.HEAD`/);
+    assert.doesNotMatch(later, /inline full patch/);
+    assert.match(later, /Run Stage 2 this round even if Stage 1 fails.*product-code `file:line`/);
+});
+
+void test('anchored prompt stays within budget for an oversized spec', () => {
+    const specPath = path.join(tmpRoot, TASK_ID, 'spec.md');
+    const spec = fs.readFileSync(specPath, 'utf8');
+    const marker = 'FULL-SPEC-TEXT-SENTINEL';
+    try {
+        fs.appendFileSync(specPath, marker.repeat(10_000));
+        assert.ok(fs.statSync(specPath).size > CODE_REVIEW_PROMPT_BYTE_BUDGET);
+        const prompt = anchoredPrompt(baseState);
+        assert.ok(prompt.includes(`tasks/${TASK_ID}/spec.md`));
+        assert.ok(!prompt.includes(marker));
+        assert.ok(Buffer.byteLength(claudePromptArg(prompt, { interactive: false, resumeId: null, headlessMode: 'lens' })) <= CODE_REVIEW_PROMPT_BYTE_BUDGET);
+    } finally {
+        fs.writeFileSync(specPath, spec);
+    }
+});
+
+void test('cold-Claude prompt supplies only the spec-blind diff and retrieval range', () => {
+    const prompt = promptColdReviewClaude({
+        diff: { diff: 'reviewed patch', truncated: true }, coldRange: 'prior..pinned', scopeWord: 'Delta', pinned: true,
+    });
+    assert.match(prompt, /Delta review range: `prior\.\.pinned`/);
+    assert.match(prompt, /reviewed patch/);
+    assert.ok(prompt.includes("git diff prior..pinned -- ':(top,exclude)tasks'"));
+    assert.match(prompt, /Treat those hunks as reviewed text/);
+    assert.doesNotMatch(prompt, /spec\.md|handoff\.md|review\.md|acceptance criteria|tasks\//i);
 });
 
 void test('task artifact prompts carry the canonical file citation rule', () => {
@@ -833,7 +886,7 @@ void test('promptImplementReroute single-task at reroute #2 retains strong-ancho
 });
 
 void test('promptCodeReview_round1', () => {
-    const actual = normalize(promptCodeReview(baseState));
+    const actual = normalize(promptCodeReview(baseState, 'main', null, 'No findings.', null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
     recordOrAssert('promptCodeReview_round1', actual);
 });
 
@@ -841,10 +894,10 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
     const gemini = (state: PipelineState): PipelineState => ({ ...state, provider: 'gemini' });
     const claude = (state: PipelineState): PipelineState => ({ ...state, provider: 'claude' });
     const carryRounds = {
-        promptCodeReview_carry_round1: promptCodeReview(baseState, 'main', null, null, null, [], null, true),
-        promptCodeReview_carry_round3: promptCodeReview(codeReviewRound3State, 'main', null, null, null, [], null, true),
-        claude_code_review_carry_round1: promptCodeReview(claude(baseState), 'main', null, null, null, [], null, true),
-        gemini_code_review_carry_round1: promptCodeReview(gemini(baseState), 'main', null, 'No findings.', null, [], AGY_PIN, true),
+        promptCodeReview_carry_round1: promptCodeReview(baseState, 'main', null, 'No findings.', null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        promptCodeReview_carry_round3: promptCodeReview(codeReviewRound3State, 'main', null, 'No findings.', null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        claude_code_review_carry_round1: promptCodeReview(claude(baseState), 'main', null, null, null, [], null, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        gemini_code_review_carry_round1: promptCodeReview(gemini(baseState), 'main', null, 'No findings.', null, [], AGY_PIN, true, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
     };
     for (const [key, prompt] of Object.entries(carryRounds)) {
         recordOrAssert(key, normalize(prompt));
@@ -865,8 +918,6 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
         assert.match(prompt, /a round with only spec gaps is still `spec_gap`/);
         assert.match(prompt, /Check the product code yourself for every test gap, whichever lens reported it/);
         assert.match(prompt, /If you can't confirm the behavior, the finding is a `code-bug`/);
-        assert.match(prompt, /For each test problem in either stage.*citing product code by `file:line`/);
-        assert.match(prompt, /This round, `STAGE_1: fail` may come with Stage 2 findings/);
         assert.match(prompt, /### Test Gaps Carried to QA/);
         assert.match(prompt, /Never use an H2, which would cut the verdict off from the round/);
         assert.match(prompt, /report every test problem as a `code-bug` finding in the task it belongs to/);
@@ -874,7 +925,6 @@ void test('carrying code-review test gaps is opt-in and has provider and round g
         assert.match(prompt, /Each entry gives the untested behavior, the acceptance criterion or test file, and the product-code `file:line`/);
         assert.match(prompt, /Mark each affected acceptance criterion Partial with the note `test gap only`, and mark Stage 1 as Pass/);
         assert.match(prompt, /Only `test-gap` findings, with or without nits/);
-        assert.match(prompt, /Stage 2.*even if Stage 1 fails/);
         assert.doesNotMatch(prompt, /Test-integrity findings are always code-bugs\./);
         assert.doesNotMatch(prompt, /or test integrity is compromised/);
     }
@@ -891,34 +941,19 @@ void test('rendered code-review foreman requires quoted citations to match exact
     assert.match(output, /use `file:line` or the unquoted `§Name` form instead\./);
 });
 
-void test('code-review foreman distinguishes valid clean and missing lens returns in every render', () => {
+void test('foreman template and render omit reviewer dispatch and blocked commands', () => {
+    const template = fs.readFileSync('src/orchestrator/prompts/templates/code-review-foreman.md', 'utf8');
+    const forbidden = /subagent_type|code-review-anchored|code-review-cold|run_in_background|blockedCommands|spawn|code_review blocked/;
+    assert.doesNotMatch(template, forbidden);
     for (const output of [
         promptCodeReview(baseState),
         promptCodeReview(codeReviewRoundNState),
-        promptCodeReview(codeReviewRoundNState, 'main', null, null, { scope: 'delta', base: 'HEAD~1', reason: 'delta', deltaDiff: { diff: 'delta', truncated: false } }),
+        promptCodeReview(codeReviewRoundNState, 'main', null, null, { scope: 'delta', base: 'HEAD~1', reason: 'delta', deltaDiff: null }),
         promptCodeReview(baseState, 'main', null, null, null, ['src/extra-helper.ts']),
     ]) {
-        assert.doesNotMatch(output, /quiet lens output is a bug/);
-        assert.match(output, /STAGE_2_FINDINGS: \(none\)/);
-        assert.match(output, /COLD_FINDINGS: \(none\)/);
-        assert.match(output, /STAGE_1: fail/);
-        assert.match(output, /re-spawn/);
-        assert.match(output, /approval evidence/);
-        assert.match(output, /no verdict box/);
-        assert.match(output, /code_review blocked/);
-        assert.match(output, /exactly the two Claude lenses/);
-        assert.match(output, /never substitute your own review/);
-    }
-});
-
-void test('missing lens stop renders a blocked command for every bundle member', () => {
-    const peer = makeTask({ taskId: 'test-pf-blocked-peer', title: 'Blocked peer' });
-    const dir = path.join(tmpRoot, peer.taskId);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(peer.status));
-    const output = promptCodeReview({ tasks: [baseState.tasks[0], peer], provider: 'mixed', tier: 'full', isBundle: true });
-    for (const id of [TASK_ID, peer.taskId]) {
-        assert.match(output, new RegExp(`canon task phase ${id} code_review blocked`));
+        assert.doesNotMatch(output, forbidden);
+        assert.match(output, /A missing lens is not approval evidence/);
+        assert.match(output, /code_review done <verdict>/);
     }
 });
 
@@ -935,8 +970,8 @@ void test('Claude headless guidance stays out of interactive startup', () => {
 });
 
 void test('lens charters preserve clean forms and high recall while limiting delegation', () => {
-    const anchored = fs.readFileSync(path.resolve('.claude/agents/code-review-anchored.md'), 'utf8');
-    const cold = fs.readFileSync(path.resolve('.claude/agents/code-review-cold.md'), 'utf8');
+    const anchored = fs.readFileSync(path.resolve('src/orchestrator/prompts/templates/code-review-anchored.md'), 'utf8');
+    const cold = fs.readFileSync(path.resolve('src/orchestrator/prompts/templates/code-review-cold.md'), 'utf8');
     assert.match(anchored, /STAGE_2_FINDINGS: \(none\)/);
     assert.match(cold, /COLD_FINDINGS: \(none\)/);
     for (const charter of [anchored, cold]) {
@@ -1033,26 +1068,26 @@ void test('plan feasibility reaches ordinary, bundle, reroute, and fast-tier com
 });
 
 void test('promptCodeReview_fullSendOutOfScope', () => {
-    const actual = normalize(promptCodeReview(baseState, 'main', null, null, null, ['src/extra-helper.ts']));
+    const actual = normalize(promptCodeReview(baseState, 'main', null, 'No findings.', null, ['src/extra-helper.ts'], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
     recordOrAssert('promptCodeReview_fullSendOutOfScope', actual);
     assert.match(actual, /src\/extra-helper\.ts/);
     assert.match(actual, /### Affected Files/);
 });
 
-void test('promptCodeReview renders the synthesis foreman, Claude subagents, and injected cold-Codex lens', () => {
-    const actual = normalize(promptCodeReview(baseState, 'main', null, 'P2 - null deref at src/foo.ts:10'));
+void test('promptCodeReview inlines the three lens returns verbatim', () => {
+    const external = 'P2 - null deref at src/foo.ts:10';
+    const actual = promptCodeReview(baseState, 'main', null, external, null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
     assert.match(actual, /synthesis foreman/);
-    assert.match(actual, /subagent_type: code-review-anchored/);
-    assert.match(actual, /subagent_type: code-review-cold/);
-    assert.match(actual, /Do not give it `spec\.md`, ACs, handoff rationale, canon docs/);
-    assert.match(actual, /P2 - null deref at src\/foo\.ts:10/);
-    assert.match(actual, /third lens input/);
-    assert.match(actual, /three review inputs/);
-    assert.match(actual, /Do not run `codex` yourself/);
+    assert.ok(actual.includes(ANCHORED_LENS_RETURN));
+    assert.ok(actual.includes(COLD_CLAUDE_LENS_RETURN));
+    assert.ok(actual.includes(external));
+    assert.match(actual, /Cold Lens Findings — Cold-Codex/);
+    assert.match(actual, /Use the supplied returns/);
 });
 
 void test('promptCodeReview_roundN', () => {
-    const actual = normalize(promptCodeReview(codeReviewRoundNState));
+    const actual = normalize(promptCodeReview(codeReviewRoundNState, 'main', null, 'No findings.', null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
+    assert.match(actual, /read `tasks\/test-pf-001\/spec\.md`, the prior rounds in `tasks\/test-pf-001\/review\.md`, and the Iteration 1 section of `tasks\/test-pf-001\/handoff\.md`/);
     recordOrAssert('promptCodeReview_roundN', actual);
 });
 
@@ -1061,15 +1096,12 @@ void test('promptCodeReview_deltaRound', () => {
         { diff: 'full diff', truncated: false }, 'cold findings', {
             scope: 'delta', base: 'a'.repeat(40), reason: 'delta',
             deltaDiff: { diff: 'delta diff', truncated: false },
-        }));
+        }, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN));
     recordOrAssert('promptCodeReview_deltaRound', actual);
-    assert.match(actual, /subagent_type: code-review-anchored/);
-    assert.match(actual, /subagent_type: code-review-cold/);
+    assert.match(actual, /Cold Lens Findings — Cold-Claude/);
     assert.match(actual, /delta diff/);
     assert.doesNotMatch(actual, /```diff\nfull diff\n```/);
     assert.match(actual, /git diff main\.\.\.HEAD/);
-    assert.match(actual, /Retrieve the full task diff with `git diff main\.\.\.HEAD` and give it that full diff, not the delta,/);
-    assert.match(actual, /sibling-site sweep may search other code files/);
 });
 
 void test('promptCodeReview delta round retrieves the diff when injection fails', () => {
@@ -1251,8 +1283,8 @@ void test('promptQa bundle ignores prTemplate — bundles skip pr-body.md', () =
 
 void test('anchored review charter checks project patterns without changing categories or the cold lens', () => {
     const worktreeRoot = process.cwd();
-    const anchored = fs.readFileSync(path.join(worktreeRoot, '.claude/agents/code-review-anchored.md'), 'utf8');
-    const cold = fs.readFileSync(path.join(worktreeRoot, '.claude/agents/code-review-cold.md'), 'utf8');
+    const anchored = fs.readFileSync(path.join(worktreeRoot, 'src/orchestrator/prompts/templates/code-review-anchored.md'), 'utf8');
+    const cold = fs.readFileSync(path.join(worktreeRoot, 'src/orchestrator/prompts/templates/code-review-cold.md'), 'utf8');
 
     assert.match(anchored, /docs\/patterns\.md/);
     assert.match(anchored, /Trigger Table/);
@@ -1341,11 +1373,11 @@ void test('AC-11 — structural relocation: presence tokens appear in destinatio
     assert.doesNotMatch(foreman, /Name effects to DELETE/);
     assert.doesNotMatch(foreman, /Prefer positive or structural assertions/);
 
-    const anchored = readRepoFile('.claude/agents/code-review-anchored.md');
+    const anchored = readRepoFile('src/orchestrator/prompts/templates/code-review-anchored.md');
     assert.doesNotMatch(anchored, /Name effects to DELETE/);
     assert.doesNotMatch(anchored, /Prefer positive or structural assertions/);
 
-    const cold = readRepoFile('.claude/agents/code-review-cold.md');
+    const cold = readRepoFile('src/orchestrator/prompts/templates/code-review-cold.md');
     assert.match(cold, /Sibling-site sweep/);
     assert.doesNotMatch(cold, /Name effects to DELETE/);
     assert.doesNotMatch(cold, /Prefer positive or structural assertions/);
@@ -1669,9 +1701,10 @@ for (const [key, getState] of [
     ['claude_code_review_round1', () => baseState], ['claude_code_review_round2', () => codeReviewRoundNState],
 ] as const) {
     void test(`${key} golden`, () => {
-        const prompt = promptCodeReview({ ...getState(), provider: 'claude' }, 'main');
+        const prompt = promptCodeReview({ ...getState(), provider: 'claude' }, 'main', null, null, null, [], null, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN);
         assert.doesNotMatch(prompt, /cold-Codex|codex review|\bCodex\b/);
-        assert.match(prompt, /two-lens synthesis/);
+        assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
+        assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
         recordOrAssert(key, normalize(prompt));
     });
 }
@@ -1753,8 +1786,8 @@ void test('Self-Check authoring prompts retain evidence and whole-branch superse
     assert.match(revision, /adds, renames, or changes behavioral tests, contracts, or guards, or a review finding says an earlier row is contradicted/);
     assert.match(revision, /Each row you write restates that check's evidence for all work on the branch, not only this round, and supersedes the earlier version of that row; leave earlier rows in place as history/);
     assert.match(promptImplementResume(baseState), /the `## Self-Check` evidence table — test integrity, restatement sweep, sibling parity, each with evidence or `N\/A — <reason>`/);
-    const foreman = promptCodeReview(codeReviewRoundNState);
-    assert.match(foreman, /red-first evidence is read across the whole handoff[^\n]*Also tell the anchored lens to read Self-Check evidence across the baseline `## Self-Check` section and every Iteration `### Self-Check` subsection, and to judge the effective record: for each check, the latest filled row; superseded rows are history and are not judged/);
+    const anchored = anchoredPrompt(codeReviewRoundNState);
+    assert.match(anchored, /red-first evidence across the whole handoff.*latest filled Self-Check row per check/);
 });
 
 const AGY_PIN = { headSha: 'f'.repeat(40), coldRange: `${'e'.repeat(40)}..${'f'.repeat(40)}` };
@@ -1768,8 +1801,8 @@ void test('Gemini prompts name their roles without Codex wording', () => {
         gemini_spec_review: promptSpecReview(initial),
         gemini_implement: promptImplement(initial),
         gemini_qa: promptQa(initial),
-        gemini_code_review_round1: promptCodeReview(initial, 'main', null, reviewed, null, [], AGY_PIN),
-        gemini_code_review_round2: promptCodeReview(gemini(codeReviewRoundNState), 'main', null, reviewed, null, [], AGY_PIN),
+        gemini_code_review_round1: promptCodeReview(initial, 'main', null, reviewed, null, [], AGY_PIN, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
+        gemini_code_review_round2: promptCodeReview(gemini(codeReviewRoundNState), 'main', null, reviewed, null, [], AGY_PIN, false, ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN),
     };
     for (const [key, prompt] of Object.entries(rendered)) {
         assert.doesNotMatch(prompt, /codex/i, key);
@@ -1784,7 +1817,7 @@ void test('Gemini prompts name their roles without Codex wording', () => {
     assert.match(rendered.gemini_implement, /the orchestrator owns commits/);
     assert.doesNotMatch(rendered.gemini_implement.split('## Relevant Pitfalls')[0], /sandbox/);
     assert.match(rendered.gemini_code_review_round2, /This is Round 2/);
-    assert.match(rendered.gemini_code_review_round1, /Injected Cold-Gemini Findings/);
+    assert.match(rendered.gemini_code_review_round1, /Cold Lens Findings — Cold-Gemini/);
     assert.doesNotMatch(toResumePrompt(rendered.gemini_implement), /the orchestrator owns commits/);
     assert.doesNotMatch(promptImplementReroute(reroute, true), /the orchestrator owns commits/);
 });
@@ -1794,26 +1827,20 @@ void test('every Gemini foreman range ends at the pinned reviewed head', () => {
     const deltaBase = 'e'.repeat(40);
     const fullCommand = `git diff main...${AGY_PIN.headSha}`;
     const deltaCommand = `git diff ${AGY_PIN.coldRange}`;
-    const taskExclusion = "-- ':(top,exclude)tasks'";
     assert.throws(() => promptCodeReview(state, 'main'), /need the pinned head SHA/);
     for (const diff of [null, { diff: 'fixture full diff', truncated: true }]) {
         const prompt = promptCodeReview(state, 'main', diff, 'No findings.', null, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
         assert.match(prompt, new RegExp(`cold-Gemini reviewed .${AGY_PIN.coldRange.replace('..', '\\.\\.')}.`));
         assert.ok(prompt.includes(fullCommand));
-        if (diff) {
-            assert.ok(prompt.includes(`for the omitted remainder, direct the anchored lens to \`${fullCommand}\` and the cold-Claude lens to \`${fullCommand} ${taskExclusion}\``));
-        }
-        assert.ok(prompt.includes(`direct the lens to \`${fullCommand} -- <path>\``));
-        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${fullCommand} ${taskExclusion}\``));
+        if (diff) assert.ok(prompt.includes(`Retrieve the omitted remainder with \`${fullCommand}\``));
     }
     for (const deltaDiff of [null, { diff: 'fixture delta', truncated: false }, { diff: 'fixture delta', truncated: true }]) {
         const prompt = promptCodeReview(state, 'main', null, 'No findings.', { scope: 'delta', base: deltaBase, reason: 'delta', deltaDiff }, [], AGY_PIN);
         assert.doesNotMatch(prompt, /\.\.\.?HEAD\b/);
-        assert.ok(prompt.includes(`Retrieve the full task diff with \`${fullCommand}\``));
+        assert.ok(prompt.includes(`Retrieve the task diff with \`${fullCommand}\``));
         assert.ok(prompt.includes(`cold-Gemini reviewed \`${AGY_PIN.coldRange}\``));
         assert.ok(prompt.includes(deltaDiff ? `Delta diff (\`${AGY_PIN.coldRange}\`)` : `Retrieve it with \`git diff ${AGY_PIN.coldRange}\``));
-        if (deltaDiff?.truncated) assert.ok(prompt.includes(`for the remainder, direct it to \`git diff ${AGY_PIN.coldRange}\``));
-        assert.ok(prompt.includes(`for any follow-up diff retrieval: \`${deltaCommand} ${taskExclusion}\``));
+        if (deltaDiff?.truncated) assert.ok(prompt.includes(`Retrieve the omitted remainder with \`${deltaCommand}\``));
     }
 });

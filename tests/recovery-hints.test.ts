@@ -1033,12 +1033,19 @@ void test('code_review pre-flight auto-block: the printed reset-code-review is a
       hasConflictingRoundRecords() { return false; },
       findColdCodexArchiveForRound() { return null; },
       hasMalformedColdCodexArchive() { return false; },
-      getScopedDiff() { return ''; },
+      getScopedDiff() { return null; },
+      getScopedDiffInRange() { return null; },
+      agentBackendById(id) { return this.agentBackendFor(id === 'claude' ? 'reviewer' : 'cold_reviewer'); },
       agentBackendFor(role) {
         return {
           id: role === 'cold_reviewer' ? 'codex' : 'claude',
           resolveConfig() { return { model: 'fixture', effort: 'low', budget: '1' }; },
-          async coldReview() { return { success: true, findings: '' }; },
+          async coldReview(request) {
+            const findings = request.role === 'reviewer'
+              ? 'STAGE_1: pass\\nAC_TABLE:\\n| AC-1 | Met | ok |\\nSTAGE_1_GAPS: (none)\\nSTAGE_2_FINDINGS: (none)\\nOVERALL_SIGNAL: approve'
+              : 'COLD_FINDINGS: (none)\\nCOLD_OVERALL_SIGNAL: approve';
+            return { success: true, findings, durationMs: 0 };
+          },
           async run() {
             fs.writeFileSync(path.join(process.cwd(), 'agent-called.txt'), 'yes');
             return { backend: 'claude', sessionId: 'fixture', exitCode: 0 };

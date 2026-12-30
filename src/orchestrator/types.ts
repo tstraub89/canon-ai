@@ -214,6 +214,7 @@ export type ClaudeRunResult = {
     sessionId: string | null;
     processedText: string;
     health?: SessionHealth;
+    resumeMissed?: boolean;
 };
 
 export type CodexRunResult = {

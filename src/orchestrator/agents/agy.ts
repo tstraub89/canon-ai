@@ -4,7 +4,7 @@ import { REPO_ROOT } from '../env.js';
 import { runCommandOrDie } from '../git.js';
 import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { getAgyConfig } from '../policy.js';
-import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
+import { CODEX_HEADLESS, LENS_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { promptColdReviewAgy, type ColdReviewRange } from '../prompts/index.js';
 import type { AgentBackend, AgentMetricsContext, AgentRunResult, ColdReviewResult } from './backend.js';
 import { AgentSessionError } from './errors.js';
@@ -75,7 +75,7 @@ export async function runAgy(
     metricsContext?: AgentMetricsContext,
     cwd = REPO_ROOT,
     wrapForResume = true,
-    options: { agyBinary?: string; hasTerminal?: () => boolean } = {},
+    options: { agyBinary?: string; hasTerminal?: () => boolean; headlessMode?: 'lens' } = {},
 ): Promise<AgentRunResult> {
     if (interactive && !(options.hasTerminal?.() ?? (process.stdin.isTTY && process.stdout.isTTY))) {
         die('Interactive agy requires a terminal on stdin and stdout. Re-run from a terminal or omit --interactive for headless mode.');
@@ -100,7 +100,7 @@ export async function runAgy(
     let tokens: number | undefined;
     let health: SessionHealth | undefined;
     try {
-        const result = await streamAgy(command, `${CODEX_HEADLESS}\n\n${renderedPrompt}`, model, resumeId, cwd, 'agy');
+        const result = await streamAgy(command, `${options.headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${renderedPrompt}`, model, resumeId, cwd, 'agy');
         tokens = result.tokens;
         health = result.health;
         if (result.response) process.stdout.write(`${result.response}\n`);
@@ -170,7 +170,7 @@ export const agyBackend: AgentBackend = {
     run(request) {
         const { model, effort } = agyBackend.resolveConfig(request.phase, request.tasks);
         return runAgy(request.prompt, request.interactive, request.resumeId, model, effort,
-            request.metricsContext, request.cwd, request.wrapForResume);
+            request.metricsContext, request.cwd, request.wrapForResume, { headlessMode: request.headlessMode });
     },
     async coldReview(request) {
         if (!request.range) return { success: false, findings: '', durationMs: 0 };

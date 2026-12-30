@@ -16,6 +16,9 @@ export type AgentRunRequest = {
     metricsContext?: AgentMetricsContext;
     cwd?: string;
     wrapForResume?: boolean;
+    headlessMode?: 'lens';
+    /** False stops a Claude resume miss without a fresh attempt. Other backends do not fall back. */
+    freshOnResumeMiss?: boolean;
 };
 export type AgentRunResult = {
     backend: AgentBackendId;
@@ -26,6 +29,7 @@ export type AgentRunResult = {
     health?: SessionHealth;
     failureMessage?: string | null;
     usageLimit?: boolean;
+    resumeMissed?: boolean;
 };
 export type ColdReviewRequest = {
     role: AgentRole;
@@ -33,6 +37,8 @@ export type ColdReviewRequest = {
     tasks: readonly TaskContext[];
     baseBranch: string;
     range?: ColdReviewRange;
+    prompt?: string;
+    metricAgent?: `claude:${string}`;
     cwd: string;
     metricsContext?: AgentMetricsContext;
 };
@@ -50,7 +56,8 @@ export type AgentConfig = { model: string; effort: string; budget?: string };
  * include a failure message and classify it as a usage limit. agy also
  * treats an exit of zero without a SUCCESS event as a failure. All three throw
  * on spawn error, stall or signal. Interactive failures retain their terminal
- * exit behavior. Claude does not support an orchestrator-run cold review.
+ * exit behavior. Claude supports orchestrator-run code_review lenses with a
+ * caller-rendered prompt. Codex and agy build their own cold-review inputs.
  */
 export interface AgentBackend {
     readonly id: AgentBackendId;
@@ -62,6 +69,9 @@ export interface AgentBackend {
 const BACKENDS: Record<AgentBackendId, AgentBackend> = {
     claude: claudeBackend, codex: codexBackend, agy: agyBackend,
 };
+export function agentBackendById(id: AgentBackendId): AgentBackend {
+    return BACKENDS[id];
+}
 export function agentBackendFor(role: AgentRole, assignment: RoleAssignment): AgentBackend {
-    return BACKENDS[roleBackendId(role, assignment)];
+    return agentBackendById(roleBackendId(role, assignment));
 }

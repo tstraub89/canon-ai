@@ -169,7 +169,7 @@ const tasks = [{status:{task_size:'L'}}];
 const author = agentBackendFor('author', MIXED_ROLE_ASSIGNMENT);
 assert.equal(author.resolveConfig('spec',tasks).model,'spec-pin');
 assert.equal(author.resolveConfig('plan',tasks).model,'plan-pin');
-await assert.rejects(author.coldReview({role:'author',phase:'spec',tasks,baseBranch:'main',cwd:process.cwd()}),/unsupported/);
+await assert.rejects(author.coldReview({role:'author',phase:'spec',tasks,baseBranch:'main',cwd:process.cwd()}),/only supported for code_review/);
 `], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CLAUDE_MODEL_SPEC: 'spec-pin', CLAUDE_MODEL_PLAN: 'plan-pin' } });
     assert.equal(result.status, 0, result.stdout + result.stderr);
 });
@@ -529,3 +529,103 @@ void test('red-first: an end-of-options marker after -c is skipped when finding 
         assert.equal(rows()[0][10], 'commands=3; empty=2; reasoning=-');
     });
 });
+
+void test('only a resume-required Claude request stops after the missing session', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-resume-required-'));
+    const priorPath = process.env.PATH;
+    try {
+        const log = path.join(dir, 'argv.jsonl');
+        fs.writeFileSync(path.join(dir, 'claude'), `#!${process.execPath}
+const args = process.argv.slice(2);
+require('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n');
+if (args.includes('--resume')) {
+    console.error('No conversation found with session ID');
+    process.exit(1);
+}
+console.log(JSON.stringify({type:'result',session_id:'fresh-session',result:'finished'}));
+`, { mode: 0o755 });
+        process.env.PATH = `${dir}${path.delimiter}${priorPath ?? ''}`;
+        const { claudeBackend } = await import('../src/orchestrator/agents/claude.ts');
+        const request = { tasks: [], prompt: 'Finish bookkeeping', interactive: false, resumeId: 'stale', cwd: dir };
+        const retry = await claudeBackend.run({ ...request, role: 'reviewer', phase: 'code_review', freshOnResumeMiss: false });
+        const calls = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+        assert.equal(calls().length, 1, 'resume-required bookkeeping must not start a fresh Claude session');
+        assert.ok(calls()[0].includes('--resume'));
+        assert.equal(retry.resumeMissed, true);
+        assert.equal(retry.sessionId, null);
+
+        const other = await claudeBackend.run({ ...request, role: 'author', phase: 'plan' });
+        assert.deepEqual(calls().map(args => args.includes('--resume')), [true, true, false]);
+        assert.equal(other.sessionId, 'fresh-session');
+    } finally {
+        if (priorPath === undefined) delete process.env.PATH;
+        else process.env.PATH = priorPath;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+void test('Claude cold review requires a code_review prompt and reports each lens metric', async () => {
+    const { claudeBackend } = await import('../src/orchestrator/agents/claude.js');
+    const request = {
+        role: 'cold_reviewer', phase: 'code_review', tasks: [], baseBranch: 'main',
+        metricsContext: { taskId: 'test-lens', phase: 'code_review' },
+    } as const;
+    await assert.rejects(claudeBackend.coldReview({ ...request, cwd: process.cwd() }), /needs a rendered prompt/);
+    await assert.rejects(claudeBackend.coldReview({ ...request, cwd: process.cwd(), prompt: ' \t ' }), /needs a rendered prompt/);
+    const findings = 'COLD_FINDINGS: (none)\nCOLD_OVERALL_SIGNAL: approve';
+    const events = streamEvents(claudeAssistant('lens', [bashBlock('read', 'git diff')]), {
+        ...claudeResult(14), result: findings,
+    });
+    await withHealthStream('claude', `
+        require('node:fs').writeFileSync('argv.json', JSON.stringify(process.argv.slice(2)));
+        ${events}
+    `, async (cwd, rows) => {
+        const config = claudeBackend.resolveConfig('code_review', request.tasks);
+        for (const metricAgent of [undefined, 'claude:code-review-anchored'] as const) {
+            const result = await claudeBackend.coldReview({ ...request, cwd, prompt: 'Review this diff.', metricAgent });
+            assert.equal(result.success, true);
+            assert.equal(result.findings, findings);
+            const argv = JSON.parse(fs.readFileSync(path.join(cwd, 'argv.json'), 'utf8')) as string[];
+            assert.equal(argv[0], '-p');
+            assert.match(argv[1], /^Read-only review lens:[\s\S]*Review this diff\.$/);
+            assert.doesNotMatch(argv[1], /Unattended session/);
+            assert.ok(!argv.includes('--resume'));
+            assert.equal(argv[argv.indexOf('--model') + 1], config.model);
+            assert.equal(argv[argv.indexOf('--effort') + 1], config.effort);
+            assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], config.budget);
+            const row = rows().at(-1);
+            assert.equal(row?.[3], metricAgent ?? 'claude:code-review-cold');
+            assert.equal(row?.[9], config.effort);
+            assert.equal(row?.[10], 'commands=1; empty=0; reasoning=14');
+        }
+        assert.equal(rows().length, 2);
+    });
+});
+
+for (const binary of ['codex', 'agy'] as const) {
+    void test(`${binary} lens mode uses read-only framing on fresh and resumed argv`, async () => {
+        const { agentBackendById } = await import('../src/orchestrator/agents/backend.js');
+        const events = binary === 'codex'
+            ? streamEvents({ type: 'item.completed', item: { type: 'agent_message', text: 'review' } }, { type: 'turn.completed' })
+            : streamEvents({ event: 'result', result: { status: 'SUCCESS', response: 'review' } });
+        await withHealthStream(binary, `
+            require('node:fs').writeFileSync('argv.json', JSON.stringify(process.argv.slice(2)));
+            ${events}
+        `, async cwd => {
+            for (const resumeId of [null, 'prior-lens']) {
+                const result = await agentBackendById(binary).run({
+                    role: 'implementer', phase: 'implement', tasks: [], prompt: 'Review this diff.',
+                    interactive: false, resumeId, cwd, headlessMode: 'lens',
+                });
+                assert.equal(result.text, 'review');
+                const argv = JSON.parse(fs.readFileSync(path.join(cwd, 'argv.json'), 'utf8')) as string[];
+                const actual = argv.find(arg => arg.startsWith('Read-only review lens:'));
+                assert.ok(actual);
+                assert.doesNotMatch(actual, /Headless session:|Always end by writing the phase artifact/);
+                assert.match(actual, /Do not create, modify, or delete files.*Do not spawn sub-agents.*Do not run `canon task phase`/);
+                assert.equal(actual.includes('[Resumed session'), resumeId !== null);
+                if (resumeId) assert.ok(argv.includes(resumeId));
+            }
+        });
+    });
+}

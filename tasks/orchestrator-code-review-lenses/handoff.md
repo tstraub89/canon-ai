@@ -1,157 +1,114 @@
 # Implementation Handoff: orchestrator-code-review-lenses
 
 > Author: implementer | Spec: `tasks/orchestrator-code-review-lenses/spec.md` | Plan: `tasks/orchestrator-code-review-lenses/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
+| `src/lib/canon-owned.ts` | Retires the two Claude Code code-review agent files from the managed set. |
+| `src/lib/pipeline-policy.ts`, `src/orchestrator/policy.ts` | Enumerates the cold backends for each provider preset. |
+| `src/orchestrator/types.ts`, `src/orchestrator/agents/backend.ts` | Defines ID-based backend lookup, optional lens framing and rendered prompts, and the resume-miss result. |
+| `src/orchestrator/agents/claude.ts` | Runs stateless, headless Claude lenses and logs their resolved effort and health. Shares the argv renderer with the budget check and supports a resume-required bookkeeping call. |
+| `src/orchestrator/agents/codex.ts`, `src/orchestrator/agents/agy.ts`, `src/orchestrator/prompts/helpers.ts` | Applies the read-only headless framing to lens requests. |
+| `src/orchestrator/git.ts` | Applies the shared top-level task exclusion pathspec to scoped diffs on request. |
+| `src/orchestrator/metrics.ts` | Documents orchestrator-run Claude lens rows alongside sub-agent telemetry. |
+| `src/orchestrator/prompts/index.ts` | Renders both lens charters and renders foreman evidence inline or by path. |
+| `src/orchestrator/prompts/templates/code-review-anchored.md`, `src/orchestrator/prompts/templates/code-review-cold.md` | Bundles the full charters with their respective input and return formats. |
+| `src/orchestrator/prompts/templates/code-review-foreman.md` | Adjudicates supplied findings, records the review and sets the verdict. |
+| `src/orchestrator/phases/code-review.ts` | Dispatches parallel lenses, validates returns with one retry, defers lens artifacts until success and bounds the Claude prompt arguments. |
+| `src/orchestrator/main.ts` | Stops a bookkeeping retry on a Claude resume miss and reports the actual bundle phases and applicable startup prerequisite. |
+| [.claude/agents/code-review-anchored.md](.claude/agents/code-review-anchored.md), [.claude/agents/code-review-cold.md](.claude/agents/code-review-cold.md), [templates/.claude/agents/code-review-anchored.md](templates/.claude/agents/code-review-anchored.md), [templates/.claude/agents/code-review-cold.md](templates/.claude/agents/code-review-cold.md) | Removes the four retired code-review agent files after moving their charters. |
+| `.canon/templates/review.md`, `templates/.canon/templates/review.md` | Describes the orchestrator's dispatch and the foreman's consolidated verdict. |
+| `.agents/skills/canon-pipeline/recovery.md`, `.claude/skills/canon-pipeline/recovery.md`, `templates/.agents/skills/canon-pipeline/recovery.md`, `templates/.claude/skills/canon-pipeline/recovery.md` | Documents lens parks, reviewer-set blocks and bookkeeping resume misses, with the applicable re-run requirements. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Documents lens execution, outputs, telemetry and recovery. |
+| `docs/decisions.md` | Records the new dispatch and recovery decisions and marks superseded behavior. |
+| `docs/BACKLOG.md`, `docs/harness-audit-2026-06.md` | Keeps retired agent paths as historical links and marks the foreman decoupling item superseded. |
+| `README.md` | Updates provider, installation and interactive launch wording. |
+| `scripts/docs-refs-check.mjs`, `templates/scripts/docs-refs-check.mjs`, `tests/docs-refs-check.test.ts` | Exempts the two new lens artifact names and tests their treatment. |
+| `tests/pipeline-policy.test.ts`, `tests/agent-backend.test.ts` | Covers preset routing, exact lens CLI framing, metric rows and resume-required behavior. |
+| `tests/run-task-code-review.test.ts` | Covers dispatch, range isolation, deferred artifacts, budget fallback, return validation and recovery. |
+| `tests/recovery-hints.test.ts` | Supplies structured mock lens returns for the pre-flight reset and re-run fixture. |
+| `tests/run-task-safety-helpers.ts`, `tests/run-task-safety-providers.test.ts`, `tests/run-task-safety-scaffold-push.test.ts` | Gives the fake Claude CLI read-only lens responses and checks provider synthesis and foreman recovery. |
+| `tests/run-task-prompts.test.ts`, `tests/run-task-prompts.golden.json` | Tests the lens and foreman prompt inputs and regenerates the twelve foreman goldens. |
+| `tests/red-first-evidence-template.test.ts`, `tests/sync-canon-templates.test.ts` | Locates the relocated charter and pins both prompt basenames as internal. |
+| `dist/cli/index.js`, `dist/orchestrator/run-task.js` | Rebuilds both bundles. |
+| `tasks/orchestrator-code-review-lenses/handoff.md`, `tasks/orchestrator-code-review-lenses/notes.md` | Records implementation evidence and scope blockers. |
+| `tasks/orchestrator-code-review-lenses/metrics.md` | Contains the orchestrator-recorded implementation invocation. |
+| `tasks/orchestrator-code-review-lenses/status.json` | Records the orchestrator-owned phase transition through the task command. |
 
 ## Canon Governance
 
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
-| Field | Source |
-|---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-The Codex CLI row applies in mixed mode. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+The authoritative provenance is the `canon` object in `tasks/orchestrator-code-review-lenses/status.json`. It records the upstream repo and commit, orchestrator commit, CLI versions and canon version.
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+The orchestrator collects validated lens returns before it starts synthesis. Each cold prompt gets the scope its transport supports. The anchored reviewer reads task documents by path, and the foreman receives every lens return inline or reads every persisted return when the full argument exceeds 100,000 bytes. The bookkeeping retry requires the stored reviewer conversation because its short prompt has no lens evidence.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| Places the lens metrics explanation in a standalone paragraph in the generated metrics header. | The paragraph defines which rows include health and preserves the shared adopter blockquotes and table. | AC-3 remains documented and the telemetry parity test passes within scope. |
+| Measures the foreman argument in both resumed and fresh forms when a session ID is present. | A resume miss can restore the full startup text. The same argv builder measures both actual launch forms. | AC-12 covers the initial launch and its permitted fallback. |
+| The re-review foreman explicitly reads each spec and prior review by path. | A fresh launch after a stale session still needs the task's review history and spec for adjudication. | AC-7 preserves round-N behavior in both launch forms. |
+| Keeps the routing test file unchanged and updates its shared fake CLI. | Lens calls have their own log and leave the foreman invocation indices intact. The new resume-miss integration cases live in `tests/run-task-code-review.test.ts`. | AC-5, AC-7 and AC-10 are covered. |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
-| AC | Status | Notes |
+| AC | Status | Evidence |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | Charter tests and internal-template discovery pin the move. The four old files are deleted and the historical references are links. |
+| AC-2 | Met | The git-backed test in `tests/run-task-code-review.test.ts` retains a committed decisions hunk and excludes a committed task spec. Prompt and delta-round checks pin the paths and ranges. |
+| AC-3 | Met | `tests/agent-backend.test.ts` checks read-only argv, Claude config, request rejection and lens telemetry. The metrics header identifies the new lens rows and the legacy meaning of those labels. |
+| AC-4 | Met | `tests/pipeline-policy.test.ts` checks all three literal backend lists and the external-lens predicate. |
+| AC-5 | Met | Phase and safety fixtures check all provider combinations, delta scope, carry mode, interactive synthesis, exact persisted bytes and no writes on lens failure. |
+| AC-6 | Met | Validator tests reject incomplete Stage 1 evidence, accept fenced forms and require the right fail signal. Phase tests cover retry, waiting for all lenses and usage-limit priority. |
+| AC-7 | Met | The foreman prompt has four synthesis steps. The golden comparison found changes only to the twelve specified keys, and structural tests exclude spawn and blocked commands. |
+| AC-8 | Met | The in-scope operator docs, review templates, decisions and README describe the new division of work. The spec assigns the additional protected docs to QA. |
+| AC-9 | Met | All required commands passed. Two builds produced identical bundles. |
+| AC-10 | Met | Fake-Claude fixtures confirm one resumed retry, the unchanged counters and non-parked stop, the delicate full-send startup check and the split-phase guidance. A plan retry retains its fresh fallback. |
+| AC-11 | Met | The recovery skill and stop table distinguish the three stops, the skill and docs mirrors match, and both artifact names pass the exemption fixture. |
+| AC-12 | Met | The byte-cap tests include a 50,000-byte diff, two large returns, an oversized spec, a by-path overflow, and the actual fake-Claude argv. |
 
 ## Edge Cases Considered
 
-- ...
+- Clean, fenced, indented, invalid and empty lens returns. An invalid reply repeats that lens once, and a session failure waits for the in-flight lenses before parking.
+- Changed canon documentation remains in the cold-Claude patch. Its hunks are review material and its text does not supply the lens's instructions.
+- Oversized findings move together to artifact references. The cap is checked after NUL escaping, the headless prefix and any resume wrapper.
+- Round records and the newest-record readers retain their allocation and scope behavior across provider changes. A lens failure preserves earlier evidence.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- [scope] The restatement sweep found stale dispatch, charter and exclusion descriptions in `docs/architecture.md`, `docs/codebase-map.md`, `docs/product-context.md` and `docs/patterns.md`. These files are outside Affected Files and the spec's Docs Impact section assigns their updates to QA.
+- [ambiguity] Should the shared task exclusion apply to the existing cold-Codex subprocess? The design calls the cold diff shared, while Non-Goals preserves the current external review transport. The implementation keeps Codex's `--base` invocation and applies the pathspec to cold-Claude and cold-Gemini.
+- [ambiguity] Should the anchored lens use the general backend run method or the Claude lens transport? The implementation follows the plan and uses the assigned reviewer's `coldReview` entry point. The role remains `reviewer`, the metric identifies the anchored lens, and the underlying launch passes a null resume ID.
+- [ambiguity] Should the delicate full-send note appear when the bundle also has different phases? The implementation gives the same force note in both cases and omits the fresh-round promise for different phases.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-10 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern=resume-required tests/agent-backend.test.ts` | `23836e0` | A resume-required request invoked Claude twice, including a fresh Claude call with the bookkeeping prompt. Assertion received 2, expected 1. | The focused backend test passed. The resume-required case invoked Claude once and the non-code-review sibling retained its fallback. |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `tests/run-task-code-review.test.ts` compares exact persisted returns and launch order, checks the git-produced decisions hunk alongside an excluded spec, observes the delayed completion before a usage-limit rejection, and checks both types of oversized prompt against the argv budget. The former phase did not launch or validate standalone Claude lenses and could only inline external findings. Its missing-session path also started a fresh bookkeeping session, reproduced in Red-First Evidence. `tests/agent-backend.test.ts` observes CLI flags and the metric cells, which the old unsupported Claude cold call could not produce, and exercises fresh and resumed Codex and agy lens framing. `tests/run-task-prompts.test.ts` requires the new input boundaries and absence of the old spawn and blocked commands. `tests/pipeline-policy.test.ts` and `tests/sync-canon-templates.test.ts` pin the literal backend and template lists. `tests/docs-refs-check.test.ts` puts a broken ref in each new artifact, which the former exemption regex would report. The provider and recovery integration tests check actual synthesis and retry effects. Goldens and fake-response fixture changes are separately scoped. |
+| Restatement sweep | Searched for the retired lens basenames, foreman spawn and sub-agent wording, `code_review blocked`, missing lens and resume-miss guidance, stale Claude timing before synthesis, `review-cold-` filenames, and `METRICS_SKELETON` header parity. Updated the in-scope prompts, skills, docs and fixtures. The remaining protected doc restatements are named under Blockers. The adopter metrics template and generated header still share identical generic notes and table columns. A separate paragraph in the generated header documents the lens-specific rows and defines the shared Health note’s reference to cold reviews. Historical rows in `docs/pipeline-invocations.md`, archived tasks and the legacy sub-agent metric fixture in `tests/claude-subagent-metrics.test.ts` describe supported or historical behavior. |
+| Sibling parity | Checked fresh, resumed and interactive launches in all three agent adapters. The new lens block is headless-only. The two Claude lens prompts share the same argv renderer as the foreman. Full and delta cold-Claude diffs use the shared Git pathspec, and Gemini keeps its pinned retrieval command. Codex retains its own external transport. All lens failures converge before verdict routing through the existing park. Reviewer-set blocks, scope pre-flight, `approved`, `approved_with_nits`, `changes_requested`, `needs_re_review`, `spec_gap` and operator `sanctioned` keep the existing routing. The bookkeeping stop preserves evidence advance and other phase retry behavior, with phase and force checks still at startup. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
-
-## Ready for Review
-
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
-
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
-
-### Changes
-
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
-| File | What Changed |
-|---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
-
-### Findings addressed
-
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
-
-### AC deltas (if any)
-
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
-
-### Self-Check
-
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
-| Check | Evidence |
-|---|---|
-
-### Re-run validation (only checks that re-ran)
-
-| Check | Result | Notes |
-|---|---|---|
-| `<lint>` | Pass | |
--->
+| `npm run lint` | Pass | Type-aware lint completed. |
+| `npm run type-check` | Pass | TypeScript completed. |
+| `npm test` | Pass | 2,759 passed and two skipped. The adopter metrics header parity assertion passed. |
+| `npm run build` | Pass | Two consecutive builds produced identical checksums for both bundles. |
+| `npm run sync-templates:check` | Pass | All managed mirrors matched. |
+| `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
+| Focused prompt, code-review and template tests | Pass | 209 tests passed, including the latest re-review prompt and the exact template basename list. |
+| Focused resume and artifact recovery tests | Pass | Eight cases passed, covering bookkeeping, provider synthesis and review fix-up. |
+| Focused telemetry and backend tests | Pass | 38 tests passed, including the adopter header parity and lens metric tests. |

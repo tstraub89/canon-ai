@@ -13,6 +13,7 @@ import { scaffoldCommitHint } from '../src/orchestrator/phases/implement.js';
 import type { StatusJson } from '../src/orchestrator/types.js';
 import { filterArtifactFindings, parseDocsRefsFindings, runDocsRefsCheck } from '../src/orchestrator/validation.js';
 import {
+    FAKE_CLAUDE_LENS_LINES,
     withTempDir,
     writeExecutable,
     setupInvocationLoggingCliTools,
@@ -88,11 +89,10 @@ function installArtifactReviewAgent(fixture: ReturnType<typeof prepareReviewEntr
         'fs.writeFileSync(statusPath, JSON.stringify(status, null, 2) + "\\n");',
         'if (process.env.FAKE_REVIEW_NO_SESSION !== "1") console.log(JSON.stringify({ type: "result", result: "ok", session_id: "reviewer-fixup-session" }));',
     ].join('\n'));
-    fs.writeFileSync(path.join(fixture.fakeBins, 'claude'), [
-        '#!/bin/sh',
+    writeExecutable(fixture.fakeBins, 'claude', [
+        ...FAKE_CLAUDE_LENS_LINES,
         'exec node "$FAKE_REVIEW_AGENT_DRIVER" "$@"',
-        '',
-    ].join('\n'), { mode: 0o755 });
+    ]);
     return driver;
 }
 

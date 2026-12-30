@@ -236,8 +236,35 @@ export function setupFakeGit(scriptDir: string): void {
     ].join('\n'), { mode: 0o755 });
 }
 
+export const ANCHORED_LENS_RETURN = [
+    'STAGE_1: pass',
+    'AC_TABLE:',
+    '| AC | Status | Evidence |',
+    '|---|---|---|',
+    '| AC-1 | Met | fixture evidence |',
+    'STAGE_1_GAPS: (none)',
+    'STAGE_2_FINDINGS: (none)',
+    'OVERALL_SIGNAL: approve',
+].join('\n');
+export const COLD_CLAUDE_LENS_RETURN = 'COLD_FINDINGS: (none)\nCOLD_OVERALL_SIGNAL: approve';
+
+export const FAKE_CLAUDE_LENS_LINES = [
+    'case "${2:-}" in "Read-only review lens:"*)',
+    `exec node - "$2" <<'NODE'`,
+    'const fs = require("node:fs");',
+    'const cold = process.argv[2].includes("COLD_OVERALL_SIGNAL");',
+    'const env = process.env;',
+    'if (env.FAKE_LENS_LOG) fs.appendFileSync(env.FAKE_LENS_LOG, (cold ? "cold" : "anchored") + "\\n");',
+    'const file = cold ? env.FAKE_CLAUDE_COLD_RESULT_FILE : env.FAKE_CLAUDE_ANCHORED_RESULT_FILE;',
+    `const fallback = cold ? ${JSON.stringify(COLD_CLAUDE_LENS_RETURN)} : ${JSON.stringify(ANCHORED_LENS_RETURN)};`,
+    'const result = env.FAKE_CLAUDE_LENS_RESULT ?? (file ? fs.readFileSync(file, "utf8") : fallback);',
+    'console.log(JSON.stringify({type:"result", result}));',
+    'NODE',
+    ';; esac',
+];
+
 export function setupFakeCliTools(scriptDir: string): void {
-    writeExecutable(scriptDir, 'claude', ['exit 0']);
+    writeExecutable(scriptDir, 'claude', [...FAKE_CLAUDE_LENS_LINES, 'exit 0']);
     writeExecutable(scriptDir, 'codex', ['exit 0']);
     writeExecutable(scriptDir, 'agy', ['exit 0']);
     writeExecutable(scriptDir, 'gh', [
@@ -285,10 +312,14 @@ export function setupInvocationLoggingCliTools(scriptDir: string): void {
     for (const agent of ['claude', 'codex', 'agy']) {
         writeExecutable(scriptDir, agent, [
             'if [ "${1:-}" = "--version" ]; then printf "%s\\n" "fake-agent 1.0"; exit 0; fi',
+            ...(agent === 'claude' ? FAKE_CLAUDE_LENS_LINES : []),
             ...(agent === 'agy' ? ['if [ "${1:-}" = models ]; then printf "%s\\n" "${FAKE_AGY_MODELS:-gemini-helium-medium gemini-helium-high gemini-4-neon-high}" | tr " " "\\n"; exit 0; fi'] : []),
             `printf "%s\\n" "${agent}" >> "$FAKE_AGENT_LOG"`,
         'if [ -n "${FAKE_AGENT_ARGV_LOG:-}" ]; then node -e \'require("fs").appendFileSync(process.env.FAKE_AGENT_ARGV_LOG, JSON.stringify({agent:process.argv[1],argv:process.argv.slice(2),cwd:process.cwd()})+"\\n")\' "' + agent + '" "$@"; fi',
         'is_resume=0; for arg in "$@"; do case "$arg" in resume|--resume|--conversation) is_resume=1 ;; esac; done',
+        ...(agent === 'claude' ? [
+            'if [ "${FAKE_CLAUDE_RESUME_MISSING:-0}" = 1 ] && [ "$is_resume" = 1 ]; then echo "No conversation found with session ID" >&2; exit 1; fi',
+        ] : []),
         'if [ -n "${FAKE_AGENT_EDIT_SCRIPT:-}" ]; then node "$FAKE_AGENT_EDIT_SCRIPT" "' + agent + '" "$@" || exit $?; fi',
         'if [ "' + agent + '" = "claude" ] && [ "${FAKE_AGENT_FAIL_RESUME:-0}" = "1" ] && [ "$is_resume" = "1" ]; then exit 7; fi',
         'if [ -n "${FAKE_AGENT_COMPLETE_PHASE:-}${FAKE_AGENT_COMPLETE_SEQUENCE:-}" ] && { [ "${FAKE_AGENT_SKIP_COMPLETE_ON_RESUME:-0}" != "1" ] || [ "$is_resume" != "1" ]; }; then node "$FAKE_AGENT_COMPLETER"; fi',

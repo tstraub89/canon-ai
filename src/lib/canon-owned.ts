@@ -23,8 +23,6 @@ export const CANON_OWNED = [
     '.claude/skills/canon-sweep/SKILL.md',
     '.claude/skills/canon-prune/SKILL.md',
     '.claude/hooks/canon-guard.mjs',
-    '.claude/agents/code-review-anchored.md',
-    '.claude/agents/code-review-cold.md',
     '.claude/agents/spec-review-lens.md',
     '.canon/templates/status.json',
     '.canon/templates/spec.md',

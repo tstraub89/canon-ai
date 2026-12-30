@@ -47,10 +47,10 @@ finding from filtering** — instruct the reviewer to report every issue includi
 low-confidence ones, tagged with confidence + severity, and filter downstream.
 
 **Canon state (pre-fix).** Partially protected, with a real gap:
-- `.claude/agents/code-review-cold.md` says "treat suspicious behavior as
+- [.claude/agents/code-review-cold.md](.claude/agents/code-review-cold.md) says "treat suspicious behavior as
   potentially wrong" and emits `Severity` — good instinct, but no explicit
   report-low-confidence instruction and no confidence field.
-- `.claude/agents/code-review-anchored.md` emits findings by category with no
+- [.claude/agents/code-review-anchored.md](.claude/agents/code-review-anchored.md) emits findings by category with no
   severity and no confidence.
 - The foreman (`src/orchestrator/prompts/templates/code-review-foreman.md`) is
   the right place to filter, but cannot rank by confidence because the lenses

@@ -4402,7 +4402,10 @@ async function runRetryForPhase(
     }];
     let result: AgentRunResult;
     try {
-        result = await backend.run({ role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd });
+        result = await backend.run({
+            role, phase, tasks: retryTasks, prompt, interactive: false, resumeId: sessionId, cwd: retryCwd,
+            ...(phase === 'code_review' ? { freshOnResumeMiss: false } : {}),
+        });
     } catch (error) {
         const initial = lastAgentExit;
         if (!isAgentSessionError(error) || error.failureMessage || !initial?.message) throw error;
@@ -4415,6 +4418,10 @@ async function runRetryForPhase(
             implementAttempt: error.implementAttempt,
             reason: `${error.reason}; ${BACKEND_DISPLAY_NAMES[initial.backend]} reported: ${initial.message}`,
         });
+    }
+
+    if (result.resumeMissed) {
+        return { outcome: 'no_session', failure: { backend: result.backend, message: codeReviewResumeMissMessage(taskIds, sessionId) } };
     }
 
     if (result.usageLimit && result.failureMessage && (phase === 'implement' || phase === 'spec_review')) {
@@ -4448,7 +4455,7 @@ async function recoverPhaseForTask(
 
     warn(`Evidence insufficient for '${taskId}' ${phase}: ${evidence.note}. Attempting one-shot retry.`);
     const { outcome, failure } = await runRetryForPhase(taskId, phase, evidence.note, taskIds, context);
-    if (outcome === 'no_session') return { recovered: false };
+    if (outcome === 'no_session') return { recovered: false, failure };
     if (outcome === 'done') {
         if (phase === 'implement') {
             const postRetryEvidence = checkImplementEvidence(taskId);
@@ -4490,16 +4497,32 @@ const PARK_CAUSES: Record<splitPolicy.AgentBackendId, string> = {
 const RETAINS_FAILED_SESSION_ON_PARK: Record<splitPolicy.Provider, boolean> = { mixed: false, claude: true, gemini: false };
 const RETAINABLE_SESSION: Record<splitPolicy.AgentBackendId, boolean> = { claude: true, codex: false, agy: false };
 
-function usageLimitRecovery(taskIds: string[]): string {
-    const recovery = `Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run \`canon run ${taskIds.join(' ')}\`.`;
+function delicateFullSendForceNote(taskIds: string[]): string {
     const delicateFullSend = taskIds.some(id => {
         const status = splitState.readStatus(id);
         return status.delicate === true && status.full_send === true;
     });
-    if (!delicateFullSend) return recovery;
-    return recovery + ' A delicate task in this run has full-send on, so startup requires --force. ' +
+    if (!delicateFullSend) return '';
+    return ' A delicate task in this run has full-send on, so startup requires --force. ' +
         'Canon still checks every Affected Files manifest, but --force lets implement continue past manifest problems ' +
         'and skips the change gate for each task with a manifest problem. Fix any Affected Files problem first, or turn full-send off.';
+}
+
+function usageLimitRecovery(taskIds: string[]): string {
+    return `Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run \`canon run ${taskIds.join(' ')}\`.` +
+        delicateFullSendForceNote(taskIds);
+}
+
+function codeReviewResumeMissMessage(taskIds: string[], sessionId: string): string {
+    const phases = taskIds.map(id => getCurrentPhase(splitState.readStatus(id)));
+    const command = `\`canon run ${taskIds.join(' ')}\``;
+    const cause = `the stored reviewer session ${sessionId.slice(0, 8)}... could not be resumed (no conversation found for that session ID). ` +
+        'The bookkeeping prompt requires the original review session. ';
+    const recovery = new Set(phases).size === 1
+        ? `Re-running ${command} runs a fresh review round with all lenses.`
+        : `The run's tasks are now at different phases (${taskIds.map((id, i) => `${id}: ${phases[i]}`).join(', ')}), ` +
+            `so re-running ${command} stops at startup's same-phase check until they are brought back to one phase by hand.`;
+    return cause + recovery + delicateFullSendForceNote(taskIds);
 }
 
 function parkAgentSessionFailure(phase: Phase, taskIds: string[], error: AgentSessionError): never {

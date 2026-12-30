@@ -23,7 +23,7 @@ void test('handoff template defines baseline and iteration red-first evidence', 
 });
 
 void test('anchored charter checks red-first evidence and review template gates it', () => {
-    const charter = read('.claude/agents/code-review-anchored.md');
+    const charter = read('src/orchestrator/prompts/templates/code-review-anchored.md');
     const stage1 = charter.split('## Stage 2')[0];
     assert.match(stage1, /Red-First Evidence/);
     assert.match(stage1, /\[wrong-premise\]/);
@@ -35,11 +35,11 @@ void test('anchored charter checks red-first evidence and review template gates 
 });
 
 void test('anchored charter and review template qualify failed Stage 1 carrying behavior', () => {
-    const charter = read('.claude/agents/code-review-anchored.md');
-    assert.match(charter, /If Stage 1 fails, list the gaps and do not run Stage 2, unless the foreman's instructions for this round ask you to run Stage 2 anyway/);
-    assert.match(charter, /## When the foreman asks for Stage 2 after a failed Stage 1/);
-    assert.match(charter, /for each test problem in either stage say whether the product behavior is correct with a product-code `file:line`/);
-    assert.match(charter, /When asked, include `STAGE_2_FINDINGS` \(or `\(none\)`\)/);
+    const charter = read('src/orchestrator/prompts/templates/code-review-anchored.md');
+    assert.match(charter, /If Stage 1 fails, list the gaps and do not run Stage 2, unless this prompt asks you to run Stage 2 anyway/);
+    assert.match(charter, /## Carry mode/);
+    assert.match(charter, /For each test problem in either stage, cite the product-code `file:line`/);
+    assert.match(charter, /Include `STAGE_2_FINDINGS:` in either case, with `\(none\)`/);
     const review = read('.canon/templates/review.md');
     assert.match(review, /Only when the reviewer's instructions allow carrying test gaps/);
     assert.match(review, /contradicted Test integrity row carried as a test gap does not fail this check/);
@@ -66,7 +66,7 @@ void test('handoff Self-Check template defines all baseline rows and whole-branc
 });
 
 void test('anchored Self-Check judges only effective rows and routes omissions to Stage 2', () => {
-    const charter = read('.claude/agents/code-review-anchored.md');
+    const charter = read('src/orchestrator/prompts/templates/code-review-anchored.md');
     const stage1 = charter.split('## Stage 2')[0];
     assert.ok(stage1.indexOf('5. For each AC') < stage1.indexOf('6. Check the Self-Check'));
     const check = stage1.split('6. Check the Self-Check')[1].split('7. If Stage 1 fails')[0];

@@ -1,22 +1,116 @@
-import { roleAssignmentFor, providerRunsColdLens, effectiveTestFindings, requireCodeReviewSection } from '../policy.js';
-import { AgentSessionError, endSentence } from '../agents/errors.js';
+import { roleAssignmentFor, codeReviewColdBackends, effectiveTestFindings, requireCodeReviewSection } from '../policy.js';
+import { AgentSessionError, endSentence, isAgentSessionError } from '../agents/errors.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { info, setExitReason, warn } from '../cli.js';
 import { getAffectedFiles, getBaseBranch, getScopedDiff, getScopedDiffInRange, getPathsInRange, getDeltaLineStats, resolveCommit, resolveMergeBase, isAncestorCommit, verifyBranch } from '../git.js';
 import { getEffectiveSize, getMaxReviewLoops } from '../policy.js';
-import { agentBackendFor } from '../agents/backend.js';
+import { agentBackendById, agentBackendFor, type AgentBackend, type ColdReviewRequest } from '../agents/backend.js';
+import { claudePromptArg } from '../agents/claude.js';
 import { getActiveCwd, PIPELINE_TELEMETRY_FILES } from '../worktree.js';
 import { autoBlockPhase, taskDirFor } from '../state.js';
 import { evaluateCodeReviewLoop } from '../review-loop.js';
 import { buildAdmittedAllowlist, classifyPreflightBlockers, isTemplateUnfilled, verifyBaseDriftFromData, verifyHandoffAgainstDiff } from '../validation.js';
 import type { AffectedFilesAllowlist, ClassifiedBlocker } from '../validation.js';
 import type { PipelineState, PhaseRunResult, TaskContext } from '../types.js';
-import { promptCodeReview, resolveCodeReviewRound, PINS_REVIEW_ROUND, type PinnedReviewRound } from '../prompts/index.js';
+import { promptAnchoredReview, promptCodeReview, promptColdReviewClaude, resolveCodeReviewRound, PINS_REVIEW_ROUND, type ColdReviewRange, type PinnedReviewRound } from '../prompts/index.js';
 import { findColdCodexArchiveForRound, hasMalformedColdCodexArchive, hasConflictingRoundRecords, writeColdCodexArchive, writeRoundRecord } from '../review-archive.js';
-import { resolveCodeReviewScope } from '../../lib/pipeline-policy.js';
+import { resolveCodeReviewScope, type AgentBackendId } from '../../lib/pipeline-policy.js';
 import { taskPhase, taskPhasePreflightRejected } from '../../task/index.js';
+
+// Leave headroom below Linux's 131,072-byte limit on one argument.
+export const CODE_REVIEW_PROMPT_BYTE_BUDGET = 100_000;
+
+const ANCHORED_MARKER = /^(STAGE_1|AC_TABLE|STAGE_1_GAPS|STAGE_2_FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
+const COLD_MARKER = /^(COLD_FINDINGS|COLD_OVERALL_SIGNAL):[ \t]*(.*)$/;
+const TABLE_SEPARATOR = /^\|[\s:|-]+$/;
+
+function readLensSections(text: string, marker: RegExp): Map<string, string[]> | null {
+    const sections = new Map<string, string[]>();
+    let section: string[] | undefined;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line.startsWith('```') || line.startsWith('~~~')) continue;
+        const match = marker.exec(line);
+        if (match) {
+            if (sections.has(match[1])) return null;
+            section = [match[2]];
+            sections.set(match[1], section);
+        } else {
+            section?.push(line);
+        }
+    }
+    return sections;
+}
+
+export function isValidAnchoredLensReturn(text: string, carryTestGaps: boolean): boolean {
+    const sections = readLensSections(text, ANCHORED_MARKER);
+    if (!sections) return false;
+    const stage = sections.get('STAGE_1')?.[0]?.toLowerCase();
+    const signal = sections.get('OVERALL_SIGNAL')?.[0]?.toLowerCase();
+    const gaps = sections.get('STAGE_1_GAPS');
+    const table = sections.get('AC_TABLE') ?? [];
+    const hasDataRow = table.some((line, i) => {
+        if (!line.startsWith('|') || TABLE_SEPARATOR.test(line) || TABLE_SEPARATOR.test(table[i + 1] ?? '')) return false;
+        const cells = line.slice(1).split('|');
+        const ac = cells[0].trim();
+        return ac !== '' && ac.toUpperCase() !== 'AC' && cells.length >= 3;
+    });
+    if (!hasDataRow || !gaps || (signal !== 'approve' && signal !== 'changes_requested')) return false;
+    const hasStage2 = sections.has('STAGE_2_FINDINGS');
+    if (stage === 'pass') return hasStage2;
+    const hasGap = gaps.some(line => !/^(?:\(?none\)?)?$/i.test(line.replace(/^(?:[-*+]\s*|\d+[.)]\s+)/, '').trim()));
+    return stage === 'fail' && signal === 'changes_requested' && hasGap && (carryTestGaps || !hasStage2);
+}
+
+export function isValidColdLensReturn(text: string): boolean {
+    const sections = readLensSections(text, COLD_MARKER);
+    const signal = sections?.get('COLD_OVERALL_SIGNAL')?.[0]?.toLowerCase();
+    return sections?.has('COLD_FINDINGS') === true && (signal === 'approve' || signal === 'changes_requested');
+}
+
+function oversizedPromptError(label: string, bytes: number, taskIds: readonly string[]): AgentSessionError {
+    return new AgentSessionError({
+        agent: 'claude', kind: 'exit_code',
+        reason: `The ${label} prompt is ${bytes} bytes, over canon's ${CODE_REVIEW_PROMPT_BYTE_BUDGET}-byte prompt budget for task(s) ${taskIds.join(', ')}. No agent was launched for it.`,
+    });
+}
+
+async function runValidatedLens(
+    label: string, backend: AgentBackend, request: ColdReviewRequest, validate: (text: string) => boolean,
+): Promise<string> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await backend.coldReview(request);
+        if (!result.success) {
+            throw new AgentSessionError({ agent: backend.id, kind: 'exit_code', reason: result.failureMessage ?? 'The session failed.' });
+        }
+        if (validate(result.findings)) return result.findings;
+        if (attempt === 0) warn(`The ${label} lens returned an invalid or empty response. Retrying once.`);
+    }
+    throw new AgentSessionError({
+        agent: backend.id, kind: 'exit_code',
+        reason: 'It returned an invalid or empty response twice. No review.md round was written.',
+    });
+}
+
+async function runNamedLens(label: string, backendId: AgentBackendId, run: () => Promise<string>): Promise<string> {
+    try {
+        return await run();
+    } catch (error) {
+        if (isAgentSessionError(error)) {
+            throw new AgentSessionError({
+                agent: error.agent, kind: error.kind, exitCode: error.exitCode, signal: error.signal,
+                sessionId: error.sessionId, failureMessage: error.failureMessage,
+                reason: `The ${label} code-review lens failed. ${error.reason}`,
+            });
+        }
+        throw new AgentSessionError({
+            agent: backendId, kind: 'exit_code',
+            reason: `The ${label} code-review lens failed. ${error instanceof Error ? error.message : String(error)}`,
+        });
+    }
+}
 
 function writeAgyFindings(dir: string, findings: string): void {
     const files = fs.readdirSync(dir);
@@ -79,6 +173,7 @@ export function fullSendScopeBlockReason(
 
 export type CodeReviewPhaseDeps = {
     agentBackendFor: typeof agentBackendFor;
+    agentBackendById: typeof agentBackendById;
     verifyBranch: typeof verifyBranch;
     getBaseBranch: typeof getBaseBranch;
     getActiveCwd: typeof getActiveCwd;
@@ -103,6 +198,7 @@ export type CodeReviewPhaseDeps = {
 
 const defaultDeps: CodeReviewPhaseDeps = {
     agentBackendFor,
+    agentBackendById,
     verifyBranch,
     getBaseBranch,
     getActiveCwd,
@@ -446,98 +542,130 @@ export async function runCodeReviewPhase(
         : null;
 
     const assignment = roleAssignmentFor(state.provider);
-    const coldBackendId = providerRunsColdLens(state.provider) ? assignment.cold_reviewer : null;
+    const backend = deps.agentBackendFor('reviewer', assignment);
+    const coldIds = codeReviewColdBackends(state.provider);
     const roundRecord = { round: roundN, reviewedSha: headSha, scope: scope.scope, base: scope.base, reason: scope.reason };
     const metricsContext = { taskId: taskIds.join('+'), phase: 'code_review', iteration: maxIter, activeCwd };
     const coldRequest = { role: 'cold_reviewer', phase: 'code_review', tasks, baseBranch: scope.base, cwd: activeCwd, metricsContext } as const;
-    let coldFindings: string | null = null;
-    let pin: PinnedReviewRound | null = null;
-    switch (coldBackendId) {
-        case 'codex': {
-            const coldBackend = deps.agentBackendFor('cold_reviewer', assignment);
-            const startMs = Date.now();
-            const review = await coldBackend.coldReview(coldRequest);
-            if (!review.success) {
-                const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')}`;
-                if (review.usageLimit && review.failureMessage) {
-                    throw new AgentSessionError({
-                        agent: coldBackend.id, kind: 'usage_limit',
-                        reason: `${subject}. The code_review phase has not advanced. Codex reported: ${endSentence(review.failureMessage)}`,
-                    });
-                }
-                const detail = review.failureMessage ? `. Codex reported: ${endSentence(review.failureMessage)}`
-                    : ' (no findings output / spawn error / stall / signal).';
-                throw new AgentSessionError({
-                    agent: coldBackend.id, kind: 'exit_code',
-                    reason: `${subject}${detail} Re-run when Codex is available — the code_review phase has not advanced.`,
-                });
-            }
-            coldFindings = review.findings;
-            const durationMs = Date.now() - startMs;
-            for (const id of taskIds) {
-                const dir = taskDirFor(id);
-                fs.writeFileSync(path.join(dir, 'review-cold-codex.md'), review.findings, 'utf8');
-                deps.writeColdCodexArchive(dir, roundRecord, review.findings);
-                fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
-            }
-            info(`→ cold-codex review (${taskIds.join(', ')}): ${Math.round(durationMs / 1000)}s`);
-            break;
-        }
-        case 'agy': {
-            const fail = (detail: string): never => {
-                throw new AgentSessionError({
-                    agent: 'agy', kind: 'exit_code',
-                    reason: `cold-Gemini review could not be obtained for task(s) ${taskIds.join(', ')}: ${detail} The code_review phase has not advanced.`,
-                });
-            };
-            const baseSha = scope.scope === 'full' ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
-            if (!baseSha) return fail(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
-            const coldRange = `${baseSha}..${headSha}`;
-            const files = deps.getPathsInRange(coldRange, activeCwd);
-            if (files === null) return fail(`the changed-file list for ${coldRange} could not be read.`);
-            const coldBackend = deps.agentBackendFor('cold_reviewer', assignment);
-            const startMs = Date.now();
-            const review = await coldBackend.coldReview({ ...coldRequest, range: { baseSha, headSha, files } });
-            if (!review.success) fail('agy did not complete a review with findings output. Re-run when agy is available.');
-            coldFindings = review.findings;
-            const durationMs = Date.now() - startMs;
-            for (const id of taskIds) {
-                const dir = taskDirFor(id);
-                writeAgyFindings(dir, review.findings);
-                fs.rmSync(path.join(dir, 'review-cold-codex.md'), { force: true });
-                deps.writeRoundRecord(dir, roundRecord);
-            }
-            pin = { headSha, coldRange };
-            info(`→ cold-gemini review (${taskIds.join(', ')}): ${Math.round(durationMs / 1000)}s`);
-            break;
-        }
-        case null:
-            for (const id of taskIds) {
-                const dir = taskDirFor(id);
-                fs.rmSync(path.join(dir, 'review-cold-codex.md'), { force: true });
-                fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
-                deps.writeRoundRecord(dir, roundRecord);
-            }
-            break;
-        case 'claude':
-            throw new Error('Claude does not support an orchestrator-run cold review.');
-        default: {
-            const unreachable: never = coldBackendId;
-            throw new Error(`Unknown cold-review backend: ${String(unreachable)}`);
-        }
-    }
-
-    const backend = deps.agentBackendFor('reviewer', assignment);
-    const reviewResumeId = maxIter > 0 ? resumeId : null;
+    const carryTestGaps = testFindings.mode === 'carry';
+    const scopeInfo = { ...scope, deltaDiff };
     const scopedDiff = scope.scope === 'delta' ? null
         : PINS_REVIEW_ROUND[state.provider] ? deps.getScopedDiffInRange(`${baseBranch}...${headSha}`, activeCwd)
             : deps.getScopedDiff(baseBranch, activeCwd);
-    const result = await backend.run({ role: 'reviewer', phase: 'code_review', tasks, prompt: promptCodeReview(state, baseBranch, scopedDiff, coldFindings, { ...scope, deltaDiff }, outOfScopeFiles, pin, testFindings.mode === 'carry'), interactive, resumeId: reviewResumeId, metricsContext: {
-        taskId: taskIds.join('+'),
-        phase: 'code_review',
-        iteration: maxIter,
-        activeCwd,
-    }, cwd: activeCwd });
+
+    const failAgy = (detail: string): never => {
+        throw new AgentSessionError({
+            agent: 'agy', kind: 'exit_code',
+            reason: `cold-Gemini review could not be obtained for task(s) ${taskIds.join(', ')}: ${detail} The code_review phase has not advanced.`,
+        });
+    };
+    let pin: PinnedReviewRound | null = null;
+    let agyRange: ColdReviewRange | undefined;
+    if (coldIds.includes('agy')) {
+        const baseSha = scope.scope === 'full' ? deps.resolveMergeBase(baseBranch, headSha, activeCwd) : scope.base;
+        if (!baseSha) return failAgy(`the merge base of '${baseBranch}' and ${headSha} could not be resolved.`);
+        const coldRange = `${baseSha}..${headSha}`;
+        const files = deps.getPathsInRange(coldRange, activeCwd);
+        if (files === null) return failAgy(`the changed-file list for ${coldRange} could not be read.`);
+        pin = { headSha, coldRange };
+        agyRange = { baseSha, headSha, files };
+    }
+
+    const anchoredPrompt = promptAnchoredReview(state, { baseBranch, diff: scopedDiff, scope: scopeInfo, pin, carryTestGaps });
+    const coldClaudeRange = scope.scope === 'delta' ? `${scope.base}..${headSha}` : `${baseBranch}...${pin?.headSha ?? 'HEAD'}`;
+    const coldClaudePrompt = promptColdReviewClaude({
+        diff: deps.getScopedDiffInRange(coldClaudeRange, activeCwd, 50_000, { excludeTasks: true }),
+        coldRange: coldClaudeRange,
+        scopeWord: scope.scope === 'delta' ? 'Delta' : 'Full',
+        pinned: scope.scope === 'delta' || pin !== null,
+    });
+    // The reviewer is Claude in every provider preset. A future non-Claude
+    // reviewer needs its own exact argv measurement.
+    for (const [label, prompt] of [['anchored lens', anchoredPrompt], ['cold-Claude lens', coldClaudePrompt]]) {
+        const bytes = Buffer.byteLength(claudePromptArg(prompt, { interactive: false, resumeId: null, headlessMode: 'lens' }));
+        if (bytes > CODE_REVIEW_PROMPT_BYTE_BUDGET) throw oversizedPromptError(label, bytes, taskIds);
+    }
+
+    const runCold = async (id: AgentBackendId): Promise<string> => {
+        const coldBackend = deps.agentBackendById(id);
+        if (id === 'claude') {
+            return runValidatedLens('cold-Claude', coldBackend, {
+                ...coldRequest, prompt: coldClaudePrompt, metricAgent: 'claude:code-review-cold',
+            }, isValidColdLensReturn);
+        }
+        const review = await coldBackend.coldReview(id === 'agy' ? { ...coldRequest, range: agyRange } : coldRequest);
+        if (!review.success) {
+            if (id === 'agy') return failAgy('agy did not complete a review with findings output. Re-run when agy is available.');
+            const subject = `cold-Codex review could not be obtained for task(s) ${taskIds.join(', ')}`;
+            if (review.usageLimit && review.failureMessage) {
+                throw new AgentSessionError({
+                    agent: id, kind: 'usage_limit',
+                    reason: `${subject}. The code_review phase has not advanced. Codex reported: ${endSentence(review.failureMessage)}`,
+                });
+            }
+            const detail = review.failureMessage ? `. Codex reported: ${endSentence(review.failureMessage)}`
+                : ' (no findings output / spawn error / stall / signal).';
+            throw new AgentSessionError({
+                agent: id, kind: 'exit_code',
+                reason: `${subject}${detail} Re-run when Codex is available — the code_review phase has not advanced.`,
+            });
+        }
+        info(`→ cold-${id === 'agy' ? 'gemini' : 'codex'} review (${taskIds.join(', ')}): ${Math.round(review.durationMs / 1000)}s`);
+        return review.findings;
+    };
+
+    const labels = { claude: 'cold-Claude', codex: 'cold-Codex', agy: 'cold-Gemini' };
+    const settled = await Promise.allSettled([
+        runNamedLens('anchored', backend.id, () => runValidatedLens('anchored', backend, {
+            ...coldRequest, role: 'reviewer', prompt: anchoredPrompt, metricAgent: 'claude:code-review-anchored',
+        }, text => isValidAnchoredLensReturn(text, carryTestGaps))),
+        ...coldIds.map(id => runNamedLens(labels[id], id, () => runCold(id))),
+    ]);
+    const failures = settled.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
+    if (failures.length > 0) {
+        throw failures.find(error => isAgentSessionError(error) && error.kind === 'usage_limit') ?? failures[0];
+    }
+    const [anchoredFindings, ...coldReturns] = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    const coldFindingsById = new Map(coldIds.map((id, i) => [id, coldReturns[i]]));
+    const coldClaudeFindings = coldFindingsById.get('claude') ?? '';
+    const codexFindings = coldFindingsById.get('codex');
+    const geminiFindings = coldFindingsById.get('agy');
+
+    // No evidence for this round is published until all lens calls validate.
+    for (const id of taskIds) {
+        const dir = taskDirFor(id);
+        fs.writeFileSync(path.join(dir, 'review-anchored.md'), anchoredFindings, 'utf8');
+        fs.writeFileSync(path.join(dir, 'review-cold-claude.md'), coldClaudeFindings, 'utf8');
+        if (codexFindings !== undefined) {
+            fs.writeFileSync(path.join(dir, 'review-cold-codex.md'), codexFindings, 'utf8');
+            deps.writeColdCodexArchive(dir, roundRecord, codexFindings);
+            fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
+        } else {
+            if (geminiFindings !== undefined) writeAgyFindings(dir, geminiFindings);
+            else fs.rmSync(path.join(dir, 'review-cold-agy.md'), { force: true });
+            fs.rmSync(path.join(dir, 'review-cold-codex.md'), { force: true });
+            deps.writeRoundRecord(dir, roundRecord);
+        }
+    }
+
+    const reviewResumeId = maxIter > 0 ? resumeId : null;
+    const renderForeman = (evidence: 'inline' | 'by_path'): string => promptCodeReview(
+        state, baseBranch, scopedDiff, codexFindings ?? geminiFindings ?? null, scopeInfo,
+        outOfScopeFiles, pin, carryTestGaps, anchoredFindings, coldClaudeFindings, evidence,
+    );
+    const foremanBytes = (prompt: string): number => Math.max(
+        Buffer.byteLength(claudePromptArg(prompt, { interactive, resumeId: reviewResumeId })),
+        // A stale session can fall back to a fresh invocation with the startup text restored.
+        Buffer.byteLength(claudePromptArg(prompt, { interactive, resumeId: null })),
+    );
+    let prompt = renderForeman('inline');
+    if (foremanBytes(prompt) > CODE_REVIEW_PROMPT_BYTE_BUDGET) prompt = renderForeman('by_path');
+    const bytes = foremanBytes(prompt);
+    if (bytes > CODE_REVIEW_PROMPT_BYTE_BUDGET) throw oversizedPromptError('code_review foreman', bytes, taskIds);
+    const result = await backend.run({
+        role: 'reviewer', phase: 'code_review', tasks, prompt, interactive,
+        resumeId: reviewResumeId, metricsContext, cwd: activeCwd,
+    });
 
     for (const t of tasks) {
         // Read from the same active task directory that Claude just wrote.
@@ -545,7 +673,7 @@ export async function runCodeReviewPhase(
         let reviewContent: string | null = null;
         try { reviewContent = fs.readFileSync(reviewPath, 'utf8'); } catch { /* missing */ }
         if (isTemplateUnfilled(reviewContent)) {
-            warn(`[${t.taskId}] review.md is still the template after code_review run — sub-agent did not write it. Resetting to pending for retry.`);
+            warn(`[${t.taskId}] review.md is still the template after code_review run — the foreman did not write it. Resetting to pending for retry.`);
             taskPhase(t.taskId, 'code_review', 'pending');
         }
     }

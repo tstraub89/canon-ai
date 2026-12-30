@@ -332,16 +332,22 @@ function truncateUtf8(input: string, capBytes: number): string {
     return bytes.subarray(0, end).toString('utf8');
 }
 
+export const TASKS_EXCLUDE_PATHSPEC = ':(top,exclude)tasks';
+
 export function getScopedDiff(
     baseBranch: string,
     cwd: string,
     capBytes = 50_000,
+    options: { excludeTasks?: boolean } = {},
 ): ScopedDiff | null {
-    return getScopedDiffInRange(`${baseBranch}...HEAD`, cwd, capBytes);
+    return getScopedDiffInRange(`${baseBranch}...HEAD`, cwd, capBytes, options);
 }
 
-export function getScopedDiffInRange(rangeExpr: string, cwd: string, capBytes = 50_000): ScopedDiff | null {
-    const result = gitSafeAtRaw(cwd, 'diff', rangeExpr);
+export function getScopedDiffInRange(
+    rangeExpr: string, cwd: string, capBytes = 50_000, options: { excludeTasks?: boolean } = {},
+): ScopedDiff | null {
+    const pathspec = options.excludeTasks ? ['--', TASKS_EXCLUDE_PATHSPEC] : [];
+    const result = gitSafeAtRaw(cwd, 'diff', rangeExpr, ...pathspec);
     if (!result.ok) return null;
 
     const raw = result.stdout;

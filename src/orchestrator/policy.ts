@@ -172,7 +172,7 @@ export type {
 export { roleBackendId, phasePrimaryRole, phaseSessionSlot, requiredAgentBackends } from '../lib/pipeline-policy.js';
 export type { AgentRole, AgentBackendId, PipelinePhase, SessionSlot } from '../lib/pipeline-policy.js';
 
-export { parseProvider, roleAssignmentFor, MIXED_ROLE_ASSIGNMENT, providerRunsColdLens } from '../lib/pipeline-policy.js';
+export { parseProvider, roleAssignmentFor, MIXED_ROLE_ASSIGNMENT, providerRunsColdLens, codeReviewColdBackends } from '../lib/pipeline-policy.js';
 export type { Provider, RoleAssignment } from '../lib/pipeline-policy.js';
 export const PROVIDER_SETTING_NAME = 'CANON_PROVIDER';
 export function resolveProviderSetting(): Provider {
