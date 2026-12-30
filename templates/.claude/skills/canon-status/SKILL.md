@@ -7,14 +7,15 @@ effort: low
 
 # Pipeline Status
 
-```!
-echo "Branch:"
-git branch --show-current 2>/dev/null
-echo "Unpushed commits:"
-git rev-list --count HEAD --not --remotes 2>/dev/null
-echo ""
-canon task list 2>/dev/null || echo "(no tasks)"
+At session start, run these commands and use their output:
+
+```sh
+git branch --show-current
+git rev-list --count HEAD --not --remotes
+canon task list
 ```
+
+If a command fails, report the failure. If `canon task list` has no entries, say there are no in-progress tasks.
 
 ---
 

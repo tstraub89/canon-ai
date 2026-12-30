@@ -61,7 +61,7 @@ Plus:
 3. `src/task/index.ts` `VALID_PHASES` is derived from `PHASE_ORDER`, so nothing to edit there; grep the other consumers of `PHASE_ORDER` (`src/cli/commands/watch.ts`, `src/cli/commands/completion.ts`) for phase-specific logic
 4. `.canon/templates/status.json` (add the new phase entry with a default `status` and `agent`)
 5. If the phase has model/effort needs distinct from existing phases: add it to the matrices in `pipeline-policy.ts` and `tests/pipeline-policy.test.ts`
-6. Document in `docs/pipeline-orchestrator.md` (handoff sequence + workflow diagram) and any conversational-operator implications in `CLAUDE.md`
+6. Document in `docs/pipeline-orchestrator.md` (handoff sequence + workflow diagram) and any conversational-operator implications in `docs/operator.md`
 7. Add the phase to the hand-written `PipelinePhase` union in `src/lib/pipeline-policy.ts`, and to `PHASE_PRIMARY_ROLE` and `PHASE_SESSION_SLOT` there
 
 **Anti-pattern**: updating only one or two of the switch statements. Missing one produces silent skipping (the orchestrator routes past the phase without running it) or inconsistent routing state.

@@ -55,6 +55,7 @@ const CANON_VALID_DIRS = new Set([
     '.github',
     '.canon',
     '.claude',
+    '.agents',
     '.codex',
 ]);
 const CANON_NOISY_SOURCE_PATHS = [];

@@ -16,7 +16,7 @@ import {
     resolveNamedRef,
     resolveStable,
 } from '../src/cli/commands/update.js';
-import { existingAgentFilesNoticeLines, hasExistingAgentFiles, scaffoldTemplates } from '../src/cli/commands/init.js';
+import { existingAgentFilesNoticeLines, hasExistingAgentFiles, launchGrill, scaffoldTemplates } from '../src/cli/commands/init.js';
 import { CANON_LOG_HEADERS } from '../src/orchestrator/quality-log.js';
 import {
     CANON_GITIGNORE_BLOCK,
@@ -35,6 +35,7 @@ import {
     EXPECTED_TEMPLATES,
     checkTemplates,
     checkSkills,
+    shouldCheckClaudeConfig,
     checkCanonVersion,
     checkQualityLog,
     checkCanonDiscoveryNudge,
@@ -1300,11 +1301,34 @@ void test('checkCanonDiscoveryNudge: existing files without canon → warn and l
     });
 });
 
-void test('checkCanonDiscoveryNudge: either file mentioning canon → pass', () => {
+void test('checkCanonDiscoveryNudge: standalone CLAUDE.md must mention canon itself', () => {
     withTempDir(dir => {
         fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'Project instructions.\n');
         fs.writeFileSync(path.join(dir, 'AGENTS.md'), 'This repo uses canon for task orchestration.\n');
-        assert.equal(checkCanonDiscoveryNudge(dir).status, 'pass');
+        const check = checkCanonDiscoveryNudge(dir);
+        assert.equal(check.status, 'warn');
+        assert.match(check.detail ?? '', /CLAUDE\.md/);
+        assert.match(check.detail ?? '', /@AGENTS\.md/);
+    });
+});
+
+void test('checkCanonDiscoveryNudge follows the files each agent loads', () => {
+    const cases = [
+        { agents: 'canon setup', claude: null, status: 'pass', target: '' },
+        { agents: 'Agent instructions.', claude: null, status: 'warn', target: 'AGENTS.md' },
+        { agents: null, claude: 'canon setup', status: 'pass', target: '' },
+        { agents: null, claude: 'Project instructions.', status: 'warn', target: 'CLAUDE.md' },
+        { agents: 'canon setup', claude: '  @AGENTS.md  \n\n## Local\nNotes.\n', status: 'pass', target: '' },
+        { agents: 'Agent instructions.', claude: '  @AGENTS.md  \ncanon setup\n', status: 'pass', target: '' },
+        { agents: 'Agent instructions.', claude: '  @AGENTS.md  \n\n## Local\nNotes.\n', status: 'warn', target: 'AGENTS.md' },
+        { agents: 'Agent instructions.', claude: 'canon setup', status: 'pass', target: '' },
+    ] as const;
+    for (const row of cases) withTempDir(dir => {
+        if (row.agents !== null) fs.writeFileSync(path.join(dir, 'AGENTS.md'), row.agents);
+        if (row.claude !== null) fs.writeFileSync(path.join(dir, 'CLAUDE.md'), row.claude);
+        const check = checkCanonDiscoveryNudge(dir); assert.equal(check.status, row.status);
+        if (row.target) assert.ok((check.detail ?? '').includes(row.target), `expected warning to name ${row.target}`);
+        if (row.claude?.includes('@AGENTS.md') && row.status === 'warn') assert.doesNotMatch(check.detail ?? '', /CLAUDE\.md does not import/);
     });
 });
 
@@ -1392,17 +1416,17 @@ void test('EXPECTED_TEMPLATES covers every canon-owned .canon/templates entry', 
 void test('checkSkills: all nine skills present → pass', () => {
     withTempDir(dir => {
         for (const skill of ['canon-init', 'canon-spec', 'canon-pipeline', 'canon-status', 'canon-changelog', 'canon-spec-review', 'canon-inline-review', 'canon-sweep', 'canon-prune']) {
-            const skillDir = path.join(dir, '.claude', 'skills', skill);
+            const skillDir = path.join(dir, '.agents', 'skills', skill);
             fs.mkdirSync(skillDir, { recursive: true });
             fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '');
         }
-        assert.equal(checkSkills(dir).status, 'pass');
+        assert.equal(checkSkills(dir, false).status, 'pass');
     });
 });
 
 void test('checkSkills: canon-init missing → warn, mentions canon-init', () => {
     withTempDir(dir => {
-        const check = checkSkills(dir);
+        const check = checkSkills(dir, false);
         assert.equal(check.status, 'warn');
         assert.match(check.detail ?? '', /canon-init/);
     });
@@ -1410,10 +1434,10 @@ void test('checkSkills: canon-init missing → warn, mentions canon-init', () =>
 
 void test('checkSkills: canon-init present but all operational skills missing → warn with names', () => {
     withTempDir(dir => {
-        const initDir = path.join(dir, '.claude', 'skills', 'canon-init');
+        const initDir = path.join(dir, '.agents', 'skills', 'canon-init');
         fs.mkdirSync(initDir, { recursive: true });
         fs.writeFileSync(path.join(initDir, 'SKILL.md'), '');
-        const check = checkSkills(dir);
+        const check = checkSkills(dir, false);
         assert.equal(check.status, 'warn');
         assert.match(check.detail ?? '', /canon-spec/);
         assert.match(check.detail ?? '', /canon-pipeline/);
@@ -1428,11 +1452,11 @@ void test('checkSkills: canon-init present but all operational skills missing �
 void test('checkSkills: canon-changelog specifically checked — missing canon-changelog warns even with others present', () => {
     withTempDir(dir => {
         for (const skill of ['canon-init', 'canon-spec', 'canon-pipeline', 'canon-status']) {
-            const skillDir = path.join(dir, '.claude', 'skills', skill);
+            const skillDir = path.join(dir, '.agents', 'skills', skill);
             fs.mkdirSync(skillDir, { recursive: true });
             fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '');
         }
-        const check = checkSkills(dir);
+        const check = checkSkills(dir, false);
         assert.equal(check.status, 'warn');
         assert.match(check.detail ?? '', /canon-changelog/);
     });
@@ -1441,14 +1465,27 @@ void test('checkSkills: canon-changelog specifically checked — missing canon-c
 void test('checkSkills: canon-prune specifically checked — missing canon-prune warns even with others present', () => {
     withTempDir(dir => {
         for (const skill of ['canon-init', 'canon-spec', 'canon-pipeline', 'canon-status', 'canon-changelog', 'canon-spec-review', 'canon-inline-review', 'canon-sweep']) {
-            const skillDir = path.join(dir, '.claude', 'skills', skill);
+            const skillDir = path.join(dir, '.agents', 'skills', skill);
             fs.mkdirSync(skillDir, { recursive: true });
             fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '');
         }
-        const check = checkSkills(dir);
+        const check = checkSkills(dir, false);
         assert.equal(check.status, 'warn');
         assert.match(check.detail ?? '', /canon-prune/);
         assert.doesNotMatch(check.detail ?? '', /canon-sweep/);
+    });
+});
+
+void test('checkSkills: canonical skills pass while missing Claude mirrors are reported or skipped', () => {
+    withTempDir(dir => {
+        const names = ['canon-init', 'canon-spec', 'canon-pipeline', 'canon-status', 'canon-changelog', 'canon-spec-review', 'canon-inline-review', 'canon-sweep', 'canon-prune'];
+        for (const name of names) { const d = path.join(dir, '.agents', 'skills', name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), ''); }
+        const warn = checkSkills(dir); assert.equal(warn.status, 'warn'); assert.match(warn.label, /\.agents\/skills/); assert.match(warn.detail ?? '', /\.claude\/skills\/ mirrors missing: canon-init/);
+        assert.equal(checkSkills(dir, false).status, 'pass');
+    });
+    withTempDir(dir => {
+        const d = path.join(dir, '.claude', 'skills', 'canon-init'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '');
+        assert.match(checkSkills(dir, false).detail ?? '', /canon-init/);
     });
 });
 
@@ -2182,37 +2219,56 @@ void test('init: existing agent files are detected directly and notice has no me
     });
 });
 
-void test('root AGENTS.md and CLAUDE.md reflect the audience split', () => {
+void test('root AGENTS.md, CLAUDE.md and docs/operator.md reflect the audience split', () => {
     const agents = fs.readFileSync(path.join(WORKTREE_ROOT, 'AGENTS.md'), 'utf8');
     assert.match(agents, /TypeScript\/Node CLI published as an npm package/);
-    assert.match(agents, /scaffolds a Claude \+ Codex spec-driven pipeline into other repositories/);
-    assert.match(agents, /dogfoods that same pipeline on itself/);
-    assert.match(agents, /spec -> spec_review -> plan -> implement -> code_review -> qa -> human_review/);
     assert.match(agents, /npm run build/);
     assert.match(agents, /npm test/);
     assert.match(agents, /npm run lint/);
     assert.match(agents, /npm run type-check/);
-    assert.match(agents, /Cross-review/);
-    assert.match(agents, /Communication/);
     assert.match(agents, /`AGENTS\.md` and `CLAUDE\.md` are not part of the managed set/);
-    assert.match(agents, /src\/lib\/canon-owned\.ts/);
-    assert.match(agents, /docs\/release-process\.md/);
-    assert.match(agents, /docs\/pipeline-orchestrator\.md/);
-    assert.match(agents, /docs\/codebase-map\.md/);
-    assert.doesNotMatch(agents, /Always-On Operator Norms/);
-    assert.doesNotMatch(agents, /Ask before committing/);
-    assert.doesNotMatch(agents, /Default to the smallest model/);
-    assert.doesNotMatch(agents, /Do not intervene in full-tier `spec_review` auto-revision/);
-    assert.doesNotMatch(agents, /Never self-review inline work/);
-
+    assert.match(agents, /`\.agents\/skills\/` is authoritative/);
+    assert.match(agents, /docs\/operator\.md/);
+    for (const section of ['Roles', 'Shared Norms', 'Workflow', 'Operational Notes']) assert.doesNotMatch(agents, new RegExp(`## ${section}`));
+    for (const phrase of ['Ask before committing', 'Default to the smallest model', 'Do not intervene in full-tier', 'Never self-review inline work']) assert.doesNotMatch(agents, new RegExp(phrase));
     const claude = fs.readFileSync(path.join(WORKTREE_ROOT, 'CLAUDE.md'), 'utf8');
-    assert.match(claude, /^@AGENTS\.md$/m);
-    assert.match(claude, /## Conversational Operator Norms/);
-    assert.match(claude, /Ask before committing/);
-    assert.match(claude, /Default to the smallest model/);
-    assert.match(claude, /Do not intervene in full-tier `spec_review` auto-revision/);
-    assert.match(claude, /Never self-review inline work/);
-    assert.doesNotMatch(claude, /## Role/);
+    assert.equal(claude.trim(), '@AGENTS.md');
+    const operator = fs.readFileSync(path.join(WORKTREE_ROOT, 'docs/operator.md'), 'utf8');
+    for (const phrase of ['Ask before committing', 'Default to the smallest model', 'Do not intervene in full-tier', 'Never self-review inline work', '## Roles', '## Shared Norms', 'Cross-review', 'Communication', 'spec -> spec_review -> plan -> implement -> code_review -> qa -> human_review', '## Operational Notes']) assert.ok(operator.includes(phrase), phrase);
+});
+
+void test('launchGrill uses the canonical skill and operator-neutral instructions', () => {
+    withTempDir(dir => {
+        const skill = path.join(dir, '.agents', 'skills', 'canon-init', 'SKILL.md');
+        fs.mkdirSync(path.dirname(skill), { recursive: true }); fs.writeFileSync(skill, '# skill');
+        const lines: string[] = []; const original = console.log; console.log = (...args: unknown[]) => lines.push(args.join(' '));
+        try { launchGrill(dir, false); } finally { console.log = original; }
+        const output = lines.join('\n');
+        assert.match(output, /\.agents\/skills\/canon-init\/SKILL\.md/); assert.match(output, /\/canon-init/);
+        assert.doesNotMatch(output, /open Claude Code|Claude will read/);
+    });
+    withTempDir(dir => {
+        fs.mkdirSync(path.join(dir, '.claude', 'skills', 'canon-init'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.claude', 'skills', 'canon-init', 'SKILL.md'), 'legacy');
+        const lines: string[] = []; const original = console.log; console.log = (...args: unknown[]) => lines.push(args.join(' '));
+        try { launchGrill(dir, false); } finally { console.log = original; }
+        assert.match(lines.join(' '), /grill skill not installed/);
+    });
+});
+
+void test('shouldCheckClaudeConfig gates Claude settings by backend or existing settings', () => {
+    withTempDir(dir => {
+        assert.equal(shouldCheckClaudeConfig(dir, new Set(['codex'])), false);
+        assert.equal(shouldCheckClaudeConfig(dir, new Set(['claude'])), true);
+        fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), '{}');
+        assert.equal(shouldCheckClaudeConfig(dir, new Set(['codex'])), true);
+    });
+    withTempDir(dir => {
+        fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), '{}');
+        assert.equal(shouldCheckClaudeConfig(dir, new Set(['codex'])), true);
+    });
 });
 
 // ── runUpgrade ───────────────────────────────────────────────────────────────

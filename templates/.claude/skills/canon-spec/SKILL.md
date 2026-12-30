@@ -8,18 +8,15 @@ effort: high
 
 # Spec Authorship
 
-Task: **$ARGUMENTS**
+Task: use the description supplied by the user.
 
 Which agents hold which roles depends on the provider, so don't assume one. Claude Code authors, plans, reviews code and runs QA in every provider. Spec review and implementation go to Codex in `mixed` (the default), to Gemini via the Antigravity CLI (`agy`) in `gemini`, and to Claude Code in `claude`. In `mixed` and `gemini` that same agent also runs an extra cold code-review lens alongside Claude's own; `claude` runs no external lens. A task's provider is pinned when it is created: `canon task status <id>` shows it, and a task with no `provider` field runs `mixed`. `canon doctor` reports the default for new tasks. See the “Provider Selection” and “Gemini settings” sections of `docs/pipeline-orchestrator.md`.
 
 ## Session context
 
-In-progress tasks:
-```!
-canon task list 2>/dev/null || echo "(none)"
-```
+At session start, run `canon task list`. If it fails, report the failure; if it returns no tasks, treat the in-progress task list as empty.
 
-Current branch: `!git branch --show-current 2>/dev/null`
+At session start, run `git branch --show-current` and use its output as the current branch.
 
 ---
 
@@ -48,10 +45,8 @@ For the task's area, also read the relevant section of `docs/codebase-map.md`.
 
 ### Phase 2 — Explore the codebase
 
-Delegate entirely to an Explore sub-agent. Do not read source files directly in this conversation.
-
-Spawn an Explore sub-agent via the Agent tool with a prompt covering:
-- The task: **$ARGUMENTS**
+Delegate codebase exploration to a read-only subagent if your harness has one; otherwise read the files directly. Prompt it (or yourself) to cover:
+- The task: use the description supplied by the user.
 - Which systems and files are likely affected (infer from the task and `docs/codebase-map.md`)
 - What to return:
   - Relevant files with a brief description of their current behavior
@@ -66,7 +61,7 @@ Synthesize the sub-agent's findings before proceeding.
 
 ### Phase 3 — Scope alignment
 
-Before grilling, detect full-send intent from `$ARGUMENTS`: if it contains an explicit `--full-send` flag or the phrase `full send` / `full-send` (case-insensitive), enter full-send mode, print the acknowledgment line below, and carry that mode through the rest of the workflow.
+Before grilling, detect full-send intent from the user's request and arguments: if it contains an explicit `--full-send` flag or the phrase `full send` / `full-send` (case-insensitive), enter full-send mode, print the acknowledgment line below, and carry that mode through the rest of the workflow.
 
 `Full-send mode detected. I'll grill, write and review the spec, and run the pipeline through to a draft PR without further interrupts unless the review raises a scope question (a delicate task asks once for "go" before launch).`
 

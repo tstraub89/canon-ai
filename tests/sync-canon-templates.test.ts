@@ -97,6 +97,63 @@ void test('wholesale sync moves root content to templates and stays one-way', ()
     });
 });
 
+void test('canonical skills converge to Claude and both template trees in one apply', () => {
+    withTempDir(root => {
+        seedCanonFixture(root);
+        writeFile(root, '.agents/skills/canon-spec/SKILL.md', 'v2\n');
+        writeFile(root, '.claude/skills/canon-spec/SKILL.md', 'stale\n');
+        writeFile(root, 'templates/.agents/skills/canon-spec/SKILL.md', 'old\n');
+        writeFile(root, 'templates/.claude/skills/canon-spec/SKILL.md', 'old\n');
+        const planned = syncCanonTemplates.checkSync(root);
+        for (const rel of ['.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.ok(planned.includes(rel), rel);
+        syncCanonTemplates.applySync(root);
+        assert.deepEqual(syncCanonTemplates.checkSync(root), []);
+        for (const rel of ['.agents/skills/canon-spec/SKILL.md', '.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.equal(fs.readFileSync(path.join(root, rel), 'utf8'), 'v2\n');
+    });
+});
+
+void test('skill mirror drift is planned and a missing source is an error', () => {
+    withTempDir(root => {
+        seedCanonFixture(root);
+        fs.rmSync(path.join(root, '.claude/skills/canon-init/write-guide.md'));
+        assert.ok(syncCanonTemplates.checkSync(root).includes('.claude/skills/canon-init/write-guide.md'));
+        syncCanonTemplates.applySync(root);
+        assert.equal(fs.readFileSync(path.join(root, '.claude/skills/canon-init/write-guide.md'), 'utf8'), 'placeholder\n');
+        fs.rmSync(path.join(root, '.agents/skills/canon-sweep/SKILL.md'));
+        const missingWithTemplateErrors = syncCanonTemplates.findSyncErrors(root);
+        assert.equal(missingWithTemplateErrors.filter(error => error.includes('.agents/skills/canon-sweep/SKILL.md')).length, 1);
+        assert.equal(missingWithTemplateErrors.filter(error => error.includes('.claude/skills/canon-sweep/SKILL.md')).length, 0);
+        fs.rmSync(path.join(root, 'templates/.agents/skills/canon-sweep/SKILL.md'));
+        assert.ok(syncCanonTemplates.findSyncErrors(root).some(error => /no source, no mirror/.test(error) && error.includes('.agents/skills/canon-sweep/SKILL.md')));
+    });
+});
+
+void test('skill mirror drift check reports canonical and mirror paths', () => {
+    withTempDir(root => {
+        seedCanonFixture(root);
+        writeFile(root, '.agents/skills/canon-spec/SKILL.md', 'canonical\n');
+        writeFile(root, '.claude/skills/canon-spec/SKILL.md', 'edited\n');
+        const result = runCheckCli(root);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr ?? '', /\[mirror\] \.claude\/skills\/canon-spec\/SKILL\.md differs from \.agents\/skills\/canon-spec\/SKILL\.md — run `npm run sync-templates`; edit \.agents\/skills\/canon-spec\/SKILL\.md, not the mirror/);
+    });
+});
+
+void test('leak scan reports canonical skill once and still scans non-derived Claude content', () => {
+    withTempDir(root => {
+        seedCanonFixture(root);
+        const ref = 'Check `src/orchestrator/main.ts`.\n';
+        writeFile(root, '.agents/skills/canon-spec/SKILL.md', ref);
+        writeFile(root, '.claude/skills/canon-spec/SKILL.md', ref);
+        writeFile(root, '.claude/agents/spec-review-lens.md', ref);
+        const errors = syncCanonTemplates.findSyncErrors(root).filter(error => error.includes('[canon-internal-leak]'));
+        assert.equal(errors.length, 2, errors.join('\n'));
+        assert.ok(errors.some(error => error.includes('.agents/skills/canon-spec/SKILL.md')));
+        assert.ok(errors.some(error => error.includes('.claude/agents/spec-review-lens.md')));
+        assert.ok(errors.every(error => !error.includes('.claude/skills/canon-spec/SKILL.md')));
+    });
+});
+
 void test('mergeDelimitedForSync: preserves outside-delimiter content and ignores root tail', () => {
     withTempDir(root => {
         seedCanonFixture(root);
@@ -236,6 +293,30 @@ void test('pre-commit hook stages templates changes into the same git commit', (
         assert.ok(changedFiles.includes('templates/docs/pipeline-orchestrator.md'));
         assert.equal(fs.readFileSync(rootDoc, 'utf8'), 'root v1\n');
         assert.equal(fs.readFileSync(templateDoc, 'utf8'), 'root v1\n');
+    });
+});
+
+void test('--stage stages generated Claude skill mirrors and both skill templates', () => {
+    withTempDir(root => {
+        const git = (args: string[]) => {
+            const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+            assert.equal(result.status, 0, result.stderr ?? `git ${args.join(' ')} failed`);
+            return result.stdout.trim();
+        };
+        git(['init']);
+        git(['config', 'user.email', 'sync@example.com']);
+        git(['config', 'user.name', 'Sync Example']);
+        seedCanonFixture(root);
+        git(['add', '.']);
+        git(['commit', '-m', 'base']);
+        writeFile(root, '.agents/skills/canon-spec/SKILL.md', 'v2\n');
+        git(['add', '.agents/skills/canon-spec/SKILL.md']);
+        const result = spawnSync(process.execPath, ['--import', tsxLoader, scriptPath, '--stage'], { cwd: root, encoding: 'utf8' });
+        assert.equal(result.status, 0, result.stderr ?? result.stdout);
+        assert.match(result.stderr ?? '', /\[mirror\] regenerated \.claude\/skills\/canon-spec\/SKILL\.md from \.agents\/skills\/canon-spec\/SKILL\.md/);
+        const staged = git(['diff', '--cached', '--name-only']).split('\n');
+        for (const rel of ['.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.ok(staged.includes(rel), rel);
+        for (const rel of ['.agents/skills/canon-spec/SKILL.md', '.claude/skills/canon-spec/SKILL.md', 'templates/.agents/skills/canon-spec/SKILL.md', 'templates/.claude/skills/canon-spec/SKILL.md']) assert.equal(fs.readFileSync(path.join(root, rel), 'utf8'), 'v2\n');
     });
 });
 

@@ -2,13 +2,13 @@
 name: canon-spec-review
 description: Use when a canon task spec is written and the human wants to surface BLOCKING issues before invoking `canon run <id>`. Triggers on "/canon-spec-review", "review the spec", "pre-flight the spec", "what would Codex catch", or before kicking off the pipeline. Useful for any spec with logic — for full-tier (S/M/L/XL/delicate) it pre-empts `spec_review` iterations, for fast-tier (XS non-delicate) it's the only automated review layer since the fast tier auto-approves `spec_review`.
 argument-hint: "[task-id]"
-allowed-tools: Read Glob Grep Bash(canon task list*) Bash(git status*) Agent AskUserQuestion
+allowed-tools: Read Agent Glob Grep Bash(canon task list*) Bash(git status*)
 effort: high
 ---
 
 # canon-spec-review
 
-Previews what the pipeline's `spec_review` phase would surface — BEFORE `canon run <id>` — by dispatching three parallel sub-agents at the spec from different angles. Returns one inline report; the human revises the spec or proceeds.
+Previews what the pipeline's `spec_review` phase would surface — BEFORE `canon run <id>` — by reviewing the spec through three independent lenses. Returns one inline report; the human revises the spec or proceeds.
 
 ## When to use
 
@@ -25,9 +25,9 @@ Don't use for code-diff review (use `/canon-inline-review`), or for XS changes w
 
 Resolve the task ID:
 
-- **`$ARGUMENTS` names a task** → use it. This is how to review a task other than the one under discussion, or to run from a fresh session.
-- **`$ARGUMENTS` is empty** → take the task from the conversation: the one just authored with `/canon-spec`, or the one the human has been discussing. Don't re-confirm an unambiguous pick.
-- **Still unclear** (fresh session, or several tasks in play) → run `canon task list`, narrow to tasks at `spec` or `spec_review`, plus tasks at `plan` whose `status.json` shows `phases.plan.status: "pending"` (full tier waits at the human spec gate in that state). Use `AskUserQuestion` to pick one. If none match, say so rather than offering tasks already past the gate. Don't guess.
+- If the user supplied a task ID, use it. This is how to review a task other than the one under discussion, or to run from a fresh session.
+- If no task ID was supplied, take the task from the conversation: the one just authored with `/canon-spec`, or the one the human has been discussing. Don't re-confirm an unambiguous pick.
+- **Still unclear** (fresh session, or several tasks in play) → run `canon task list`, narrow to tasks at `spec` or `spec_review`, plus tasks at `plan` whose `status.json` shows `phases.plan.status: "pending"` (full tier waits at the human spec gate in that state). Ask the human directly to pick one. If none match, say so rather than offering tasks already past the gate. Don't guess.
 
 Verify `tasks/<id>/spec.md` exists and is filled out (no `<placeholder>` text or "TBD" stubs). If it's still a template, stop and say so.
 
@@ -35,11 +35,11 @@ Read into context:
 - `tasks/<id>/spec.md` (the artifact under review)
 - `tasks/<id>/status.json` (size, delicate flag — informs whether the review is worth running)
 
-State briefly: task ID, size, delicate flag, "dispatching 3 parallel sub-agents."
+State the task ID, size and delicate flag. Say whether the three lenses will run in parallel or sequentially.
 
-### 2. Dispatch 3 sub-agents in one message
+### 2. Run the three review lenses
 
-Send a SINGLE message with three Agent tool calls so they run concurrently. Every call uses `subagent_type: spec-review-lens` and carries the full spec text inline, its angle, scope and rubric. Agent B's call also passes `model: haiku`; its lookups are mechanical, while A and C need judgment and inherit the session model. Each lens returns cited findings in its own format. If the Agent tool rejects `spec-review-lens`, stop and tell the human to run `canon upgrade`, then start a new Claude Code session; do not fall back to another agent type.
+Use your harness's read-only subagent tool to run angles A, B and C in parallel. In Claude Code, each call uses `subagent_type: spec-review-lens` (installed by `canon upgrade`); Agent B may also use `model: haiku` if supported. In other harnesses, dispatch three read-only subagents with the same prompts and rubric. If no subagent tool is available, perform the three angles sequentially in this session. Each lens returns cited findings in its own format.
 
 #### Agent A — Structural / shape
 
@@ -119,7 +119,7 @@ Print this inline (do NOT write to a file):
 - Worth a quick pass — STRONG items will probably surface in spec_review; cheaper to fix now
 ```
 
-If a lens returned `[NO FINDINGS]`, say so under its section. Don't pad. If all three returned no findings, the report is two lines: header + "Proceed — three sub-agents found no issues."
+If a lens returned `[NO FINDINGS]`, say so under its section. Don't pad. If all three returned no findings, the report is two lines: header + "Proceed — all three review lenses found no issues."
 
 ## Output principles
 

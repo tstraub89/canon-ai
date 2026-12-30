@@ -19,7 +19,8 @@ Keep entries terse — one row per file/area, with at most a one-line note. Long
 | What | Where |
 |---|---|
 | Workflow source of truth | per-phase prompts (`src/orchestrator/prompts/`) + `docs/pipeline-orchestrator.md` |
-| Claude Code entry file | `CLAUDE.md` - imports `AGENTS.md`; adds conversational-operator norms |
+| Claude Code entry file | `CLAUDE.md` - a one-line `@AGENTS.md` import shim |
+| Interactive operator guide | `docs/operator.md` - roles, workflow and conversational norms for interactive operators; headless agents skip it |
 | Project pitch + adoption guide | `README.md` |
 | Per-task state machine | `.canon/templates/status.json` |
 
@@ -184,7 +185,7 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | Build config | `tsup.config.ts` | Entries `cli/index` and `orchestrator/run-task`; bundles prompt `.md` files as text |
 | Committed build output | `dist/` | Must match `npm run build`; CI diffs it |
 | Review lens agents | `.claude/agents/*.md` | `code_review` anchored and cold lenses and the spec-review lens |
-| Skills | `.claude/skills/*/SKILL.md` | `CANON_OWNED` skills plus the canon-ai-local `docs-audit` |
+| Skills | `.agents/skills/*/SKILL.md` | Canonical source for `CANON_OWNED` skills; `.claude/skills/canon-*` is a derived mirror. The canon-ai-local `docs-audit` lives only in `.claude/skills/` |
 | oxlint config | `.oxlintrc.json` | The former ESLint `recommendedTypeChecked` rule set (type-aware via `oxlint-tsgolint`), plus oxlint's `correctness` category |
 | TypeScript config (strict, ES2022, NoEmit) | `tsconfig.json` | `src/`, `tests/`, and the remaining `scripts/**/*.d.ts` tooling declaration |
 | Claude permissions, SessionStart and PreToolUse guard registration | `.claude/settings.json` | Auto-shows in-progress tasks at session start; guard registration is opt-in |
@@ -235,5 +236,5 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 
 | What | Where | Notes |
 |---|---|---|
-| Shared project overview | `AGENTS.md` | Auto-loaded by Claude and Codex; reusable rules are delivered JIT via skills/prompts |
+| Shared project overview | `AGENTS.md` | Auto-loaded by every headless and interactive agent; holds the project overview, commands, conventions and boundaries. Reusable rules are delivered JIT via skills/prompts |
 | Task artifacts | `tasks/` | Per-task specs, plans, reviews |

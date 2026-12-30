@@ -947,7 +947,7 @@ void test('lens charters preserve clean forms and high recall while limiting del
 
 void test('spec-review-lens charter and canon-spec-review skill carry the calibrated contract', () => {
     const charter = fs.readFileSync(path.resolve('.claude/agents/spec-review-lens.md'), 'utf8');
-    const skill = fs.readFileSync(path.resolve('.claude/skills/canon-spec-review/SKILL.md'), 'utf8');
+    const skill = fs.readFileSync(path.resolve('.agents/skills/canon-spec-review/SKILL.md'), 'utf8');
     const frontmatter = charter.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
     const skillFrontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
     assert.match(frontmatter, /name: spec-review-lens/);
@@ -980,6 +980,8 @@ void test('spec-review-lens charter and canon-spec-review skill carry the calibr
 
     assert.match(skill, /subagent_type: spec-review-lens/);
     assert.match(skill, /canon upgrade/);
+    assert.doesNotMatch(skill, /do not fall back to another agent type/);
+    assert.match(skill, /sequential/i);
     assert.doesNotMatch(skill, /general-purpose/);
     assert.doesNotMatch(skill, /\bExplore\b/);
     assert.doesNotMatch(skill, /Shape Check rubric/);

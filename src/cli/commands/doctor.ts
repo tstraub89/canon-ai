@@ -193,7 +193,7 @@ function readGuardHookToolsFromProject(cwd: string): Set<string> {
     return tools;
 }
 
-// Canon's recommended discovery nudge for adopter CLAUDE.md files.
+// Canon's recommended discovery nudge for adopter AGENTS.md / CLAUDE.md files.
 // Kept in sync with README's "Discovery nudge" block — the
 // `README "Discovery nudge" text matches RECOMMENDED_NUDGE` test in
 // tests/cli.test.ts will fail CI if these drift apart.
@@ -321,31 +321,18 @@ export function checkClaudeVersion(runner: ClaudeVersionRunner = defaultClaudeVe
 }
 
 export function checkCanonDiscoveryNudge(cwd: string): Check {
-    const filenames = ['CLAUDE.md', 'AGENTS.md'];
-    const existingFiles = filenames.filter(filename => existsSync(join(cwd, filename)));
-
-    if (existingFiles.length === 0) {
-        return {
-            label: 'canon discovery nudge',
-            status: 'warn',
-            detail: `no AGENTS.md or CLAUDE.md found — run the built-in \`/init\` (Claude Code) or Codex init to generate a high-level project overview, then add this to it:\n${RECOMMENDED_NUDGE}`,
-        };
-    }
-
-    const mentionsCanon = existingFiles.some(filename => {
-        const path = join(cwd, filename);
-        return /canon/i.test(readFileSync(path, 'utf8'));
-    });
-
-    if (mentionsCanon) {
-        return { label: 'canon discovery nudge', status: 'pass' };
-    }
-
-    return {
-        label: 'canon discovery nudge',
-        status: 'warn',
-        detail: `add this to CLAUDE.md:\n${RECOMMENDED_NUDGE}`,
-    };
+    const label = 'canon discovery nudge';
+    const read = (file: string) => existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), 'utf8') : null;
+    const agents = read('AGENTS.md');
+    const claude = read('CLAUDE.md');
+    const mentions = (content: string | null) => content !== null && /canon/i.test(content);
+    const nudge = (file: string): Check => ({ label, status: 'warn', detail: `add this to ${file}:\n${RECOMMENDED_NUDGE}` });
+    if (agents === null && claude === null) return { label, status: 'warn', detail: `no AGENTS.md or CLAUDE.md found — run your coding agent's built-in \`/init\` (for example in Claude Code or Codex) to generate a high-level project overview, then add this to it:\n${RECOMMENDED_NUDGE}` };
+    if (claude === null) return mentions(agents) ? { label, status: 'pass' } : nudge('AGENTS.md');
+    if (agents === null) return mentions(claude) ? { label, status: 'pass' } : nudge('CLAUDE.md');
+    if (/^\s*@AGENTS\.md\s*$/m.test(claude)) return mentions(agents) || mentions(claude) ? { label, status: 'pass' } : nudge('AGENTS.md');
+    if (mentions(claude)) return { label, status: 'pass' };
+    return { label, status: 'warn', detail: `CLAUDE.md does not import AGENTS.md, so Claude Code never loads it — add this to CLAUDE.md, or add \`@AGENTS.md\` as its first line, keep any Claude-specific content below it, and put the nudge in AGENTS.md:\n${RECOMMENDED_NUDGE}` };
 }
 
 export function checkCodexMdDeprecated(cwd: string): Check | null {
@@ -391,25 +378,22 @@ export function checkCanonVersion(cwd: string): Check {
     return { label: `.canon/version (${vendoredVersion})`, status: 'pass' };
 }
 
-export function checkSkills(cwd: string): Check {
-    const initSkill = join(cwd, '.claude', 'skills', 'canon-init', 'SKILL.md');
-    if (!existsSync(initSkill)) {
-        return {
-            label: '.claude/skills/',
-            status: 'warn',
-            detail: 'canon-init skill missing — run `canon init` or `canon upgrade`',
-        };
+export function checkSkills(cwd: string, checkClaudeMirror = true): Check {
+    const skillNames = ['canon-init', 'canon-spec', 'canon-pipeline', 'canon-status', 'canon-changelog', 'canon-spec-review', 'canon-inline-review', 'canon-sweep', 'canon-prune'] as const;
+    const initSkill = join(cwd, '.agents', 'skills', 'canon-init', 'SKILL.md');
+    if (!existsSync(initSkill)) return { label: '.agents/skills/', status: 'warn', detail: 'canon-init skill missing — run `canon init` or `canon upgrade`' };
+    const problems: string[] = [];
+    const missing = skillNames.slice(1).filter(name => !existsSync(join(cwd, '.agents', 'skills', name, 'SKILL.md')));
+    if (missing.length) problems.push(`operational skills missing: ${missing.join(', ')} — run ` + '`canon upgrade`');
+    if (checkClaudeMirror) {
+        const missingMirrors = skillNames.filter(name => !existsSync(join(cwd, '.claude', 'skills', name, 'SKILL.md')));
+        if (missingMirrors.length) problems.push(`.claude/skills/ mirrors missing: ${missingMirrors.join(', ')} — run ` + '`canon upgrade`');
     }
-    const skillNames = ['canon-spec', 'canon-pipeline', 'canon-status', 'canon-changelog', 'canon-spec-review', 'canon-inline-review', 'canon-sweep', 'canon-prune'];
-    const missing = skillNames.filter(s => !existsSync(join(cwd, '.claude', 'skills', s, 'SKILL.md')));
-    if (missing.length > 0) {
-        return {
-            label: '.claude/skills/',
-            status: 'warn',
-            detail: `operational skills missing: ${missing.join(', ')} — run \`canon upgrade\``,
-        };
-    }
-    return { label: '.claude/skills/', status: 'pass' };
+    return problems.length ? { label: '.agents/skills/', status: 'warn', detail: problems.join('; ') } : { label: '.agents/skills/', status: 'pass' };
+}
+
+export function shouldCheckClaudeConfig(cwd: string, requiredAgents: ReadonlySet<string>): boolean {
+    return requiredAgents.has('claude') || existsSync(join(cwd, '.claude', 'settings.json')) || existsSync(join(cwd, '.claude', 'settings.local.json'));
 }
 
 export function checkQualityLog(cwd: string): Check {
@@ -996,6 +980,7 @@ export function doctorCmd(args: string[]): void {
     const providerCheck: Check = { label: `Provider (${PROVIDER_SETTING_NAME} setting)`, status: providerError ? 'fail' : 'pass', detail: providerError ?? provider };
     // An unparseable setting names no provider, so require only what every supported provider needs.
     const requiredAgents = providerError ? agentBackendsEveryProviderNeeds() : new Set(requiredAgentBackends(roleAssignmentFor(provider)));
+    const checkClaudeConfig = shouldCheckClaudeConfig(cwd, requiredAgents);
     const envChecks: Check[] = [
         providerCheck,
         checkPlatform(),
@@ -1014,7 +999,7 @@ export function doctorCmd(args: string[]): void {
         ...(codexDeprecated ? [codexDeprecated] : []),
         checkTemplates(cwd),
         checkCanonVersion(cwd),
-        checkSkills(cwd),
+        checkSkills(cwd, checkClaudeConfig),
         checkQualityLog(cwd),
     ];
 
@@ -1022,9 +1007,7 @@ export function doctorCmd(args: string[]): void {
     const configChecks: Check[] = [
         ...(requiredAgents.has('codex') ? [checkCodexProjectTrust(cwd)] : []),
         ...(codexSandboxNetwork ? [codexSandboxNetwork] : []),
-        checkRecommendedPermissions(cwd),
-        checkGuardHook(cwd),
-        checkLocalSettingsGitignored(cwd),
+        ...(checkClaudeConfig ? [checkRecommendedPermissions(cwd), checkGuardHook(cwd), checkLocalSettingsGitignored(cwd)] : []),
         checkRuntimeFilesGitignored(cwd),
         checkDocsFreshness(cwd),
         checkCodeReviewConfig(cwd),

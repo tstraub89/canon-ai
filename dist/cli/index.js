@@ -2491,29 +2491,21 @@ function checkClaudeVersion(runner = defaultClaudeVersionRunner) {
   return { label, status: "pass" };
 }
 function checkCanonDiscoveryNudge(cwd) {
-  const filenames = ["CLAUDE.md", "AGENTS.md"];
-  const existingFiles = filenames.filter((filename) => existsSync(join(cwd, filename)));
-  if (existingFiles.length === 0) {
-    return {
-      label: "canon discovery nudge",
-      status: "warn",
-      detail: `no AGENTS.md or CLAUDE.md found \u2014 run the built-in \`/init\` (Claude Code) or Codex init to generate a high-level project overview, then add this to it:
-${RECOMMENDED_NUDGE}`
-    };
-  }
-  const mentionsCanon = existingFiles.some((filename) => {
-    const path18 = join(cwd, filename);
-    return /canon/i.test(readFileSync(path18, "utf8"));
-  });
-  if (mentionsCanon) {
-    return { label: "canon discovery nudge", status: "pass" };
-  }
-  return {
-    label: "canon discovery nudge",
-    status: "warn",
-    detail: `add this to CLAUDE.md:
-${RECOMMENDED_NUDGE}`
-  };
+  const label = "canon discovery nudge";
+  const read = (file) => existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), "utf8") : null;
+  const agents = read("AGENTS.md");
+  const claude = read("CLAUDE.md");
+  const mentions = (content) => content !== null && /canon/i.test(content);
+  const nudge = (file) => ({ label, status: "warn", detail: `add this to ${file}:
+${RECOMMENDED_NUDGE}` });
+  if (agents === null && claude === null) return { label, status: "warn", detail: `no AGENTS.md or CLAUDE.md found \u2014 run your coding agent's built-in \`/init\` (for example in Claude Code or Codex) to generate a high-level project overview, then add this to it:
+${RECOMMENDED_NUDGE}` };
+  if (claude === null) return mentions(agents) ? { label, status: "pass" } : nudge("AGENTS.md");
+  if (agents === null) return mentions(claude) ? { label, status: "pass" } : nudge("CLAUDE.md");
+  if (/^\s*@AGENTS\.md\s*$/m.test(claude)) return mentions(agents) || mentions(claude) ? { label, status: "pass" } : nudge("AGENTS.md");
+  if (mentions(claude)) return { label, status: "pass" };
+  return { label, status: "warn", detail: `CLAUDE.md does not import AGENTS.md, so Claude Code never loads it \u2014 add this to CLAUDE.md, or add \`@AGENTS.md\` as its first line, keep any Claude-specific content below it, and put the nudge in AGENTS.md:
+${RECOMMENDED_NUDGE}` };
 }
 function checkCodexMdDeprecated(cwd) {
   if (!existsSync(join(cwd, "CODEX.md"))) return null;
@@ -2554,25 +2546,21 @@ function checkCanonVersion(cwd) {
   }
   return { label: `.canon/version (${vendoredVersion})`, status: "pass" };
 }
-function checkSkills(cwd) {
-  const initSkill = join(cwd, ".claude", "skills", "canon-init", "SKILL.md");
-  if (!existsSync(initSkill)) {
-    return {
-      label: ".claude/skills/",
-      status: "warn",
-      detail: "canon-init skill missing \u2014 run `canon init` or `canon upgrade`"
-    };
+function checkSkills(cwd, checkClaudeMirror = true) {
+  const skillNames = ["canon-init", "canon-spec", "canon-pipeline", "canon-status", "canon-changelog", "canon-spec-review", "canon-inline-review", "canon-sweep", "canon-prune"];
+  const initSkill = join(cwd, ".agents", "skills", "canon-init", "SKILL.md");
+  if (!existsSync(initSkill)) return { label: ".agents/skills/", status: "warn", detail: "canon-init skill missing \u2014 run `canon init` or `canon upgrade`" };
+  const problems = [];
+  const missing = skillNames.slice(1).filter((name) => !existsSync(join(cwd, ".agents", "skills", name, "SKILL.md")));
+  if (missing.length) problems.push(`operational skills missing: ${missing.join(", ")} \u2014 run \`canon upgrade\``);
+  if (checkClaudeMirror) {
+    const missingMirrors = skillNames.filter((name) => !existsSync(join(cwd, ".claude", "skills", name, "SKILL.md")));
+    if (missingMirrors.length) problems.push(`.claude/skills/ mirrors missing: ${missingMirrors.join(", ")} \u2014 run \`canon upgrade\``);
   }
-  const skillNames = ["canon-spec", "canon-pipeline", "canon-status", "canon-changelog", "canon-spec-review", "canon-inline-review", "canon-sweep", "canon-prune"];
-  const missing = skillNames.filter((s) => !existsSync(join(cwd, ".claude", "skills", s, "SKILL.md")));
-  if (missing.length > 0) {
-    return {
-      label: ".claude/skills/",
-      status: "warn",
-      detail: `operational skills missing: ${missing.join(", ")} \u2014 run \`canon upgrade\``
-    };
-  }
-  return { label: ".claude/skills/", status: "pass" };
+  return problems.length ? { label: ".agents/skills/", status: "warn", detail: problems.join("; ") } : { label: ".agents/skills/", status: "pass" };
+}
+function shouldCheckClaudeConfig(cwd, requiredAgents) {
+  return requiredAgents.has("claude") || existsSync(join(cwd, ".claude", "settings.json")) || existsSync(join(cwd, ".claude", "settings.local.json"));
 }
 function checkQualityLog(cwd) {
   const label = "docs/task-quality-log.md";
@@ -3030,6 +3018,7 @@ function doctorCmd(args2) {
   }
   const providerCheck = { label: `Provider (${PROVIDER_SETTING_NAME} setting)`, status: providerError ? "fail" : "pass", detail: providerError ?? provider };
   const requiredAgents = providerError ? agentBackendsEveryProviderNeeds() : new Set(requiredAgentBackends(roleAssignmentFor(provider)));
+  const checkClaudeConfig = shouldCheckClaudeConfig(cwd, requiredAgents);
   const envChecks = [
     providerCheck,
     checkPlatform(),
@@ -3047,16 +3036,14 @@ function doctorCmd(args2) {
     ...codexDeprecated ? [codexDeprecated] : [],
     checkTemplates(cwd),
     checkCanonVersion(cwd),
-    checkSkills(cwd),
+    checkSkills(cwd, checkClaudeConfig),
     checkQualityLog(cwd)
   ];
   const codexSandboxNetwork = requiredAgents.has("codex") ? checkCodexSandboxNetwork() : null;
   const configChecks = [
     ...requiredAgents.has("codex") ? [checkCodexProjectTrust(cwd)] : [],
     ...codexSandboxNetwork ? [codexSandboxNetwork] : [],
-    checkRecommendedPermissions(cwd),
-    checkGuardHook(cwd),
-    checkLocalSettingsGitignored(cwd),
+    ...checkClaudeConfig ? [checkRecommendedPermissions(cwd), checkGuardHook(cwd), checkLocalSettingsGitignored(cwd)] : [],
     checkRuntimeFilesGitignored(cwd),
     checkDocsFreshness(cwd),
     checkCodeReviewConfig(cwd),
@@ -3216,16 +3203,16 @@ function writeCanonVersion(cwd) {
   writeFileSync(versionPath, version + "\n");
 }
 function launchGrill(cwd, hasExistingAgentFiles2) {
-  const skillPath = join2(cwd, ".claude", "skills", "canon-init", "SKILL.md");
+  const skillPath = join2(cwd, ".agents", "skills", "canon-init", "SKILL.md");
   if (!existsSync2(skillPath)) {
     console.log("(grill skill not installed \u2014 fill docs manually for now)");
     return;
   }
-  console.log("Grill skill installed at .claude/skills/canon-init/SKILL.md\n");
-  console.log("To fill your scaffold docs, open Claude Code in this directory and run:\n");
+  console.log("Grill skill installed at .agents/skills/canon-init/SKILL.md\n");
+  console.log("To fill your scaffold docs, open your coding agent in this directory and run:\n");
   console.log("  /canon-init\n");
-  console.log("Claude will read your codebase, confirm its inferences, and ask targeted");
-  console.log("questions to fill all docs in one pass.");
+  console.log("(or ask it to use the canon-init skill). The skill reads your codebase, confirms");
+  console.log("its inferences, and asks targeted questions to fill all docs in one pass.");
   if (hasExistingAgentFiles2) {
     for (const line of existingAgentFilesNoticeLines()) console.log(line);
   }
@@ -6894,6 +6881,17 @@ import { spawnSync as spawnSync11 } from "child_process";
 // src/lib/canon-owned.ts
 var CANON_OWNED = [
   ".canon/README.md",
+  ".agents/skills/canon-init/SKILL.md",
+  ".agents/skills/canon-spec/SKILL.md",
+  ".agents/skills/canon-init/write-guide.md",
+  ".agents/skills/canon-pipeline/SKILL.md",
+  ".agents/skills/canon-pipeline/recovery.md",
+  ".agents/skills/canon-status/SKILL.md",
+  ".agents/skills/canon-changelog/SKILL.md",
+  ".agents/skills/canon-spec-review/SKILL.md",
+  ".agents/skills/canon-inline-review/SKILL.md",
+  ".agents/skills/canon-sweep/SKILL.md",
+  ".agents/skills/canon-prune/SKILL.md",
   ".claude/skills/canon-init/SKILL.md",
   ".claude/skills/canon-spec/SKILL.md",
   ".claude/skills/canon-init/write-guide.md",

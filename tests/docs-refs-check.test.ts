@@ -65,6 +65,19 @@ void test('backtick file-path refs: existing path passes', () => {
     );
 });
 
+void test('backtick .agents skill ref: existing path passes', () => {
+    makeTempRepo(root => {
+        writeFile(root, 'docs/agents-ok.md', 'See `.agents/skills/example/SKILL.md`.\n');
+        writeFile(root, '.agents/skills/example/SKILL.md', '# skill\n');
+    }, root => assert.deepEqual(runChecks(root), []));
+});
+
+void test('backtick .agents skill ref: missing path fails', () => {
+    makeTempRepo(root => writeFile(root, 'docs/agents-missing.md', 'See `.agents/skills/missing/SKILL.md`.\n'), root => {
+        assert.deepEqual(runChecks(root), [{ file: 'docs/agents-missing.md', line: 1, ref: '`.agents/skills/missing/SKILL.md`', reason: 'missing file' }]);
+    });
+});
+
 void test('backtick file-path refs: existing directory without trailing slash passes', () => {
     makeTempRepo(
         root => {
