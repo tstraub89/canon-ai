@@ -37,7 +37,7 @@ After an implement session, canon requires a change to at least one Affected Fil
 - **The work is still needed:** fix the cause, then run the printed `canon run <ids>` command for a fresh session. It adds `--force` when a manifest problem or a delicate full-send task requires it.
 - **No change is correct:** a human decides. Fill in `handoff.md`, commit or discard uncommitted files outside the ignored paths, then run the printed `canon task accept <ids> implement` command. It needs `--force` if a task has no `base_branch` or the committed branch diff is empty or unreadable.
 
-If auto-commit stops on a listed dependency link, remove the link from the Changes table in `handoff.md`, including any iteration table that lists it. Then run canon again. The exception is removing a link that git already tracks: commit the removal and the task’s other changes by hand, keep the row only if the base branch has the link, then run `canon task accept <id> implement`.
+If auto-commit stops on a listed dependency link, remove the link from the Changes table in `handoff.md`, including any iteration table that lists it. Then run canon again. The exception is removing a link that git already tracks: commit the removal and the task’s other changes by hand, keep the row only if the base branch has the link, then run `canon task accept <ids> implement` with every task in the run.
 
 See "Implement change gate" in `docs/pipeline-orchestrator.md`.
 
