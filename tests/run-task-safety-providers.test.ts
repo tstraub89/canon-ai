@@ -6,6 +6,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { StatusJson } from '../src/orchestrator/types.js';
 import {
+    ANCHORED_LENS_RETURN,
+    COLD_CLAUDE_LENS_RETURN,
     WORKTREE_ROOT,
     withTempDir,
     writeTaskStatus,
@@ -718,7 +720,7 @@ for (const phase of ['plan', 'implement'] as const) {
     });
 }
 
-void test('Gemini runs spec review, plan, implementation and both code review backends in order', () => {
+void test('Gemini runs spec review, plan, implementation and code-review synthesis with three lenses', () => {
     withTempDir('agy-provider-e2e-', dir => {
         const id = 'agy-pipeline';
         const fixture = prepareReviewEntryMainFixture(dir, id, true, false);
@@ -734,10 +736,11 @@ void test('Gemini runs spec review, plan, implementation and both code review ba
         fs.writeFileSync(path.join(fixture.tasksRoot, id, 'review.md'), '# Review\n\n## Stage 1\n\n## Verdict\n\n- [x] **Approved**\n');
         fs.writeFileSync(path.join(fixture.tasksRoot, id, 'plan.md'), '# Plan\n\n1. Implement the spec.\n');
         const argvLog = path.join(dir, 'argv.jsonl');
+        const lensLog = path.join(dir, 'lenses.log');
         for (const phase of ['spec_review', 'plan', 'implement', 'code_review']) {
             const result = runReviewLoopMain(fixture.localDir, fixture.tasksRoot, fixture.fakeBins, id, 5, ['--expect', phase], {
                 FAKE_AGENT_COMPLETE_SEQUENCE: 'spec_review,plan,implement,skip,code_review',
-                FAKE_AGENT_ARGV_LOG: argvLog, AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined,
+                FAKE_AGENT_ARGV_LOG: argvLog, FAKE_LENS_LOG: lensLog, AGY_MODEL_LIGHT: undefined, AGY_MODEL_STRONG: undefined,
                 CANON_WORKTREES_ROOT: path.dirname(fixture.worktreeDir),
             });
             assert.equal(result.status, 0, combinedOutput(result));
@@ -747,7 +750,11 @@ void test('Gemini runs spec review, plan, implementation and both code review ba
         assert.deepEqual([calls[0], calls[2], calls[3]].map(({ argv }) => argv[argv.indexOf('--model') + 1]),
             ['gemini-helium-high', 'gemini-helium-high', 'gemini-4-neon-high']);
         assert.match(calls[3].argv.at(-1)!, /Review range: `[a-f0-9]{40}\.\.[a-f0-9]{40}`/);
-        assert.match(calls[4].argv.join('\n'), /Injected Cold-Gemini Findings/);
+        assert.deepEqual(readAgentInvocations(lensLog).sort(), ['anchored', 'cold']);
+        const foreman = calls[4].argv.join('\n');
+        assert.match(foreman, /Cold Lens Findings — Cold-Gemini/);
+        assert.ok(foreman.includes(ANCHORED_LENS_RETURN));
+        assert.ok(foreman.includes(COLD_CLAUDE_LENS_RETURN));
         const after = JSON.parse(fs.readFileSync(fixture.statusPath, 'utf8')) as StatusJson;
         assert.equal(after.status, 'qa');
         assert.deepEqual(after.session_backends, { spec_reviewer: 'agy', implementer: 'agy' });

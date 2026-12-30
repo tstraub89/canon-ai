@@ -2,7 +2,7 @@
 
 Patterns from real production use for when the pipeline gets stuck. Use them as first response, not last resort.
 
-An unavailable cold-Gemini review parks code review before Claude starts. Sign in with an interactive `agy` session and check model availability with `agy models`. If Neon fails, set `AGY_MODEL_STRONG=gemini-helium` before re-running the task. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
+An unavailable cold-Gemini review parks code review before synthesis. Sign in with an interactive `agy` session and check model availability with `agy models`. If Neon fails, set `AGY_MODEL_STRONG=gemini-helium` before re-running the task. See the “Gemini settings” section of `docs/pipeline-orchestrator.md` for model defaults, configuration and permissions.
 
 ## Contents
 
@@ -10,6 +10,8 @@ An unavailable cold-Gemini review parks code review before Claude starts. Sign i
 - Implement changed no Affected Files (auto-block)
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
 - Code review halted on `spec_gap`
+- Code review parked before synthesis (orchestrator lens failure)
+- Code review bookkeeping retry could not resume
 - Code review stopped without a verdict (reviewer-set `blocked`)
 - Findings keep clustering in the same mechanism (try a size bump before another loop)
 - `canon watch` exit 4 (orchestrator died)
@@ -82,14 +84,26 @@ Stop the reviewer loop once findings turn wording-only. Self-grep for flagged ph
 
 The whole bundle blocks. Both commands below name every task in the blocked bundle (`<ids>`), not only the `spec_gap` ones. If the spec is wrong, append `## Amendment` (or `## Amendment Round N`) to each `spec_gap` task's `spec.md` (siblings without a gap need none) and run `canon run <ids> --reroute`. To accept the implementation as-is, a human runs `canon task accept <ids> code_review --reason "<why>"`; that does not amend the spec.
 
+## Code review parked before synthesis (orchestrator lens failure)
+
+The run names the failing anchored, cold-Claude, cold-Codex or cold-Gemini lens in the escalation. It may report a Claude lens that returned an invalid or empty response twice. The orchestrator blocks every member of the run before the foreman writes a new review round.
+
+Check the reason in the run log or status, fix the named cause (budget via `CLAUDE_BUDGET`, auth, quota or network), then re-run `canon run <ids>` with every bundle member. Do not run `canon task reset-code-review` for a lens park. A reset archives the prior review, zeroes the current-loop counters and drops the foreman session.
+
+A delicate full-send task requires `--force` at startup. Canon still checks every Affected Files manifest, but `--force` lets implement continue past manifest problems and skips the change gate for each task with a manifest problem. Fix any Affected Files problem first, or turn full-send off.
+
+## Code review bookkeeping retry could not resume
+
+After the foreman exits without a verdict, the one-shot bookkeeping retry requires the saved reviewer session. If Claude cannot resume it, re-run `canon run <ids>` with every bundle member to start a fresh review round with all lenses. A delicate full-send task has the same `--force` prerequisite and manifest caveats as a lens park. If the stop reports different phases, bring the members back to one phase before re-running. Startup rejects a bundle at different phases.
+
 ## Code review stopped without a verdict (reviewer-set `blocked`)
 
 **Symptom:** the run exits with `✋ CODE REVIEW STOPPED — the reviewer could not reach a verdict`, and `code_review` is `blocked` with an escalation for every task in the bundle. No verdict box is checked in `review.md`.
 
-**Cause:** one of the Claude review lenses returned nothing usable twice (absent, truncated, or not in its return format), so the foreman stopped rather than approve on partial evidence or invent findings. The pipeline deliberately does not retry this stop.
+**Cause:** the foreman set `code_review blocked` itself. This fail-safe bypasses evidence recovery and the one-shot retry. If the escalation names a failing lens, see [Code review parked before synthesis](#code-review-parked-before-synthesis-orchestrator-lens-failure).
 
 **Fix:**
-1. Read `tasks/<id>/review.md` — it names the missing lens and what came back. Look for the cause: a budget cap hit, a timeout, or a harness error in the run log. Raise `CLAUDE_BUDGET` if the lens ran out of budget.
+1. Read `tasks/<id>/review.md` and the run log for the stop reason.
 2. Reset every task in the bundle, then run the whole bundle again. The stop's banner prints these exact commands:
    ```bash
    canon task reset-code-review <task-id-1>

@@ -64,7 +64,7 @@ Canon is what happens when you treat those failure modes as engineering problems
 | Agent forgets a past mistake | **`docs/lessons-learned.md`** — distilled cross-task wisdom that promotes into permanent rules over time |
 | Reviews loop forever on the same disagreement | **Auto-block on runaway review loops** — per-size caps (see `pipeline-policy.ts`), escalation to human after the cap |
 | Spec drift between conversation and pipeline | **File-based handoff protocol** — every artifact lives in `tasks/<id>/`, no copy-pasting |
-| Sensitive surfaces (auth, payments) get refactored on theoretical grounds | **`delicate: true` flag** that moves spec review, implementation, and the orchestrator-run cold lens to the XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode) and triggers extra review discipline |
+| Sensitive surfaces (auth, payments) get refactored on theoretical grounds | **`delicate: true` flag** that moves spec review, implementation, and the external cold lens to the XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode) and triggers extra review discipline |
 
 ## How it works
 
@@ -78,7 +78,7 @@ Canon runs work through these pipeline roles:
 
 ### Roles and providers
 
-**Providers.** `CANON_PROVIDER` picks who holds the roles. In `mixed` (the default), Claude Code is the author, planner, code reviewer and QA, and Codex CLI is the spec reviewer, implementer and the orchestrator's cold code-review lens. In `claude`, every role runs on Claude Code and code review uses two Claude lenses (anchored and cold). In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Codex-only mode is unsupported. A task's provider is pinned when it is created; switch an existing task with `canon task set <id> provider <mixed|claude|gemini>`. See [`docs/pipeline-orchestrator.md`](docs/pipeline-orchestrator.md#provider-selection) for the mechanics.
+**Providers.** `CANON_PROVIDER` picks who holds the roles. In `mixed` (the default), Claude Code is the author, planner, code reviewer and QA, and Codex CLI is the spec reviewer, implementer and the external cold code-review lens. In `claude`, every role runs on Claude Code and code review uses two Claude lenses (anchored and cold). In `gemini` mode, Claude Code authors, plans, reviews code and runs QA. Gemini via the Antigravity CLI (`agy`) reviews specs, implements and supplies the cold code-review lens. Codex-only mode is unsupported. A task's provider is pinned when it is created; switch an existing task with `canon task set <id> provider <mixed|claude|gemini>`. See [`docs/pipeline-orchestrator.md`](docs/pipeline-orchestrator.md#provider-selection) for the mechanics.
 
 Mixed and Gemini modes get review independence from a second model family; Claude mode gets it from separate sessions and spec-blind review lenses.
 
@@ -97,7 +97,7 @@ The pipeline supports two tiers:
 - **Fast tier** (XS tasks that are not `delicate`): spec + plan in one Claude session; skip the `spec_review` phase, and the human gate replaces it.
 - **Full tier** (S / M / L / XL / delicate tasks): every phase runs separately, and the spec reviewer checks specs before they reach the human.
 
-`delicate: true` promotes any task to full tier and upgrades the model and effort for spec, plan, and code review, plus moves spec review, implementation, and the orchestrator-run cold lens to their XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode); QA stays on its regular cells. Set it with `canon task set <task-id> delicate true`. Use it for sensitive surfaces — auth, payments, persistent storage, anything where a regression has unbounded blast radius.
+`delicate: true` promotes any task to full tier and upgrades the model and effort for spec, plan, and code review, plus moves spec review, implementation, and the external cold lens to their XL cells (the full Codex model in mixed mode, the strong Gemini family in Gemini mode); QA stays on its regular cells. Set it with `canon task set <task-id> delicate true`. Use it for sensitive surfaces — auth, payments, persistent storage, anything where a regression has unbounded blast radius.
 
 A single command runs a task end-to-end:
 
@@ -154,7 +154,7 @@ cd your-project
 canon init
 ```
 
-`canon init` installs the canon task templates, agent skills under `.agents/skills/` (mirrored under `.claude/skills/` for Claude Code), the review sub-agents under `.claude/agents/`, the guard hook, and the pipeline-orchestrator doc in your project. Open your coding agent in your project directory and run `/canon-init` to start the interactive setup. The skill explores your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
+`canon init` installs the canon task templates, agent skills under `.agents/skills/` (mirrored under `.claude/skills/` for Claude Code), the interactive spec-review lens under `.claude/agents/`, the guard hook, and the pipeline-orchestrator doc in your project. Open your coding agent in your project directory and run `/canon-init` to start the interactive setup. The skill explores your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
 
 ### Generate your agent files with the built-in `/init`
 
@@ -307,7 +307,7 @@ To register it, merge this block into the existing `hooks` key in `.claude/setti
 
 ### Trust model
 
-Pipeline sessions are headless, so nobody is at the keyboard to answer a permission prompt. Know what that means before you run `canon run` on a repo you care about. Everything below describes the default headless runs; `--interactive` opens ordinary Claude Code sessions, plus Codex sessions in mixed mode and Gemini sessions in Gemini mode, under your own permission settings instead.
+Pipeline sessions run headlessly by default. Sessions opened with `--interactive` follow your own permission settings. During code review, `--interactive` opens the foreman session and every lens still runs headlessly. The anchored and cold-Claude lenses use `--dangerously-skip-permissions` and rely on prompt instructions to stay read-only.
 
 - **Claude Code sessions run with `--dangerously-skip-permissions`.** Every tool call is auto-approved. This is required today because a headless session cannot answer prompts, and your project's validation commands (test suites, builds, linters) cannot be allowlisted in advance. Without additional confinement, a session can run anything your user account can run. In `claude` mode spec review and implementation also run as Claude sessions under `--dangerously-skip-permissions`, with no OS-level write confinement unless you opt into the Claude sandbox below.
 - **In mixed mode, headless Codex runs, fresh or resumed, use the workspace-write sandbox.** Codex's OS-level sandbox confines those runs' writes to the directory canon launches them in, plus temporary directories such as `/tmp` and `$TMPDIR`: the task worktree once one exists, otherwise the main checkout (a task's first spec review runs before its worktree is created, and `worktree: false` tasks never get one). Network is off unless your Codex config enables it. On Linux, network off also blocks Unix-domain sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml` to fix this; that also enables network access for those runs. The `codex exec review` code-review lens and interactive Codex sessions are exceptions; they follow your own Codex sandbox settings.
@@ -364,7 +364,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | `canon run <id> --reroute` | Reset a task once implementation has begun: current phase `code_review`, `qa`, or `human_review` (any status or verdict), or `implement` when implement is in progress or blocked, code review is blocked, or code review already ran in the current loop (a review round or a pre-flight rejection). In a bundle, a sibling at implement pending with no current-loop activity is admitted alongside a task that qualifies when both belong to the same non-empty task branch. Requires the next amendment section (`## Amendment`, then `## Amendment Round N`) appended to `spec.md` first; full-tier re-enters at `spec_review`, fast-tier at `implement`. |
 | `canon run <id> --full-send` | Skip the spec gate and auto-open a draft PR after clean QA |
 | `canon run <id> --ship` | After PR approval: merge with the configured method (squash by default; see `ship.merge_method`), delete branch, tear down worktree, archive the task, pull base branch, and list done.md follow-ups left to write or decide. When it does the merge, archives task-folder edits made in the worktree (no commit needed); after a hand merge it archives the merged copy and warns about worktree edits it leaves out. For an open PR it first refuses uncommitted code outside the task folder, a worktree that is not at the PR branch tip, and conflicting main-checkout task-folder edits; each refusal names the next command. If the PR was already merged by hand, `--ship` still does the cleanup. |
-| `canon run <id> --interactive` (`-I`) | Open interactive agent sessions instead of non-interactive ones (mixed and Gemini `code_review` still run their external cold lens headlessly first). |
+| `canon run <id> --interactive` (`-I`) | Open interactive agent sessions instead of non-interactive ones (every `code_review` lens runs headlessly before the foreman opens). |
 | `canon run <id> --force` | Bypass operator-confirmation gates after you have verified the situation; the full list is in `docs/pipeline-orchestrator.md`. |
 | `canon run <id> --allow-divergent-base` | At `--push`, `--pr`, and `--ship`, bypass only the commit-divergence block when local `<base>` has commits not yet on `origin/<base>`. |
 | `canon run <id> --dry-run` | Print each planned phase and exit without spawning any agent |

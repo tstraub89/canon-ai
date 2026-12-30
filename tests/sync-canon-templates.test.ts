@@ -72,6 +72,8 @@ function runCheckCli(root: string) {
 void test('internal-only template discovery retains the complete orchestrator baseline', () => {
     assert.ok(internalOnlyTemplateBasenames.size > 0, 'internal-only template discovery must not be empty');
     assert.deepEqual([...internalOnlyTemplateBasenames].sort(), [
+        'code-review-anchored.md',
+        'code-review-cold.md',
         'code-review-foreman.md',
         'implement-reroute.md',
         'implement-revisions.md',

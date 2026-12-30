@@ -9,6 +9,8 @@ import type { MetricEntry, SessionHealth } from './types.js';
 export const METRICS_SKELETON = [
     '# Workflow Metrics',
     '',
+    '**Code-review lenses.** The orchestrator logs `claude:code-review-anchored` and `claude:code-review-cold` as headless sessions with resolved effort and session health. Older rows with those labels may record Claude sub-agents. In the shared Health note below, “cold reviews” refers to the external Codex and Gemini review calls.',
+    '',
     '> Auto-logged by canon\'s orchestrator. One row per agent invocation.',
     '> Tokens: per-invocation total (input + cache + output). Parsed from the agent\'s structured output — `claude -p --output-format stream-json` for Claude, `codex exec --json` for Codex, and `agy --output-format stream-json` for Gemini (from `result.usage.total_tokens`). Interactive invocations do not report token usage.',
     '> Sub-agent rows: a Claude session that spawns sub-agents also logs one row per top-level sub-agent, Agent `claude:<agent type>`. Their Tokens are that sub-agent\'s own cumulative usage and are separate from (not included in) the session row.',

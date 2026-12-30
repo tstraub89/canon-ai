@@ -25,3 +25,15 @@ Raw observations from any phase. Prefix with phase name. Distilled into the task
 - [plan] Consequence of leaving `stopIncompletePhase` unchanged: the AC-10 message prints after `Claude reported:`, so it is worded to read correctly after that prefix.
 - [plan] Spec-review nit: cold-Codex (`codex exec review --base`) has no task pathspec; only cold-Claude and cold-Gemini exclude `tasks/`. Spec Decision 3 / Judgment Call wording that all cold lenses see the same filtered diff is not repeated in any doc or prompt this task writes. No spec change.
 - [plan] Test fakes: the shared fake `claude` answers lens prompts before writing `FAKE_AGENT_LOG`, so out-of-scope safety test files (base-drift, staging, worktrees-pr) keep their invocation and completer-sequence assertions; lens calls go to an optional `FAKE_LENS_LOG`.
+
+- [implement] The adopter telemetry scaffold is a separate file. The parity test in `tests/metrics.test.ts` compares its blockquotes to `METRICS_SKELETON` exactly. The required lens metadata note needs companion authorization for `templates/docs/pipeline-invocations.md`.
+- [implement] The shared review-loop setup in `tests/run-task-safety-helpers.ts` populated a checked verdict in the initial resume-miss fixture. Evidence advance consumed that verdict before attempting the retry. The fake-CLI test now replaces the fixture review with an unfilled heading to drive the bookkeeping stop. The split-phase case deliberately keeps checked evidence for its first member to verify phase derivation after that member advances.
+- [implement] Claude and Codex stream callbacks call `recordMetric` in the same process. Each metric header check and row append is synchronous, so concurrent lens completions do not interleave those operations.
+
+- [implement] Resolved telemetry parity within Affected Files by documenting lens rows in a standalone paragraph in `src/orchestrator/metrics.ts`. The shared notes and columns still match the adopter scaffold, and the generated header now defines the Health note’s reference to cold reviews. Both the focused parity test and the full suite passed.
+
+- [implement-revision] The stage marker alone let bare findings reach synthesis. Regression tests now distinguish an omitted conditional Stage 2 section, an explicit `(none)` return, and a present section with no evidence.
+
+- [implement-revision] Tests for a structured return need both directions when tightening validation. Empty-form variants must continue to pass, and incomplete prose must still retry. Synthetic large returns also need charter tags so their fixtures reach the argument-budget check.
+
+- [implement-revision] A completed Stage 2 with no findings and an explicitly skipped Stage 2 are distinct evidence in carry mode. The first can support approval. The second needs to reach the foreman so it can apply the existing verdict guard instead of causing a retry or park.

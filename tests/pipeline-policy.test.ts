@@ -1,4 +1,4 @@
-import { agyResolvableModels, isGeminiFamily, providerRunsColdLens, requiredAgentBackends, MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
+import { agyResolvableModels, codeReviewColdBackends, isGeminiFamily, providerRunsColdLens, requiredAgentBackends, MIXED_ROLE_ASSIGNMENT } from '../src/lib/pipeline-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -817,4 +817,10 @@ void test('Gemini matrix resolves every phase and size independently of Codex ef
         assert.equal(isGeminiFamily(invalid), false, JSON.stringify(invalid));
     }
     assert.equal(isGeminiFamily('gemini-4-neon'), true);
+});
+
+void test('code-review cold backends include Claude and the provider-specific external lens', () => {
+    assert.deepEqual(codeReviewColdBackends('mixed'), ['claude', 'codex']);
+    assert.deepEqual(codeReviewColdBackends('gemini'), ['claude', 'agy']);
+    assert.deepEqual(codeReviewColdBackends('claude'), ['claude']);
 });

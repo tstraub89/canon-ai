@@ -499,4 +499,12 @@ export function parseProvider(value: unknown): Provider {
     throw new Error(`Invalid provider '${String(value)}'. Accepted values: ${PROVIDERS.join(', ')}.${value === 'codex' ? ' Codex-only mode is not supported yet.' : ''}`);
 }
 export function roleAssignmentFor(provider: Provider): RoleAssignment { return ROLE_ASSIGNMENTS[provider]; }
+const CODE_REVIEW_COLD_BACKENDS: Record<Provider, readonly AgentBackendId[]> = {
+    mixed: ['claude', 'codex'],
+    gemini: ['claude', 'agy'],
+    claude: ['claude'],
+};
+export function codeReviewColdBackends(provider: Provider): readonly AgentBackendId[] {
+    return CODE_REVIEW_COLD_BACKENDS[provider];
+}
 export function providerRunsColdLens(provider: Provider): boolean { return RUNS_COLD_LENS[provider]; }

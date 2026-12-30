@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { REPO_ROOT } from '../env.js';
 import { info, setExitReason, warn } from '../cli.js';
 import { createSessionHealthTally, recordMetric } from '../metrics.js';
-import { CLAUDE_HEADLESS, makePromptArgSafe, PHASE_ARTIFACT_COMPLETION, toResumePrompt } from '../prompts/helpers.js';
+import { CLAUDE_HEADLESS, LENS_HEADLESS, makePromptArgSafe, PHASE_ARTIFACT_COMPLETION, toResumePrompt } from '../prompts/helpers.js';
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { ClaudeRunResult } from '../types.js';
 
@@ -85,6 +85,16 @@ function runInteractiveClaude(args: string[], cwd: string): Promise<number> {
     });
 }
 
+export function claudePromptArg(
+    prompt: string,
+    options: { interactive: boolean; resumeId: string | null; wrapForResume?: boolean; headlessMode?: 'lens' },
+): string {
+    const safePrompt = makePromptArgSafe(prompt);
+    const rendered = options.resumeId && (options.wrapForResume ?? true) ? toResumePrompt(safePrompt) : safePrompt;
+    if (options.interactive) return rendered;
+    return `${options.headlessMode === 'lens' ? LENS_HEADLESS : CLAUDE_HEADLESS}\n\n${rendered}`;
+}
+
 export async function runClaude(
     prompt: string,
     interactive: boolean,
@@ -95,8 +105,8 @@ export async function runClaude(
     metricsContext?: { taskId: string; phase: string; iteration?: number; activeCwd?: string },
     cwd = REPO_ROOT,
     wrapForResume = true,
+    options: { headlessMode?: 'lens'; metricAgent?: `claude:${string}`; freshOnResumeMiss?: boolean } = {},
 ): Promise<ClaudeRunResult> {
-    const safePrompt = makePromptArgSafe(prompt);
     info(resumeId ? `Calling Claude Code (resuming ${resumeId.slice(0, 8)}...)...` : 'Calling Claude Code...');
     info(interactive
         ? `Model: ${model} | Effort: ${effort} | Budget: uncapped (interactive)`
@@ -120,7 +130,7 @@ export async function runClaude(
             const args = ['--model', model, '--effort', effort, '--add-dir', REPO_ROOT];
             if (cwd !== REPO_ROOT) args.push('--add-dir', cwd);
             if (resumeId) args.push('--resume', resumeId);
-            args.push(resumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt);
+            args.push(claudePromptArg(prompt, { interactive, resumeId, wrapForResume }));
             const exitCode = await runInteractiveClaude(args, cwd);
             if (exitCode !== 0) {
                 status = 'failed';
@@ -144,8 +154,9 @@ export async function runClaude(
             sessionHealth = health;
             // A fresh fallback must never inherit the failed resume attempt's ID.
             let sessionId: string | null = null;
-            const renderedPrompt = useResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
-            const effectivePrompt = `${CLAUDE_HEADLESS}\n\n${renderedPrompt}`;
+            const effectivePrompt = claudePromptArg(prompt, {
+                interactive: false, resumeId: useResumeId, wrapForResume, headlessMode: options.headlessMode,
+            });
             const args = [
                 '-p', effectivePrompt,
                 '--model', model,
@@ -288,6 +299,13 @@ export async function runClaude(
 
         const first = await attempt(resumeId);
         if (first.resumeNotFound && resumeId) {
+            if (options.freshOnResumeMiss === false) {
+                status = 'failed';
+                return {
+                    exitCode: null, signal: null, spawnError: null, stalled: false, capturedStdout: '',
+                    capturedStderr: '', sessionId: null, processedText: '', resumeMissed: true,
+                };
+            }
             warn(`Claude session ${resumeId.slice(0, 8)}... was not found — falling back to a fresh session. (Stale ID will be overwritten by post-phase session discovery.)`);
             const second = await attempt(null);
             if (second.result) return second.result;
@@ -308,7 +326,7 @@ export async function runClaude(
         status = 'failed';
         throw err;
     } finally {
-        if (metricsContext) recordMetric({ ...metricsContext, agent: 'claude', model, effort, durationMs: Date.now() - startMs,
+        if (metricsContext) recordMetric({ ...metricsContext, agent: options.metricAgent ?? 'claude', model, effort, durationMs: Date.now() - startMs,
             status, tokens, health: sessionHealth?.snapshot() });
         if (metricsContext) {
             try {
@@ -338,12 +356,26 @@ export const claudeBackend: AgentBackend = {
         const cfg = claudeBackend.resolveConfig(request.phase, request.tasks);
         // resolveConfig always returns the Claude policy's budget.
         if (cfg.budget === undefined) throw new Error('Claude policy budget missing');
-        const needsCompletionRule = !request.interactive && (request.role === 'implementer' || request.role === 'spec_reviewer');
+        const needsCompletionRule = request.headlessMode !== 'lens' && !request.interactive && (request.role === 'implementer' || request.role === 'spec_reviewer');
         const prompt = needsCompletionRule ? `${PHASE_ARTIFACT_COMPLETION}\n\n${request.prompt}` : request.prompt;
         const result = await runClaude(prompt, request.interactive, request.resumeId,
-            cfg.model, cfg.effort, cfg.budget, request.metricsContext, request.cwd, request.wrapForResume);
+            cfg.model, cfg.effort, cfg.budget, request.metricsContext, request.cwd, request.wrapForResume,
+            { headlessMode: request.headlessMode, freshOnResumeMiss: request.freshOnResumeMiss });
         return { backend: claudeBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
-            capturedStdout: result.capturedStdout, text: result.processedText, health: result.health };
+            capturedStdout: result.capturedStdout, text: result.processedText, health: result.health,
+            ...(result.resumeMissed ? { resumeMissed: true } : {}) };
     },
-    coldReview() { return Promise.reject(new Error('Claude cold review is unsupported')); },
+    async coldReview(request) {
+        if (request.phase !== 'code_review') {
+            throw new Error(`Claude orchestrator-run review is only supported for code_review (got ${request.phase})`);
+        }
+        if (!request.prompt?.trim()) throw new Error('Claude orchestrator-run review needs a rendered prompt');
+        const cfg = claudeBackend.resolveConfig(request.phase, request.tasks);
+        if (cfg.budget === undefined) throw new Error('Claude policy budget missing');
+        const startMs = Date.now();
+        const result = await runClaude(request.prompt, false, null, cfg.model, cfg.effort, cfg.budget,
+            request.metricsContext, request.cwd, true,
+            { headlessMode: 'lens', metricAgent: request.metricAgent ?? 'claude:code-review-cold' });
+        return { success: true, findings: result.processedText, durationMs: Date.now() - startMs };
+    },
 };

@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { config } from '../env.js';
 import { buildBlastRadiusBlock, resolveBlastRadiusRoot } from '../blast-radius.js';
-import { getBaseBranch, type ScopedDiff } from '../git.js';
+import { getBaseBranch, TASKS_EXCLUDE_PATHSPEC, type ScopedDiff } from '../git.js';
 import { buildContextBlock, buildImplementStateHeader, buildKnownRisks } from '../context.js';
 import { buildRelevantPitfalls } from '../pitfalls.js';
 import { taskDirFor } from '../state.js';
@@ -14,6 +14,8 @@ import { findNewestReviewArchive } from '../review-archive.js';
 import { CLAUDE_STARTUP, implementationStartup, QA_STARTUP, phaseCommands, taskList } from './helpers.js';
 import { renderTemplate } from './render.js';
 import type { PipelineState, TaskContext } from '../types.js';
+import codeReviewAnchoredTemplate from './templates/code-review-anchored.md';
+import codeReviewColdTemplate from './templates/code-review-cold.md';
 import codeReviewForemanTemplate from './templates/code-review-foreman.md';
 import implementTemplate from './templates/implement.md';
 import implementRerouteTemplate from './templates/implement-reroute.md';
@@ -27,6 +29,8 @@ import specReviewRerouteTemplate from './templates/spec-review-reroute.md';
 import specReviewTemplate from './templates/spec-review.md';
 
 const TEMPLATES: Record<string, string> = {
+    'code-review-anchored.md': codeReviewAnchoredTemplate,
+    'code-review-cold.md': codeReviewColdTemplate,
     'code-review-foreman.md': codeReviewForemanTemplate,
     'implement.md': implementTemplate,
     'implement-reroute.md': implementRerouteTemplate,
@@ -632,15 +636,15 @@ export type CodeReviewScopeForPrompt = {
 };
 
 const CODEX_COLD_LENS = {
-    coldLabel: 'cold-Codex', coldHeading: 'Cold-Codex', coldName: 'Codex', coldCli: 'codex',
-    coldRun: 'ran `codex review`', coldArchiveIsRecord: true,
+    coldLabel: 'cold-Codex', coldHeading: 'Cold-Codex', coldName: 'Codex',
+    coldFile: 'review-cold-codex.md', coldArchiveIsRecord: true,
 };
 const COLD_LENS_VIEW: Record<Provider, typeof CODEX_COLD_LENS> = {
     mixed: CODEX_COLD_LENS,
     claude: { ...CODEX_COLD_LENS, coldArchiveIsRecord: false },
     gemini: {
-        coldLabel: 'cold-Gemini', coldHeading: 'Cold-Gemini', coldName: 'Gemini', coldCli: 'agy',
-        coldRun: 'ran a Gemini cold review', coldArchiveIsRecord: false,
+        coldLabel: 'cold-Gemini', coldHeading: 'Cold-Gemini', coldName: 'Gemini',
+        coldFile: 'review-cold-agy.md', coldArchiveIsRecord: false,
     },
 };
 
@@ -648,7 +652,7 @@ export const PINS_REVIEW_ROUND: Readonly<Record<Provider, boolean>> = { mixed: f
 export type PinnedReviewRound = { headSha: string; coldRange: string };
 export type ColdReviewRange = { baseSha: string; headSha: string; files: readonly string[] };
 
-const COLD_REVIEW_TASK_EXCLUSION = "-- ':(top,exclude)tasks'";
+const COLD_REVIEW_TASK_EXCLUSION = `-- '${TASKS_EXCLUDE_PATHSPEC}'`;
 
 // Leave room for the rest of the prompt in agy's single -p argument.
 const COLD_REVIEW_FILE_LIST_BYTE_CAP = 50_000;
@@ -697,6 +701,48 @@ export function promptColdReviewAgy(range: ColdReviewRange): string {
     });
 }
 
+export function promptAnchoredReview(state: PipelineState, input: {
+    baseBranch: string;
+    diff: ScopedDiff | null;
+    scope: CodeReviewScopeForPrompt;
+    pin: PinnedReviewRound | null;
+    carryTestGaps: boolean;
+}): string {
+    const { tasks } = state;
+    const { isRound1, roundN, maxIter } = resolveCodeReviewRound(tasks);
+    const taskPaths = tasks.map(({ taskId }) => {
+        const dir = `tasks/${taskId}`;
+        const prior = isRound1 ? '' : `, \`${dir}/review.md\``;
+        return `- \`${dir}/spec.md\`, \`${dir}/handoff.md\`${prior}`;
+    }).join('\n');
+    const isDelta = input.scope.scope === 'delta';
+    const diff = isDelta ? null : input.diff;
+    return render('code-review-anchored.md', {
+        isRound1, roundN, priorIteration: maxIter, iteration: maxIter + 1, taskPaths,
+        scopeWord: isDelta ? 'Delta' : 'Full',
+        scopeBase: input.scope.base,
+        fullRange: `${input.baseBranch}...${input.pin?.headSha ?? 'HEAD'}`,
+        hasDiff: diff !== null,
+        diffContent: diff?.diff ?? '',
+        diffTruncated: diff?.truncated ?? false,
+        carryTestGaps: input.carryTestGaps,
+    });
+}
+
+export function promptColdReviewClaude(input: {
+    diff: ScopedDiff | null; coldRange: string; scopeWord: 'Full' | 'Delta'; pinned: boolean;
+}): string {
+    return render('code-review-cold.md', {
+        coldRange: input.coldRange,
+        scopeWord: input.scopeWord,
+        pinned: input.pinned,
+        hasDiff: input.diff !== null,
+        diffContent: input.diff?.diff ?? '',
+        diffTruncated: input.diff?.truncated ?? false,
+        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
+    });
+}
+
 export function promptCodeReview(
     state: PipelineState,
     baseBranch?: string,
@@ -706,6 +752,9 @@ export function promptCodeReview(
     outOfScopeFiles: readonly string[] = [],
     pin: PinnedReviewRound | null = null,
     carryTestGaps = false,
+    anchoredFindings: string | null = null,
+    coldClaudeFindings: string | null = null,
+    lensEvidence: 'inline' | 'by_path' = 'inline',
 ): string {
     if (PINS_REVIEW_ROUND[state.provider] && !pin) throw new Error('gemini code_review prompts need the pinned head SHA');
     const { tasks } = state;
@@ -736,19 +785,20 @@ export function promptCodeReview(
             `- \`${t.taskId}\`: read tasks/${t.taskId}/handoff.md and cross-reference tasks/${t.taskId}/spec.md ACs`
         ).join('\n')
         : tasks.map(t =>
-            `- \`${t.taskId}\` -> read the Iteration ${priorIteration} section of \`tasks/${t.taskId}/handoff.md\` that addresses review round ${priorIteration}`
+            `- \`${t.taskId}\`: read \`tasks/${t.taskId}/spec.md\`, the prior rounds in \`tasks/${t.taskId}/review.md\`, and the Iteration ${priorIteration} section of \`tasks/${t.taskId}/handoff.md\``
         ).join('\n');
     const tightenLine = roundN >= 3
-        ? `**Round ${roundN} synthesis discipline.** This tightens YOUR synthesis, not the lenses. Do NOT pass "only report high-severity" down to the lenses — they stay high-recall and report everything, as their charters instruct (a literal-following model that's told to self-censor suppresses real bugs, not just nits). At synthesis: drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.${carryTestGaps ? ' Test gaps are not nits: keep every `test-gap` finding and, when this round carries gaps, record it under "Test Gaps Carried to QA". A test problem that is not a test gap is a `code-bug` and still drives the verdict.' : ''}`
+        ? `**Round ${roundN} synthesis discipline.** The lenses report all findings by charter. At synthesis, drop \`optional cleanup/nit\` and wording-only findings from the verdict — fold or omit them. Only \`correctness bug\` and \`spec gap\` drive the verdict now. If after filtering your only finding is a wording preference, approve.${carryTestGaps ? ' Test gaps are not nits: keep every `test-gap` finding and, when this round carries gaps, record it under "Test Gaps Carried to QA". A test problem that is not a test gap is a `code-bug` and still drives the verdict.' : ''}`
         : '';
 
+    const coldLens = COLD_LENS_VIEW[state.provider];
+    const evidenceDir = `tasks/${tasks[0].taskId}`;
     return render('code-review-foreman.md', {
         ...roleView(state),
-        ...COLD_LENS_VIEW[state.provider],
+        ...coldLens,
         rangeEnd: pin?.headSha ?? 'HEAD',
         coldRangePinned: pin !== null,
         coldRange: pin?.coldRange ?? '',
-        taskExclusion: COLD_REVIEW_TASK_EXCLUSION,
         projectName: config.projectName,
         startup: CLAUDE_STARTUP,
         taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
@@ -771,12 +821,19 @@ export function promptCodeReview(
         deltaDiffContent: scopeInfo?.deltaDiff?.diff ?? '',
         hasDeltaDiff: scopeInfo?.deltaDiff !== null && scopeInfo?.deltaDiff !== undefined,
         deltaDiffTruncated: scopeInfo?.deltaDiff?.truncated ?? false,
+        lensInline: lensEvidence === 'inline',
+        anchoredFindings: anchoredFindings ?? '',
+        hasAnchoredFindings: anchoredFindings !== null,
+        coldClaudeFindings: coldClaudeFindings ?? '',
+        hasColdClaudeFindings: coldClaudeFindings !== null,
+        anchoredPath: `${evidenceDir}/review-anchored.md`,
+        coldClaudePath: `${evidenceDir}/review-cold-claude.md`,
+        externalColdPath: `${evidenceDir}/${coldLens.coldFile}`,
         coldFindings: coldFindings ?? '',
         hasColdFindings: coldFindings !== null,
         hasOutOfScopeFiles: outOfScopeFiles.length > 0,
         outOfScopeFilesList: outOfScopeFiles.map(file => `- \`${file}\``).join('\n'),
         phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'code_review', 'done', '<verdict>'),
-        blockedCommands: phaseCommands(tasks.map(t => t.taskId), 'code_review', 'blocked'),
     });
 }
 

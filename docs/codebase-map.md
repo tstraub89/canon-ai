@@ -184,7 +184,7 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | Docs-refs PR gate | `.github/workflows/docs-refs-check.yml` | Runs `npm run docs-refs-check` on docs/task PRs that the `ci.yml` push filter skips |
 | Build config | `tsup.config.ts` | Entries `cli/index` and `orchestrator/run-task`; bundles prompt `.md` files as text |
 | Committed build output | `dist/` | Must match `npm run build`; CI diffs it |
-| Review lens agents | `.claude/agents/*.md` | `code_review` anchored and cold lenses and the spec-review lens |
+| Review lens agents | `.claude/agents/*.md` | Holds only the spec-review lens; the `code_review` anchored and cold lens charters are orchestrator-run prompt templates in `src/orchestrator/prompts/templates/` |
 | Skills | `.agents/skills/*/SKILL.md` | Canonical source for `CANON_OWNED` skills; `.claude/skills/canon-*` is a derived mirror. The canon-ai-local `docs-audit` lives only in `.claude/skills/` |
 | oxlint config | `.oxlintrc.json` | The former ESLint `recommendedTypeChecked` rule set (type-aware via `oxlint-tsgolint`), plus oxlint's `correctness` category |
 | TypeScript config (strict, ES2022, NoEmit) | `tsconfig.json` | `src/`, `tests/`, and the remaining `scripts/**/*.d.ts` tooling declaration |

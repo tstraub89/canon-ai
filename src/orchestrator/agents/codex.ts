@@ -7,7 +7,7 @@ import { REPO_ROOT } from '../env.js';
 import { die, info, warn } from '../cli.js';
 import { createSessionHealthTally, recordMetric } from '../metrics.js';
 import { runCommandOrDie } from '../git.js';
-import { CODEX_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
+import { CODEX_HEADLESS, LENS_HEADLESS, makePromptArgSafe, toResumePrompt } from '../prompts/helpers.js';
 import { formatLiveTick, streamProcess } from './stream.js';
 import type { CodexRunResult } from '../types.js';
 
@@ -80,6 +80,7 @@ export async function runCodex(
     metricsContext?: { taskId: string; phase: string; iteration?: number; activeCwd?: string },
     cwd = REPO_ROOT,
     wrapForResume = true, // set false when the prompt is already purpose-built for a resumed session
+    headlessMode?: 'lens',
 ): Promise<CodexRunResult> {
     const invalidEffort = invalidCodexEffortMessage(effort);
     if (invalidEffort) die(invalidEffort);
@@ -87,7 +88,7 @@ export async function runCodex(
     const safePrompt = makePromptArgSafe(prompt);
     const launchResumeId = codexLaunchResumeId(resumeId, interactive);
     const renderedPrompt = launchResumeId && wrapForResume ? toResumePrompt(safePrompt) : safePrompt;
-    const effectivePrompt = interactive ? renderedPrompt : `${CODEX_HEADLESS}\n\n${renderedPrompt}`;
+    const effectivePrompt = interactive ? renderedPrompt : `${headlessMode === 'lens' ? LENS_HEADLESS : CODEX_HEADLESS}\n\n${renderedPrompt}`;
     info(launchResumeId ? `Calling Codex (resuming ${launchResumeId.slice(0, 8)}...)...` : 'Calling Codex...');
     info(`Model: ${model} | Effort: ${effort}`);
 
@@ -321,7 +322,7 @@ export const codexBackend: AgentBackend = {
     async run(request) {
         const cfg = codexBackend.resolveConfig(request.phase, request.tasks);
         const result = await runCodex(request.prompt, request.interactive, request.resumeId,
-            cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume);
+            cfg.model, cfg.effort, request.metricsContext, request.cwd, request.wrapForResume, request.headlessMode);
         return { backend: codexBackend.id, sessionId: result.sessionId, exitCode: result.exitCode,
             capturedStdout: result.capturedStdout, text: result.text, health: result.health,
             ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
