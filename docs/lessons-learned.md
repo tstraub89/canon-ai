@@ -303,3 +303,27 @@ A resume miss fell back to a fresh Claude session with the same short bookkeepin
 *(2026-12-30, source: orchestrator-code-review-lenses)*
 
 The lens-return validator rejected an explicit "Stage 2 did not run" statement, but the foreman template and the carry charter both called that form valid. A carry-mode lens that reported a skip was retried and then parked, so the foreman's documented handling never ran. Round 3 of code review caught it. Prevention: when a gate and a downstream consumer describe the same input, list every form the consumer's prompt names as valid, and add a test for each form that runs through the gate. Also add a test that renders the charter's canonical sentence and checks the validator accepts it, so a wording change fails loudly. Canonical example: `STAGE_2_NOT_RUN` in `src/orchestrator/phases/code-review.ts`, used in the carry branch of the anchored return check.
+
+---
+
+### When a backend returns an exit code where the existing backend throws, audit every phase's failure path
+
+*(2026-12-30, source: per-role-providers)*
+
+Claude throws `AgentSessionError` on a non-zero exit, so every phase's failure handling was written for a throw. A Codex or agy adapter returns the exit code instead, and the old path then fell through to evidence recovery. Spec, plan and QA read a populated artifact left by an earlier attempt and marked the phase done after a simulated exit 7. Code review caught it as F3. Prevention: before a new backend can hold a role, list every phase's initial route, one-shot retry and salvage path, and add a red-first test per phase that feeds a non-zero exit with a stale artifact already on disk.
+
+---
+
+### A park that resumes a stored session must clear it when the backend gives no resume-miss signal
+
+*(2026-12-30, source: per-role-providers)*
+
+A crashed-foreman park left the stored session in place, so every re-run resumed the same vanished Codex thread and failed the same way. Claude recovers because its adapter detects a resume miss and starts fresh. Codex emits no documented signal for that case. Rule of thumb: when a re-run resumes a stored session, check whether the backend reports a resume miss. If it does not, clear the session on the park rather than parsing error text. Prove it with a two-attempt test whose fake CLI rejects the resume on the first attempt and accepts a fresh start on the second.
+
+---
+
+### An endpoint HEAD check bounds only what it can observe
+
+*(2026-12-30, source: per-role-providers)*
+
+Comparing HEAD before publication catches a moved head at the endpoints. It cannot see a live-checkout lens that reviews a revision while HEAD is away and back again. Before adding a guard that claims a revision is pinned, write down which window it covers, put the blind spot in the spec's Known Risks, and record the revision the artifact actually reviewed. Otherwise the guard reads as a stronger guarantee than the code provides.

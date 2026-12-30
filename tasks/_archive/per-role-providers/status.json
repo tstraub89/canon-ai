@@ -1,7 +1,7 @@
 {
   "id": "per-role-providers",
   "title": "Support full-stack Codex/Gemini backends, per-role config, and read-only lenses",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-30",
   "updated": "2026-12-30",
   "branch": "task/per-role-providers",
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },

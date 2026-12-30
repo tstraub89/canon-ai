@@ -2069,3 +2069,28 @@
 | 2026-12-30T09:18:49.273Z | orchestrator-code-review-lenses | code_review | claude:code-review-cold | claude-opus-5-5 | 3 | 462.1s | 8287427 | ok | - | - |
 | 2026-12-30T09:21:34.977Z | orchestrator-code-review-lenses | qa | claude | claude-haiku-5-5 | 0 | 165.1s | 1846348 | ok | medium | commands=7; empty=0; reasoning=25027 |
 | 2026-12-30T09:21:44.636Z | orchestrator-code-review-lenses | qa_fixup | claude | claude-haiku-5-5 | - | 9.0s | 886694 | ok | medium | commands=2; empty=0; reasoning=146 |
+| 2026-12-30T13:49:28.523Z | per-role-providers | spec_review | codex | gpt-6.2-sol | 0 | 251.4s | 3459312 | ok | high | commands=49; empty=0; reasoning=3467 |
+| 2026-12-30T13:55:48.675Z | per-role-providers | spec | claude | opus | 0 | 380.1s | 7227430 | ok | high | commands=35; empty=0; reasoning=13591 |
+| 2026-12-30T13:59:15.293Z | per-role-providers | spec_review | codex | gpt-6.2-sol | 1 | 206.5s | 6605462 | ok | high | commands=25; empty=0; reasoning=7485 |
+| 2026-12-30T14:01:59.487Z | per-role-providers | spec | claude | opus | 0 | 164.1s | 1916295 | ok | high | commands=14; empty=0; reasoning=5105 |
+| 2026-12-30T14:05:30.461Z | per-role-providers | spec_review | codex | gpt-6.2-sol | 2 | 210.9s | 9996717 | ok | high | commands=17; empty=0; reasoning=13252 |
+| 2026-12-30T14:07:14.785Z | per-role-providers | spec | claude | opus | 0 | 104.2s | 2087818 | ok | high | commands=15; empty=0; reasoning=5137 |
+| 2026-12-30T14:08:19.905Z | per-role-providers | spec_review | codex | gpt-6.2-sol | 3 | 65.0s | 12287112 | ok | high | commands=10; empty=0; reasoning=14044 |
+| 2026-12-30T14:22:32.327Z | per-role-providers | plan | claude | opus | 0 | 819.9s | 17654407 | ok | high | commands=71; empty=0; reasoning=38099 |
+| 2026-12-30T14:47:20.561Z | per-role-providers | implement | codex | gpt-6.2-sol | 0 | 1444.5s | 17897776 | ok | high | commands=84; empty=0; reasoning=9465 |
+| 2026-12-30T14:51:35.772Z | per-role-providers | code_review | codex | gpt-6.2-sol | 0 | 211.8s | - | failed | high | - |
+| 2026-12-30T18:52:55.733Z | per-role-providers | code_review | codex | gpt-6.2-sol | 0 | 315.2s | - | ok | high | - |
+| 2026-12-30T19:10:21.252Z | per-role-providers | code_review | claude | opus | 0 | 1045.5s | 5808591 | ok | high | commands=41; empty=0; reasoning=16578 |
+| 2026-12-30T19:10:21.262Z | per-role-providers | code_review | claude:general-purpose | claude-opus-5-5 | 0 | 515.1s | 10468778 | ok | - | - |
+| 2026-12-30T19:10:21.270Z | per-role-providers | code_review | claude:general-purpose | claude-opus-5-5 | 0 | 646.6s | 10188643 | ok | - | - |
+| 2026-12-30T19:18:19.348Z | per-role-providers | implement | codex | gpt-6.2-sol | 1 | 477.4s | 29288466 | ok | high | commands=26; empty=0; reasoning=15743 |
+| 2026-12-30T20:04:31.454Z | per-role-providers | spec_review | codex | gpt-6.1-terra | 0 | 32.6s | 254461 | ok | high | commands=19; empty=0; reasoning=109 |
+| 2026-12-30T20:05:44.595Z | per-role-providers | spec_review | codex | gpt-6.1-terra | 1 | 24.1s | 582517 | ok | high | commands=8; empty=0; reasoning=162 |
+| 2026-12-30T20:06:32.487Z | per-role-providers | spec_review | codex | gpt-6.1-terra | 2 | 17.1s | 899553 | ok | high | commands=4; empty=0; reasoning=187 |
+| 2026-12-30T20:09:02.719Z | per-role-providers | plan | claude | opus | 0 | 150.2s | 3314655 | ok | high | commands=26; empty=0; reasoning=3326 |
+| 2026-12-30T20:13:33.123Z | per-role-providers | implement | codex | gpt-6.1-terra | 0 | 267.2s | 47171823 | ok | high | commands=33; empty=0; reasoning=16522 |
+| 2026-12-30T20:14:28.440Z | per-role-providers | code_review | codex | gpt-6.1-terra | 0 | 53.0s | - | ok | high | - |
+| 2026-12-30T20:23:10.110Z | per-role-providers | code_review | claude | opus | 0 | 521.6s | 2681270 | ok | high | commands=19; empty=0; reasoning=6637 |
+| 2026-12-30T20:23:10.119Z | per-role-providers | code_review | claude:general-purpose | claude-opus-5-5 | 0 | 333.3s | 10653924 | ok | - | - |
+| 2026-12-30T20:23:10.126Z | per-role-providers | code_review | claude:general-purpose | claude-opus-5-5 | 0 | 344.2s | 8139270 | ok | - | - |
+| 2026-12-30T20:25:59.853Z | per-role-providers | qa | claude | claude-haiku-5-5 | 0 | 169.1s | 2821369 | ok | medium | commands=9; empty=0; reasoning=20197 |
