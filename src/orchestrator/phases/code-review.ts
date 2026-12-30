@@ -25,6 +25,9 @@ export const CODE_REVIEW_PROMPT_BYTE_BUDGET = 100_000;
 const ANCHORED_MARKER = /^(STAGE_1|AC_TABLE|STAGE_1_GAPS|STAGE_2_FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
 const COLD_MARKER = /^(COLD_FINDINGS|COLD_OVERALL_SIGNAL):[ \t]*(.*)$/;
 const TABLE_SEPARATOR = /^\|[\s:|-]+$/;
+const ANCHORED_FINDING_TAG = /^\[(?:correctness bug|risk\/guardrail|optional cleanup\/nit|spec gap)\]/i;
+const COLD_FINDING_TAG = /^\[(?:correctness bug|race condition|lifecycle issue|consistency gap|security risk|code quality|test integrity)\]/i;
+const EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applicable|no\s+(?:findings|gaps|issues)(?:\s+found)?)$/i;
 
 function readLensSections(text: string, marker: RegExp): Map<string, string[]> | null {
     const sections = new Map<string, string[]>();
@@ -44,13 +47,14 @@ function readLensSections(text: string, marker: RegExp): Map<string, string[]> |
     return sections;
 }
 
-function lensFindingsState(lines: readonly string[] = []): 'listed' | 'none' | 'invalid' {
-    const items = lines.map(line => line.replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, '').trim()).filter(Boolean);
-    if (items.length === 1 && /^\(\s*none\s*\)$/i.test(items[0])) return 'none';
-    const hasFinding = items.some(item => {
-        const normalized = item.replace(/[\s().*_]/g, '').toLowerCase();
-        return /[\p{L}\p{N}]/u.test(normalized) && !/^(?:none|n\/?a|notapplicable)$/.test(normalized);
-    });
+function lensFindingsState(lines: readonly string[] = [], category?: RegExp): 'listed' | 'none' | 'invalid' {
+    const items = lines.map(line => line
+        .replace(/^(?:[-*+•]|\d+[.)])(?:\s+|$)/, '')
+        .replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '')).filter(Boolean);
+    if (items.length > 0 && items.every(item => EMPTY_LENS_ITEM.test(item))) return 'none';
+    const hasFinding = items.some(item => category
+        ? category.test(item)
+        : /[\p{L}\p{N}]/u.test(item) && !EMPTY_LENS_ITEM.test(item));
     return hasFinding ? 'listed' : 'invalid';
 }
 
@@ -69,15 +73,15 @@ export function isValidAnchoredLensReturn(text: string, carryTestGaps: boolean):
     });
     if (!hasDataRow || !gaps || (signal !== 'approve' && signal !== 'changes_requested')) return false;
     const stage2 = sections.get('STAGE_2_FINDINGS');
-    if (stage === 'pass') return lensFindingsState(stage2) !== 'invalid';
+    if (stage === 'pass') return lensFindingsState(stage2, ANCHORED_FINDING_TAG) !== 'invalid';
     return stage === 'fail' && signal === 'changes_requested' && lensFindingsState(gaps) === 'listed' &&
-        (stage2 === undefined || (carryTestGaps && lensFindingsState(stage2) !== 'invalid'));
+        (stage2 === undefined || (carryTestGaps && lensFindingsState(stage2, ANCHORED_FINDING_TAG) !== 'invalid'));
 }
 
 export function isValidColdLensReturn(text: string): boolean {
     const sections = readLensSections(text, COLD_MARKER);
     const signal = sections?.get('COLD_OVERALL_SIGNAL')?.[0]?.toLowerCase();
-    const findings = lensFindingsState(sections?.get('COLD_FINDINGS'));
+    const findings = lensFindingsState(sections?.get('COLD_FINDINGS'), COLD_FINDING_TAG);
     return signal === 'approve' ? findings !== 'invalid' : signal === 'changes_requested' && findings === 'listed';
 }
 

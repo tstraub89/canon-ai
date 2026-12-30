@@ -160,3 +160,45 @@ The orchestrator collects validated lens returns before it starts synthesis. Eac
 | `npm run sync-templates:check` | Pass | All managed mirrors matched. |
 | `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
 | Focused lens validator and retry tests | Pass | Five cases passed, including the three regressions above and the existing fenced and indented forms. |
+
+## Iteration 3 — addressing review round 2
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `src/orchestrator/phases/code-review.ts` | Normalizes empty forms and requires a matching charter tag for a listed finding. Keeps Stage 1 gaps free-form. |
+| `tests/run-task-code-review.test.ts` | Tests every round 2 probe and checks retry and park with incomplete prose. Uses tagged findings for the oversized-return fixture. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | States that findings begin with a charter category and that clean empty forms are accepted. |
+| `dist/orchestrator/run-task.js` | Rebuilds the orchestrator with the revised validator. |
+
+### Findings addressed
+
+- **Correctness bug 1 and AC-6.** A single classifier strips list markers, surrounding Markdown formatting, parentheses and trailing punctuation. The classifier accepts a populated section as empty when every item reports an empty form. Cold-Claude and anchored Stage 2 require a tag from their own charter to classify a finding as listed. Continuation prose is allowed. A failed Stage 1 requires a substantive free-form gap, and a cold changes-requested signal requires a tagged finding. An incomplete return uses the existing retry and park.
+- **AC-12 regression check.** The test still sends two oversized valid returns through the fake Claude CLI and checks the persisted bytes and bounded foreman argument. The fixtures now use the charter tags the real lenses are asked to emit.
+
+### Red-First Evidence
+
+| AC | Command | Ran against | Pre-fix failure | Post-fix result |
+|---|---|---|---|---|
+| AC-6 | `node --test --import ./tests/md-loader-register.mjs --import tsx --test-name-pattern='clean empty variants\|interactive carry round\|cold-Claude invalid return' tests/run-task-code-review.test.ts` | `be194cf` | The validators rejected `None.`, `none` and `(none).`. They accepted untagged incomplete prose, cold `No findings` with a changes request, and placeholder Stage 1 gaps. The foreman received the first malformed anchored return and the malformed cold return bypassed the park. | All three regressions passed. Anchored retries and the foreman receives the original `None.` text from the valid second return. Cold-Claude retries and parks after two invalid outputs, with no foreman call or lens artifacts. |
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | `tests/run-task-code-review.test.ts` checks exact lens dispatch, persisted returns, committed doc hunks and excluded task paths, parallel failure priority, prompt budgets and the resume-miss stop. Its validator tests pin malformed markers and signal values, carry and strict Stage 2 behavior, and the normalized empty, wrong-category and real-finding outcomes. The red run above reproduced both false rejections and false acceptances on the prior code. The retry and park fixtures distinguish incomplete prose from a valid second output, and the tagged oversized fixtures reach the byte-budget path. `tests/agent-backend.test.ts` covers stateless lens argv, resolved metrics and the other-phase resume fallback. `tests/run-task-prompts.test.ts` pins lens input boundaries and foreman synthesis. `tests/red-first-evidence-template.test.ts` checks the bundled anchored charter for the red-first, effective Self-Check and carry rules. `tests/pipeline-policy.test.ts` and `tests/sync-canon-templates.test.ts` pin the backend lists and internal template names. `tests/docs-refs-check.test.ts` checks that the two new lens artifacts exempt broken refs. The provider, scaffold-push and recovery-hints tests exercise synthesis and the preserved recovery paths. The earlier red-first rows record the two-call bookkeeping regression and the marker-only findings regression. |
+| Restatement sweep | Searched the retired lens names, foreman spawn wording, blocked and resume-miss guidance, artifact basenames, metrics parity, `--interactive` permissions, and the text around `COLD_FINDINGS:` and `STAGE_2_FINDINGS:`. The operator guide and its mirror now state the category-tag and clean-empty-form rule. The anchored and cold charters already list their categories and show `(none)` as the preferred empty response. The foreman’s marker check still applies when reading persisted, validated returns, and there are no changes to the foreman goldens. The QA-owned restatements and dry-run skill wording remain recorded as scope blockers in the earlier sections. |
+| Sibling parity | The shared classifier accepts clean empties in anchored Stage 2 and cold Claude, with tags matched to each lens’s own charter. Failed Stage 1 requires a free-form gap and cold `changes_requested` requires a tagged finding. Existing carry semantics still allow the anchored lens to omit Stage 2 after a failed Stage 1. Only the two Claude returns pass through this classifier. External Codex and Gemini keep their backend result contracts. Both Claude failure paths still retry once and park before publishing findings. Checked fresh, resumed and interactive launch framing, full and delta task exclusions, and the existing verdict, reviewer-blocked, and bookkeeping recovery routes in the cumulative change. |
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run lint` | Pass | Type-aware lint completed. |
+| `npm run type-check` | Pass | TypeScript completed. |
+| `npm test` | Pass | 2,761 passed, two skipped, zero failures. |
+| `npm run build` | Pass | Both bundles built. Only the orchestrator bundle changed in this iteration. |
+| `npm run sync-templates:check` | Pass | The operator guide mirror and all other managed files matched. |
+| `npm run docs-refs-check` | Pass | All refs resolved under the configured checks. |
+| Focused validator, retry, park and byte-budget tests | Pass | Seven tests passed, including the round 2 regressions and the fake-Claude launch with oversized returns. |

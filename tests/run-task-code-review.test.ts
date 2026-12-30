@@ -2343,7 +2343,7 @@ void test('lens validators require compliance evidence and accept fenced, indent
         ['failed with approve in carry', failed.replace('changes_requested', 'approve'), true, false],
     ] as const) assert.equal(isValidAnchoredLensReturn(body, carry), valid, label);
     assert.ok(isValidColdLensReturn(COLD_CLAUDE_LENS_RETURN));
-    assert.ok(isValidColdLensReturn(frame('COLD_FINDINGS:\n- src/a.ts:1 bug\nCOLD_OVERALL_SIGNAL: changes_requested')));
+    assert.ok(isValidColdLensReturn(frame('COLD_FINDINGS:\n- [correctness bug] src/a.ts:1 bug\nCOLD_OVERALL_SIGNAL: changes_requested')));
     assert.ok(!isValidColdLensReturn('COLD_FINDINGS: (none)\nOVERALL_SIGNAL: approve'));
     assert.ok(!isValidColdLensReturn('COLD_OVERALL_SIGNAL: approve'));
     assert.ok(!isValidColdLensReturn(''));
@@ -2370,7 +2370,7 @@ void test('lens validators reject bare findings sections and placeholder gaps', 
         gapWithNA: isValidAnchoredLensReturn(gapWith('N/A'), false),
         gapWithNumberedPlaceholder: isValidAnchoredLensReturn(gapWith('1. (N/A).'), true),
         carryWithExplicitEmptyStage2: isValidAnchoredLensReturn(bareCarryStage2.replace('STAGE_2_FINDINGS:', 'STAGE_2_FINDINGS: (none)'), true),
-        stage2WithFinding: isValidAnchoredLensReturn(bareStage2.replace('STAGE_2_FINDINGS:', 'STAGE_2_FINDINGS:\n- src/a.ts:1 bug'), false),
+        stage2WithFinding: isValidAnchoredLensReturn(bareStage2.replace('STAGE_2_FINDINGS:', 'STAGE_2_FINDINGS:\n- [correctness bug] src/a.ts:1 bug'), false),
     };
     assert.deepEqual(results, {
         bareColdApproval: false,
@@ -2384,6 +2384,55 @@ void test('lens validators reject bare findings sections and placeholder gaps', 
         gapWithNumberedPlaceholder: false,
         carryWithExplicitEmptyStage2: true,
         stage2WithFinding: true,
+    });
+});
+
+void test('lens validators distinguish clean empty variants from incomplete prose', () => {
+    const cold = (findings: string, signal = 'approve'): boolean =>
+        isValidColdLensReturn(`COLD_FINDINGS: ${findings}\nCOLD_OVERALL_SIGNAL: ${signal}`);
+    const anchored = (findings: string): boolean =>
+        isValidAnchoredLensReturn(ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', `STAGE_2_FINDINGS: ${findings}`), false);
+    const gap = (item: string): boolean => isValidAnchoredLensReturn(ANCHORED_LENS_RETURN
+        .replace('STAGE_1: pass', 'STAGE_1: fail')
+        .replace('STAGE_1_GAPS: (none)', `STAGE_1_GAPS: ${item}`)
+        .replace('STAGE_2_FINDINGS: (none)\n', '')
+        .replace('OVERALL_SIGNAL: approve', 'OVERALL_SIGNAL: changes_requested'), false);
+    const incomplete = 'Review incomplete: unable to inspect the diff.';
+    const results = {
+        coldNoneWithPeriod: cold('None.'),
+        anchoredPlainNone: anchored('none'),
+        coldParenthesesWithPeriod: cold('(none).'),
+        anchoredEmptyList: anchored('\n- **Not applicable.**\n- _None found._'),
+        coldInlineCodeEmpty: cold('`(none)`.'),
+        coldNoGaps: cold('No gaps'),
+        incompleteCold: cold(incomplete),
+        incompleteStage2: anchored(incomplete),
+        coldNoFindingsWithChanges: cold('No findings', 'changes_requested'),
+        noGapsFound: gap('No gaps found'),
+        gapWithInlineCodeEmpty: gap('`(none)`'),
+        coldUnknownCategory: cold('[note] Review stopped early.'),
+        anchoredColdOnlyCategory: anchored('[race condition] src/a.ts:1 shared state changed'),
+        taggedColdWithContinuation: cold('\n- **[race condition]** src/a.ts:1 shared state changed\n  The next reader sees an old value.', 'changes_requested'),
+        taggedStage2WithContinuation: anchored('\n1) [risk/guardrail] src/a.ts:1 missing check\n   Calls can bypass it.'),
+        actualFreeFormGap: gap('AC-1 still lacks the required behavior.'),
+    };
+    assert.deepEqual(results, {
+        coldNoneWithPeriod: true,
+        anchoredPlainNone: true,
+        coldParenthesesWithPeriod: true,
+        anchoredEmptyList: true,
+        coldInlineCodeEmpty: true,
+        coldNoGaps: true,
+        incompleteCold: false,
+        incompleteStage2: false,
+        coldNoFindingsWithChanges: false,
+        noGapsFound: false,
+        gapWithInlineCodeEmpty: false,
+        coldUnknownCategory: false,
+        anchoredColdOnlyCategory: false,
+        taggedColdWithContinuation: true,
+        taggedStage2WithContinuation: true,
+        actualFreeFormGap: true,
     });
 });
 
@@ -2416,12 +2465,16 @@ void test('interactive carry round retries only the invalid lens and sends the f
         const prompts: ColdReviewRequest[] = [];
         const deps = makeDeps({
             activeCwd, events,
-            anchoredReturns: [ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS:'), ANCHORED_LENS_RETURN],
+            anchoredReturns: [
+                ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: Review incomplete: unable to inspect the diff.'),
+                ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', 'STAGE_2_FINDINGS: None.'),
+            ],
             onLens: request => prompts.push(request),
             onClaude: (prompt, request) => {
                 assert.equal(request.interactive, true);
                 assert.equal(request.resumeId, null);
-                assert.ok(prompt.includes(ANCHORED_LENS_RETURN));
+                assert.match(prompt, /STAGE_2_FINDINGS: None\./);
+                assert.doesNotMatch(prompt, /Review incomplete/);
                 assert.ok(prompt.includes(COLD_CLAUDE_LENS_RETURN));
                 assert.match(prompt, /Test Gaps Carried to QA/);
             },
@@ -2446,7 +2499,7 @@ for (const label of ['anchored', 'cold-Claude'] as const) {
             writeTask(tasksRoot, id);
             const events: string[] = [];
             const invalid = label === 'anchored' ? ['', 'unstructured']
-                : ['COLD_FINDINGS:\nCOLD_OVERALL_SIGNAL: approve', 'unstructured'];
+                : ['COLD_FINDINGS: Review incomplete: unable to inspect the diff.\nCOLD_OVERALL_SIGNAL: approve', 'unstructured'];
             const deps = makeDeps({
                 activeCwd, events, anchoredReturns: label === 'anchored' ? invalid : undefined,
                 coldClaudeReturns: label === 'cold-Claude' ? invalid : undefined,
@@ -2502,8 +2555,8 @@ void test('all lenses settle and Codex usage limit takes precedence over an anch
 });
 
 const OVERSIZED_FINDING = 'uncut-lens-evidence '.repeat(32_000);
-const LARGE_ANCHORED = ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', `STAGE_2_FINDINGS:\n- ${OVERSIZED_FINDING}`);
-const LARGE_COLD = COLD_CLAUDE_LENS_RETURN.replace('COLD_FINDINGS: (none)', `COLD_FINDINGS:\n- ${OVERSIZED_FINDING}`);
+const LARGE_ANCHORED = ANCHORED_LENS_RETURN.replace('STAGE_2_FINDINGS: (none)', `STAGE_2_FINDINGS:\n- [correctness bug] ${OVERSIZED_FINDING}`);
+const LARGE_COLD = COLD_CLAUDE_LENS_RETURN.replace('COLD_FINDINGS: (none)', `COLD_FINDINGS:\n- [correctness bug] ${OVERSIZED_FINDING}`);
 
 void test('oversized lens returns are read by path and persisted exactly, including with real Claude argv', async () => {
     await withTempTasksAsync(async (tasksRoot, activeCwd) => {
