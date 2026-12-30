@@ -774,7 +774,9 @@ export function autoCommitCode(taskIds: string[], cwd = REPO_ROOT): void {
         splitCli.die(
             `Auto-commit aborted: handoff.md Changes table lists canon's own node_modules link, which canon never commits.\n` +
             lines.join('\n') +
-            `\n  Remove each listed link row from the Changes table, or remove the link from a row that lists other files. Then run again.`,
+            `\n  Remove each listed link row from the Changes table, or remove the link from a row that lists other files. Then run again.\n` +
+            `  If you are removing a link that git already tracks, commit the removal and the task's other changes yourself instead. Keep the row only if the base branch has the link.\n` +
+            `  Then run \`canon task accept ${taskIds.join(' ')} implement\`.`,
         );
     }
 

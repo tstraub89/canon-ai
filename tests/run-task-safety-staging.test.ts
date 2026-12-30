@@ -2656,3 +2656,55 @@ void test('autoCommitCode commits a listed regular file at node_modules', () => 
         assertPorcelainShows(f.activeCwd, '?? packages/x/node_modules');
     });
 });
+
+function checkTrackedLinkRemoval(onBase: boolean): void {
+    withTempDir('run-task-autocommit-link-', dir => {
+        const f = makeAutoCommitLinkFixture(dir, ['src/a.ts', 'node_modules'], false);
+        gitIn(f.activeCwd, 'add', '-f', 'node_modules');
+        gitIn(f.activeCwd, 'commit', '-m', 'track the link');
+        if (onBase) {
+            gitIn(f.activeCwd, 'branch', 'base-with-link');
+            f.save(f.id, state => { state.base_branch = 'base-with-link'; });
+        }
+        f.edit('src/a.ts', 'export const b = 2;\n');
+        gitIn(f.activeCwd, 'rm', '--cached', 'node_modules');
+        assertPorcelainShows(f.activeCwd, 'D  node_modules', '?? node_modules');
+
+        const refused = f.autoCommit();
+        assert.notEqual(refused.status, 0);
+        const tokens = refused.stderr.match(/`(canon task accept [^`]+)`/)?.[1].split(' ');
+        assert.deepEqual(tokens, ['canon', 'task', 'accept', f.id, 'implement'], combinedOutput(refused));
+
+        gitIn(f.activeCwd, 'add', 'src/a.ts');
+        gitIn(f.activeCwd, 'commit', '-m', 'remove the tracked link');
+        const taskUrl = pathToFileURL(path.join(WORKTREE_ROOT, 'src/task/index.ts')).href;
+        const accept = () => runNodeInline(`
+            import { taskCmd } from ${JSON.stringify(taskUrl)};
+            taskCmd(${JSON.stringify(tokens.slice(2))});
+        `, f.env, f.activeCwd);
+        const writeRows = (files: readonly string[]) =>
+            writeImplementEvidenceFixture(f.tasksRoot, f.id, files.map(file => '`' + file + '`'));
+
+        // The wrong row choice must be refused, or the message's row advice is untested.
+        writeRows(onBase ? ['src/a.ts'] : ['src/a.ts', 'node_modules']);
+        const wrongRows = accept();
+        assert.notEqual(wrongRows.status, 0, combinedOutput(wrongRows));
+        assert.match(wrongRows.stderr, /node_modules/);
+
+        writeRows(onBase ? ['src/a.ts', 'node_modules'] : ['src/a.ts']);
+        const accepted = accept();
+        assert.equal(accepted.status, 0, combinedOutput(accepted));
+        const rerun = f.autoCommit();
+        assert.equal(rerun.status, 0, combinedOutput(rerun));
+        assert.match(rerun.stdout, /Auto-commit skipped.*operator-accepted/);
+        assertPorcelainShows(f.activeCwd, '?? node_modules');
+    });
+}
+
+void test('listed-link accept hint: removing a link the base branch has accepts with its row kept', () => {
+    checkTrackedLinkRemoval(true);
+});
+
+void test('listed-link accept hint: removing a link only the task branch has accepts with its row removed', () => {
+    checkTrackedLinkRemoval(false);
+});
