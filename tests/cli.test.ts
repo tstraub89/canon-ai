@@ -1957,7 +1957,7 @@ void test('shared guard matcher covers spaced names, wildcard and regex and skip
     withTempDir(dir => {
         writeGuardScript(dir);
         const command = RECOMMENDED_GUARD_HOOKS.hooks.PreToolUse[0].hooks[0].command;
-        for (const matcher of ['Bash | Edit | Write | MultiEdit', '.*', '^Bash$|^Edit$|^Write$|^MultiEdit$']) {
+        for (const matcher of ['Bash | Edit | Write | MultiEdit', '.*', '^Bash$|^Edit$|^Write$|^MultiEdit$', 'Bash|Edit|Write|Multi.*']) {
             writeSettings(dir, { hooks: { PreToolUse: [{ matcher, hooks: [{ command }] }] } });
             assert.equal(checkGuardHook(dir).status, 'pass', matcher);
         }
@@ -1990,6 +1990,7 @@ void test('doctor displays Codex and Antigravity guard checks only for required 
         const env = { ...process.env, PATH: `${bins}:/usr/bin:/bin`, HOME: dir, AGY_MODEL_LIGHT: 'gemini-helium-medium', AGY_MODEL_STRONG: 'gemini-helium-medium' };
         const run = (provider: string) => runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: provider } });
         const claude = run('claude');
+        assert.match(claude.stdout, /\.claude\/hooks\/canon-guard\.mjs/);
         assert.doesNotMatch(claude.stdout, /\.codex\/hooks\.json|\.agents\/hooks\.json/);
         const codex = run('codex');
         assert.match(codex.stdout, /\.codex\/hooks\.json/);
