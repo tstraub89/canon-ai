@@ -633,6 +633,65 @@ void test('Antigravity malformed and unhandled payloads fail open', () => {
     ]) assert.equal(runAgy(payload, cwd).stdout, '');
 });
 
+void test('AC-15 args.Cwd selects Antigravity command directory relative to payload cwd', async t => {
+    await withCanonRepo(async fixture => {
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const homeEnv = { HOME: fixture.root, USERPROFILE: fixture.root };
+        const denied = (reason: string, cwd: string, env: NodeJS.ProcessEnv = {}) => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json', Cwd: cwd }, fixture.repo), agents, env);
+            assert.deepEqual(Object.keys(result.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(result.parsed?.decision, 'deny');
+            assert.match(String(result.parsed?.reason), new RegExp(reason));
+        };
+        await t.test('relative task directory', () => denied('tasks/foo/status\\.json', 'tasks/foo'));
+        await t.test('absolute task directory', () => denied('tasks/foo/status\\.json', path.join(fixture.repo, 'tasks', 'foo')));
+        await t.test('home-prefixed task directory', () => denied('tasks/foo/status\\.json', '~/repo/tasks/foo', homeEnv));
+        await t.test('args.Cwd overrides task-directory payload cwd', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json', Cwd: fixture.repo }, path.join(fixture.repo, 'tasks', 'foo')), agents);
+            assert.equal(result.stdout, '');
+        });
+        await t.test('bare merge uses task worktree branch', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge', Cwd: fixture.internalWorktree }, fixture.repo), agents);
+            assert.deepEqual(Object.keys(result.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(result.parsed?.decision, 'deny');
+            assert.match(String(result.parsed?.reason), /canon run foo --ship/);
+        });
+        await t.test('missing Cwd uses payload cwd', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json' }, fixture.repo), agents);
+            assert.equal(result.stdout, '');
+        });
+        await t.test('missing Cwd leaves bare merge at payload branch', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge' }, fixture.repo), agents);
+            assert.equal(result.stdout, '');
+        });
+    });
+});
+
+void test('AC-16 args.Cwd falls back safely and payload cwd remains required', async t => {
+    await withCanonRepo(async fixture => {
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        for (const [label, cwd] of [['absent', undefined], ['empty', ''], ['whitespace', '   '], ['number', 123], ['null', null]] as const) {
+            await t.test(`${label} Cwd falls back to payload cwd`, () => {
+                const args: Record<string, unknown> = { CommandLine: 'echo x > tasks/foo/status.json' };
+                if (cwd !== undefined) args.Cwd = cwd;
+                const denied = runAgy(agyPayload('run_command', args, fixture.repo), agents);
+                assert.equal(denied.parsed?.decision, 'deny');
+                assert.match(String(denied.parsed?.reason), /tasks\/foo\/status\.json/);
+                args.CommandLine = 'echo okay';
+                assert.equal(runAgy(agyPayload('run_command', args, fixture.repo), agents).stdout, '');
+            });
+        }
+        for (const [label, payloadCwd] of [['missing', undefined], ['empty', '']] as const) {
+            await t.test(`${label} payload cwd still fails open`, () => {
+                const payload = { hookEventName: 'PreToolUse', ...(payloadCwd === undefined ? {} : { cwd: payloadCwd }), toolCall: { name: 'run_command', args: { CommandLine: 'echo x > status.json', Cwd: path.join(fixture.repo, 'tasks', 'foo') } } };
+                assert.equal(runAgy(payload, agents).stdout, '');
+            });
+        }
+    });
+});
+
 void test('Codex Bash payload preserves Claude deny envelope', () => {
     const result = runGuard({ cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'canon run foo | cat' } });
     assert.equal(result.denied, true);

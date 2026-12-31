@@ -60,9 +60,17 @@ function isAntigravityPayload(payload) {
 function evaluateAntigravity(payload) {
     const { cwd, toolCall } = payload;
     if (typeof cwd !== 'string' || cwd === '' || !isRecord(toolCall.args)) return null;
-    if (toolCall.name === 'run_command') return evaluateShell(toolCall.args.CommandLine, cwd);
+    if (toolCall.name === 'run_command') {
+        return evaluateShell(toolCall.args.CommandLine, resolveCommandCwd(cwd, toolCall.args.Cwd));
+    }
     if (AGY_WRITE_TOOLS.has(toolCall.name)) return evaluateStatusWrite(toolCall.args.Path, cwd);
     return null;
+}
+
+function resolveCommandCwd(cwd, argCwd) {
+    if (typeof argCwd !== 'string' || argCwd.trim() === '') return cwd;
+    const expanded = argCwd.startsWith('~/') ? path.join(os.homedir(), argCwd.slice(2)) : argCwd;
+    return path.resolve(cwd, expanded);
 }
 
 function evaluateShell(command, cwd) {
