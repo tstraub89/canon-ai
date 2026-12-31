@@ -3,7 +3,7 @@
   "title": "Support parallel multi-slot spec-review lenses and synthesis",
   "status": "human_review",
   "created": "2026-12-30",
-  "updated": "2026-12-30",
+  "updated": "2026-12-31",
   "branch": "task/multi-slot-spec-review",
   "base_branch": "main",
   "canon": {

@@ -2,7 +2,7 @@
 
 *(2026-12-30, source: multi-slot-spec-review)*
 
-The foreman's byte budget measured the caller-rendered prompt, but Claude's headless `spec_reviewer` path prepends a completion paragraph (about 204 bytes) after rendering. A prompt measured at the limit launched about 200 bytes over it, and only a test near the boundary exposed the drift. Prevention: when a budget or limit is checked before launch, measure the exact argument the backend receives, including any role-dependent prefix it adds, and pin the measurement to the same function the launch uses. Add a test with a prompt that is under budget before the prefix and over it after. Canonical example: the prompt-argument measurement in `src/orchestrator/phases/spec-review.ts` against `claudeBackend.run` in `src/orchestrator/agents/claude.ts`.
+The foreman's byte budget measured the caller-rendered prompt, but Claude's headless `spec_reviewer` path prepends a completion paragraph (about 204 bytes) after rendering. A prompt measured at the limit launched about 200 bytes over it, and only a test near the boundary exposed the drift. Prevention: when a budget or limit is checked before launch, measure the exact argument the backend receives, including any role-dependent prefix it adds, and pin the measurement to the same function the launch uses. Add a test with a prompt that is under budget before the prefix and over it after. Canonical example: the prompt-argument measurement in `src/orchestrator/phases/spec-review.ts` against `claudeBackend` in `src/orchestrator/agents/claude.ts`.
 
 ---
 
