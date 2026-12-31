@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [3.28.0] — 2026-12-31
+
+### Added
+
+- **Codex and Gemini (`agy`) can run every pipeline role, and any role's backend can be overridden.** Three new presets — `codex`, `agy`, and `agy-codex` — run the full pipeline without Claude (`mixed`, `claude`, and `gemini` are unchanged). An optional `roles` section in `.canon/config.json` overrides the backend for any role and sets `cold_reviewers` (including `[]` for anchored-only code review). Duplicate or unknown backends fail at startup and in `canon doctor`.
+- **Parallel multi-slot spec review.** Set `roles.spec_reviewers` in `.canon/config.json` to an ordered list of backends (such as `["claude", "codex"]`) to run independent read-only spec-review lenses in parallel before `roles.spec_reviewer` synthesizes the verdict. The default `[]` keeps the single-reviewer flow. With `-I`, lenses run headless first and the interactive session opens with their findings.
+- **Skills live in `.agents/skills/` and work across coding agents.** Codex, Antigravity, and other agents now discover canon's skills directly, while Claude Code continues to work through a synced `.claude/skills/` copy. Skills no longer rely on Claude-only syntax, and `/canon-spec-review` runs outside Claude Code using read-only subagents or sequential passes. Run `canon upgrade` to install `.agents/skills/` and the updated scaffolds.
+- **Guard hook support for Antigravity and Codex CLI.** Register the guard hook in your project's Antigravity or Codex hooks file to block direct `tasks/<id>/status.json` writes, piped `canon run`/`canon watch` polling, and `gh pr merge` on task branches. Codex CLI covers its shell tool only (`apply_patch` is not yet covered) and requires approval via `/hooks`; Antigravity file-edit coverage is not yet verified live. `canon doctor` checks for these registrations when `codex` or `agy` is in use and prints copyable snippets without editing your config.
+- **`canon run --dry-run` shows configured review lenses.** Indented lens lines appear beneath `spec_review` (when `roles.spec_reviewers` is non-empty) and `code_review` (the anchored lens plus each configured cold lens), showing each lens's backend, model, and effort without spawning an agent.
+
+### Changed
+
+- **Code-review lenses run from canon instead of Claude sub-agents, read-only where supported.** The anchored and cold lenses run in parallel and feed a synthesis-only foreman; under `--interactive`, only the foreman opens interactively while lenses stay headless. Claude lenses cannot call edit tools, Codex lenses run in a read-only sandbox, and Gemini (`agy`) lenses remain read-only by prompt. A malformed anchored or cold-Claude lens return is retried once and then parks `code_review` before the foreman runs. The retired `code-review-anchored` and `code-review-cold` agent files are no longer installed; existing copies in your repo are unused and can be deleted.
+- **`canon init` and `canon doctor` are operator-agnostic.** `canon init` points to `.agents/skills/canon-init/SKILL.md` instead of telling you to open Claude Code. `canon doctor` checks `.agents/skills/`, runs Claude settings checks only when Claude Code is in use, and warns if a standalone `CLAUDE.md` omits the canon nudge even when `AGENTS.md` includes it (add the nudge or put `@AGENTS.md` on the first line).
+- **Crashed or unresumable code-review runs stop cleanly for a fresh retry.** A non-zero reviewer exit or an unresumable reviewer session now parks `code_review` and clears the saved reviewer session so re-running `canon run <id>` starts a fresh review round instead of reusing a stale verdict or a context-free session. Pinned review rounds also refuse to publish if `HEAD` moved. Failed `agy` runs now show the tool's own error text, and Codex usage-limit stops now also cover spec, plan, QA, and code-review synthesis.
+
+### Fixed
+
+- **`canon doctor` honors `CODEX_HOME` for Codex config checks.** When `CODEX_HOME` is non-empty, the Codex project-trust and Linux sandbox-network checks read `$CODEX_HOME/config.toml` and name that path in warnings instead of hard-coding `~/.codex/config.toml`.
+- **Spec review checks the override folder when `CANON_TASKS_DIR_OVERRIDE` is set.** The unfilled-template check now reads the same task folder spec review writes to, preventing completed reviews from resetting to pending or stale checkout files from masking unfilled templates.
+
 ## [3.27.0] — 2026-12-29
 
 ### Added
