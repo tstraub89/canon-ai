@@ -9729,7 +9729,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
         reason: `${subject}${detail} Re-run when Codex is available \u2014 the code_review phase has not advanced.`
       });
     }
-    info(`\u2192 ${coldLensLabel(id)} review (${taskIds.join(", ")}): ${Math.round(review.durationMs / 1e3)}s`);
+    info(`${coldLensLabel(id)} review (${taskIds.join(", ")}): ${Math.round(review.durationMs / 1e3)}s`);
     return review.findings;
   };
   const settled = await Promise.allSettled([
@@ -15021,7 +15021,7 @@ function checkDeps(taskIds, skipAgentDeps = false) {
   }
   ghAvailable = isCommandAvailable("gh");
   if (!skipAgentDeps) {
-    info(ghAvailable ? "gh CLI found \u2014 draft PR creation is available." : "gh CLI not found \u2014 PR creation will be unavailable. Push still works.");
+    info(ghAvailable ? "gh CLI found \u2014 draft PR creation is available." : "gh CLI not found \u2014 canon run requires gh for --pr, --push, and --full-send; --ship needs gh for PR lookup and merge.");
   }
   for (const taskId of taskIds) {
     validateTaskId(taskId);

@@ -305,7 +305,7 @@ To register it, merge this block into the existing `hooks` key in `.claude/setti
 
 #### Codex CLI
 
-Merge this block into the project-scoped `<project>/.codex/hooks.json` `hooks` key. Codex requires approval of new or changed hooks through `/hooks`; inline `[hooks]` in `<project>/.codex/config.toml` is not checked here.
+Merge this block into the root of the project-scoped `<project>/.codex/hooks.json` (or merge its `PreToolUse` entry into an existing `hooks` key). Codex requires approval of new or changed hooks through `/hooks`; inline `[hooks]` in `<project>/.codex/config.toml` is not checked here.
 
 ```json
 {

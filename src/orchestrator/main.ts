@@ -5003,7 +5003,7 @@ function checkDeps(taskIds: string[], skipAgentDeps = false): void {
     if (!skipAgentDeps) {
         splitCli.info(ghAvailable
             ? 'gh CLI found — draft PR creation is available.'
-            : 'gh CLI not found — PR creation will be unavailable. Push still works.');
+            : 'gh CLI not found — canon run requires gh for --pr, --push, and --full-send; --ship needs gh for PR lookup and merge.');
     }
 
     for (const taskId of taskIds) {
