@@ -102,6 +102,7 @@ Supporting modules consumed by `src/orchestrator/main.ts` and the phase handlers
 
 Prompt-template content notes:
 - `src/orchestrator/prompts/templates/qa.md` renders the resolved config’s Docs Freshness list and carries two-checkpoint Docs freshness guidance inline.
+- `src/orchestrator/prompts/templates/spec-review-lens.md` and `src/orchestrator/prompts/templates/spec-review-foreman.md` drive optional multi-slot `spec_review` lenses and foreman synthesis when `roles.spec_reviewers` is non-empty.
 
 ## Task Lifecycle Artifacts
 
@@ -169,6 +170,7 @@ These must stay current — the pipeline reads the protected `docs/*` corpus at 
 | Ship and telemetry fold tests | `tests/run-task-ship-*.test.ts` | Shared setup in `tests/run-task-ship-helpers.ts` |
 | Guard hook tests | `tests/canon-guard.test.ts` | PreToolUse deny rules |
 | Docs-freshness tests | `tests/docs-freshness.test.ts` | Protected-set resolution and glob matching |
+| Multi-slot spec review tests | `tests/run-task-spec-review.test.ts` | Lens validator, parallel lens dispatch, failure/counter restore, foreman synthesis and byte-budget fallback |
 | Completion golden | `tests/completion.golden.json` | Regenerate when CLI declarations change |
 
 Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test files import orchestrator modules directly from `src/orchestrator/`.
@@ -184,13 +186,13 @@ Run via `npm test` (uses node `--test` runner with `tsx` import hook). Test file
 | Docs-refs PR gate | `.github/workflows/docs-refs-check.yml` | Runs `npm run docs-refs-check` on docs/task PRs that the `ci.yml` push filter skips |
 | Build config | `tsup.config.ts` | Entries `cli/index` and `orchestrator/run-task`; bundles prompt `.md` files as text |
 | Committed build output | `dist/` | Must match `npm run build`; CI diffs it |
-| Review lens agents | `.claude/agents/*.md` | Holds only the spec-review lens; the `code_review` anchored and cold lens charters are orchestrator-run prompt templates in `src/orchestrator/prompts/templates/` |
+| Review lens agents | `.claude/agents/*.md` | Holds only the interactive `spec-review-lens` agent used by `/canon-spec-review`; orchestrator-run `code_review` and multi-slot `spec_review` lens/foreman templates live in `src/orchestrator/prompts/templates/` (`code-review-{anchored,cold,foreman}.md`, `spec-review-{lens,foreman}.md`) |
 | Skills | `.agents/skills/*/SKILL.md` | Canonical source for `CANON_OWNED` skills; `.claude/skills/canon-*` is a derived mirror. The canon-ai-local `docs-audit` lives only in `.claude/skills/` |
 | oxlint config | `.oxlintrc.json` | The former ESLint `recommendedTypeChecked` rule set (type-aware via `oxlint-tsgolint`), plus oxlint's `correctness` category |
 | TypeScript config (strict, ES2022, NoEmit) | `tsconfig.json` | `src/`, `tests/`, and the remaining `scripts/**/*.d.ts` tooling declaration |
 | Claude permissions, SessionStart and PreToolUse guard registration | `.claude/settings.json` | Auto-shows in-progress tasks at session start; guard registration is opt-in |
 | Claude Code guard hook | `.claude/hooks/canon-guard.mjs` | PreToolUse deny for `status.json` writes, piped `canon run` / `canon watch` and run-log polling, and every `gh pr merge` of a task PR (any strategy); registration snippet `RECOMMENDED_GUARD_HOOKS` in `src/cli/commands/doctor.ts` |
-| Codex sandbox baseline | `src/orchestrator/agents/codex.ts` | Workspace-write sandbox applies to fresh and resumed exec; cold review (`codex exec review`) has no sandbox override |
+| Codex sandbox baseline | `src/orchestrator/agents/codex.ts` | Workspace-write sandbox applies to fresh and resumed exec; cold review (`codex exec review`) and `headlessMode: 'lens'` calls pass `read-only` sandbox |
 | Custom canon hooks (placeholder) | `.canon/hooks/README.md` | |
 | Git ignores | `.gitignore` | |
 | Canon-block stripper | `tools/strip-canon-block.mjs` | canon-ai-local helper that removes the `canon:start/end` block from root CLAUDE.md/AGENTS.md; `tests/strip-canon-block.test.ts` |
