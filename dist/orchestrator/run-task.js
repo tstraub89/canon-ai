@@ -12411,14 +12411,25 @@ function printDryRunPlan(state) {
   }
   console.log("Planned phases:");
   const currentIdx = PHASE_ORDER2.indexOf(currentPhase);
+  const roles = rolesForTasks(taskIds);
+  const printLens = (kind, backend, phase) => {
+    const cfg = backend.resolveConfig(phase, tasks);
+    console.log(`    \u2022 ${kind} lens: ${backend.displayName} / ${cfg.model} / ${cfg.effort}`);
+  };
   for (const phase of PHASE_ORDER2.slice(currentIdx)) {
     if (phase === "human_review") continue;
     if (phase === "spec_review" && state.tier === "fast") continue;
     const role = phasePrimaryRole(phase);
     if (role) {
-      const backend = agentBackendFor(role, rolesForTasks(taskIds));
+      const backend = agentBackendFor(role, roles);
       const cfg = backend.resolveConfig(phase, tasks);
       console.log(`  - ${phase}: ${backend.displayName} / ${cfg.model} / ${cfg.effort}`);
+      if (phase === "spec_review") {
+        for (const id of roles.spec_reviewers) printLens("spec", agentBackendById(id), phase);
+      } else if (phase === "code_review") {
+        printLens("anchored", backend, phase);
+        for (const id of roles.cold_reviewers) printLens("cold", agentBackendById(id), phase);
+      }
     }
   }
   console.log("  - human_review: no LLM");

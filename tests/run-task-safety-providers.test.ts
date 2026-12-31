@@ -325,6 +325,67 @@ void test('Claude dry run resolves all phase configs without requiring Codex', (
     });
 });
 
+// L non-delicate: the Codex model differs between spec_review and code_review, so a wrong-phase lookup fails.
+const DRY_RUN_LENS_CONFIG = {
+    spec_review: { codex: 'gpt-6-luna / high', claude: 'opus / medium' },
+    code_review: { codex: 'gpt-6.2-sol / high', claude: 'opus / medium' },
+};
+
+const DRY_RUN_LENS_CASES = [
+    {
+        name: 'populated lenses print in configured order',
+        roles: { spec_reviewers: ['codex', 'claude'], cold_reviewers: ['codex', 'claude'] },
+        specLenses: ['spec lens: Codex', 'spec lens: Claude'],
+        codeLenses: ['anchored lens: Claude', 'cold lens: Codex', 'cold lens: Claude'],
+    },
+    {
+        name: 'empty spec_reviewers prints no spec lens',
+        roles: { spec_reviewers: [], cold_reviewers: ['claude'] },
+        specLenses: [],
+        codeLenses: ['anchored lens: Claude', 'cold lens: Claude'],
+    },
+    {
+        name: 'empty cold_reviewers prints only the anchored lens',
+        roles: { spec_reviewers: [], cold_reviewers: [] },
+        specLenses: [],
+        codeLenses: ['anchored lens: Claude'],
+    },
+];
+
+for (const { name, roles, specLenses, codeLenses } of DRY_RUN_LENS_CASES) {
+    void test(`dry run: ${name}`, () => {
+        withTempDir('dry-run-lens-', dir => {
+            const { localDir } = makeGitFixture(dir);
+            const tasksRoot = writeReviewLoopFixture(localDir, 'dry', 'spec_review', 0);
+            const status = JSON.parse(fs.readFileSync(path.join(tasksRoot, 'dry/status.json'), 'utf8')) as StatusJson;
+            status.provider = 'claude'; status.task_size = 'L'; status.delicate = false;
+            writeTaskStatus(tasksRoot, 'dry', status);
+            fs.mkdirSync(path.join(localDir, '.canon'), { recursive: true });
+            fs.writeFileSync(path.join(localDir, '.canon/config.json'), JSON.stringify({ roles }));
+            const bins = path.join(dir, 'bin'); fs.mkdirSync(bins); setupInvocationLoggingCliTools(bins);
+            // Ambient model/effort overrides would change the literals asserted below.
+            const clean = Object.fromEntries(Object.keys(process.env)
+                .filter(key => /^(CLAUDE|CODEX)_(MODEL|EFFORT)/.test(key)).map(key => [key, undefined]));
+            const result = runReviewLoopMain(localDir, tasksRoot, bins, 'dry', 3, ['--dry-run'], clean);
+            assert.equal(result.status, 0, combinedOutput(result));
+            const lines = result.stdout.split('\n');
+            // Returns the lens sub-lines printed directly beneath a phase line.
+            const under = (phase: string): string[] => {
+                const start = lines.findIndex(line => line.startsWith(`  - ${phase}: `));
+                assert.notEqual(start, -1, result.stdout);
+                const rest = lines.slice(start + 1);
+                return rest.slice(0, rest.findIndex(line => line.startsWith('  - ')));
+            };
+            const expected = (lens: string, phase: 'spec_review' | 'code_review'): string =>
+                `    • ${lens} / ${DRY_RUN_LENS_CONFIG[phase][lens.endsWith('Codex') ? 'codex' : 'claude']}`;
+            assert.deepEqual(under('spec_review'), specLenses.map(lens => expected(lens, 'spec_review')));
+            assert.deepEqual(under('code_review'), codeLenses.map(lens => expected(lens, 'code_review')));
+            assert.equal(lines.filter(line => line.includes(' lens: ')).length, specLenses.length + codeLenses.length);
+            assert.equal(fs.existsSync(path.join(localDir, 'agent-invocations.log')), false);
+        });
+    });
+}
+
 void test('Claude spec re-review keeps the revised-spec preamble after changes requested', () => {
     withTempDir('provider-rereview-', dir => {
         const fixture = prepareReviewEntryMainFixture(dir, 'rereview', true, false);
