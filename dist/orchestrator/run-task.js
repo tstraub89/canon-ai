@@ -8090,7 +8090,7 @@ function promptColdReviewAgy(range) {
 }
 function promptAnchoredReview(state, input) {
   const { tasks } = state;
-  const { isRound1, roundN, maxIter } = resolveCodeReviewRound(tasks);
+  const { isRound1, roundN } = resolveCodeReviewRound(tasks);
   const taskPaths = tasks.map(({ taskId }) => {
     const dir = `tasks/${taskId}`;
     const prior = isRound1 ? "" : `, \`${dir}/review.md\``;
@@ -8101,8 +8101,8 @@ function promptAnchoredReview(state, input) {
   return render3("code-review-anchored.md", {
     isRound1,
     roundN,
-    priorIteration: maxIter,
-    iteration: maxIter + 1,
+    priorIteration: roundN,
+    iteration: roundN,
     taskPaths,
     scopeWord: isDelta ? "Delta" : "Full",
     scopeBase: input.scope.base,
@@ -8134,7 +8134,7 @@ function promptCodeReview(state, baseBranch, scopedDiff = null, coldLenses = nul
   const isDeltaScope = scopeInfo?.scope === "delta";
   const effectiveScopedDiff = isDeltaScope ? null : scopedDiff;
   const hasDiff = effectiveScopedDiff !== null;
-  const priorIteration = maxIter;
+  const priorIteration = roundN;
   const diffView = hasDiff ? {
     hasDiff,
     baseBranch: resolvedBaseBranch,
@@ -9729,7 +9729,7 @@ Add them to the affected task spec's ### Affected Files table in the active chec
         reason: `${subject}${detail} Re-run when Codex is available \u2014 the code_review phase has not advanced.`
       });
     }
-    info(`\u2192 ${coldLensLabel(id)} review (${taskIds.join(", ")}): ${Math.round(review.durationMs / 1e3)}s`);
+    info(`${coldLensLabel(id)} review (${taskIds.join(", ")}): ${Math.round(review.durationMs / 1e3)}s`);
     return review.findings;
   };
   const settled = await Promise.allSettled([
@@ -15021,7 +15021,7 @@ function checkDeps(taskIds, skipAgentDeps = false) {
   }
   ghAvailable = isCommandAvailable("gh");
   if (!skipAgentDeps) {
-    info(ghAvailable ? "gh CLI found \u2014 draft PR creation is available." : "gh CLI not found \u2014 PR creation will be unavailable. Push still works.");
+    info(ghAvailable ? "gh CLI found \u2014 draft PR creation is available." : "gh CLI not found \u2014 canon run requires gh for --pr, --push, and --full-send; --ship needs gh for PR lookup and merge.");
   }
   for (const taskId of taskIds) {
     validateTaskId(taskId);

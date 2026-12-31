@@ -9,8 +9,6 @@ effort: medium
 
 Use this skill to drive an independent second-model review of below-pipeline work. It is for correctness and quality bugs in inline edits and trivial fixes that are too small for a canon task.
 
-The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role and set ordered lists of cold code reviewers and optional multi-slot spec reviewers. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
-
 ## When to use
 
 - Non-trivial inline edits

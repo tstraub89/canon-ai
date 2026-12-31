@@ -7,20 +7,20 @@ For interactive operator sessions (any coding agent). Headless pipeline sessions
 - Ask before committing or otherwise changing git state outside the orchestrator-owned pipeline flow.
 - Default to the smallest model and lowest reasoning effort suitable for the task.
 - Do not intervene in full-tier `spec_review` auto-revision unless the orchestrator blocks, the human redirects, or the review surfaces a true escalation.
-- Never self-review inline work; use `/canon-inline-review` or `codex review` before committing below-pipeline changes.
+- Never self-review inline work; use `/canon-inline-review` or `codex exec review` (or another fresh-context session when Codex is unavailable) before committing below-pipeline changes.
 
 ## Roles
 
 | Agent | Primary Role | Writes | Reviews |
 |---|---|---|---|
-| Configured author | Architect and planner | Specs and plans | Code |
+| Configured author | Architect and planner | Specs and plans | — (code review belongs to Configured reviewer) |
 | Configured spec reviewer | Independent spec review | Spec review findings and verdict | Specs |
-| Configured implementer | Implementation | Code and handoffs | Specs |
+| Configured implementer | Implementation | Code and handoffs | — (spec review belongs to Configured spec reviewer) |
 | Configured reviewer | Anchored review and synthesis | Code review findings and verdict | Implementation |
 | Configured QA | Completion and human test plan | QA summaries | Implementation |
 | Human | Product owner and final arbiter | Product decisions and priorities | Specs, previews and test plans |
 
-`mixed` uses Claude and Codex. `gemini` uses Claude and Gemini. `claude`, `codex` and `agy` use one backend. `agy-codex` uses Gemini for author, reviewer and QA, with Codex for spec review, implementation and the cold lens. The main checkout's .canon/config.json `roles` section can override any role, including the cold lens list. [Provider Selection](pipeline-orchestrator.md#provider-selection)
+`mixed` uses Claude and Codex. `gemini` uses Claude and Gemini. `claude`, `codex` and `agy` use one backend. `agy-codex` uses Gemini for author, reviewer and QA, with Codex for spec review, implementation and the cold lens. The main checkout's `.canon/config.json` `roles` section can override any role, including `cold_reviewers` and `spec_reviewers`. [Provider Selection](pipeline-orchestrator.md#provider-selection)
 
 ## Shared Norms
 

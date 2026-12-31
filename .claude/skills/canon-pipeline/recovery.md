@@ -64,7 +64,7 @@ MAX_REVIEW_LOOPS=6 canon run <task-id>
 
 `reset-spec-review` marks `spec` done — accepting the current spec as-is — archives the existing review file as `*-prior-<N>.md` (so the next pass doesn't re-emit the same complaints), resets the review phase to pending, clears verdict and iteration counter, drops the author and any Claude reviewer session IDs, retains Codex and agy reviewer IDs, and re-arms the spec gate unless the task is full-send (the gate disarms itself when it halts, so without this a reset after a halt would run straight through). The next run re-reviews without another spec revision; raise the cap instead when the deferred spec revision should run before review.
 
-`reset-code-review` similarly marks `implement` done, accepting the current implementation as-is, archives the prior review, clears the loop-local counters and verdict, and starts a fresh code review without another implementation pass. Raise the cap instead when the deferred implementation pass should run before review.
+`reset-code-review` similarly marks `implement` done, accepting the current implementation as-is, archives the prior review and re-scaffolds `review.md`, clears the loop-local counters (`iterations`, `iterations_current_loop`, `preflight_rejections_current_loop`) and verdict, drops the reviewer session, and starts a fresh code review without another implementation pass. Raise the cap instead when the deferred implementation pass should run before review.
 
 **Path C — spec change after a `code_review` loop-cap block:** implementation has begun, so reroute is admitted. Append the next `## Amendment` (round 1) or `## Amendment Round N` (round 2+) section to `tasks/<id>/spec.md` in the active task directory, then run:
 ```bash

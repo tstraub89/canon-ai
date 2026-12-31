@@ -673,7 +673,7 @@ void test('anchored prompts read task files by path, with delta and carry instru
     const later = anchoredPrompt(codeReviewRoundNState, true, { scope: 'delta', base: 'prior', reason: 'delta', deltaDiff: null });
     assert.match(later, /Round 2.*review scope: Delta/i);
     assert.ok(later.includes(`tasks/${TASK_ID}/review.md`));
-    assert.match(later, /Read the Iteration 1 section.*red-first evidence across the whole handoff.*latest filled Self-Check row/);
+    assert.match(later, /Read the Iteration 2 section.*red-first evidence across the whole handoff.*latest filled Self-Check row/);
     assert.match(later, /Retrieve the full task diff with `git diff main\.\.\.HEAD`/);
     assert.doesNotMatch(later, /inline full patch/);
     assert.match(later, /Run Stage 2 this round even if Stage 1 fails.*product-code `file:line`/);
@@ -1095,7 +1095,7 @@ void test('promptCodeReview inlines the three lens returns verbatim', () => {
 
 void test('promptCodeReview_roundN', () => {
     const actual = normalize(promptCodeReview(codeReviewRoundNState, 'main', null, reviewLenses('No findings.'), null, [], null, false, ANCHORED_LENS_RETURN));
-    assert.match(actual, /read `tasks\/test-pf-001\/spec\.md`, the prior rounds in `tasks\/test-pf-001\/review\.md`, and the Iteration 1 section of `tasks\/test-pf-001\/handoff\.md`/);
+    assert.match(actual, /read `tasks\/test-pf-001\/spec\.md`, the prior rounds in `tasks\/test-pf-001\/review\.md`, and the Iteration 2 section of `tasks\/test-pf-001\/handoff\.md`/);
     recordOrAssert('promptCodeReview_roundN', actual);
 });
 

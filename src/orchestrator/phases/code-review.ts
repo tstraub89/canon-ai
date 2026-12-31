@@ -664,7 +664,7 @@ export async function runCodeReviewPhase(
                 reason: `${subject}${detail} Re-run when Codex is available — the code_review phase has not advanced.`,
             });
         }
-        info(`→ ${coldLensLabel(id)} review (${taskIds.join(', ')}): ${Math.round(review.durationMs / 1000)}s`);
+        info(`${coldLensLabel(id)} review (${taskIds.join(', ')}): ${Math.round(review.durationMs / 1000)}s`);
         return review.findings;
     };
 

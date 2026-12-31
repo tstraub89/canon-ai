@@ -101,7 +101,7 @@ an administrative block (pre-flight rejection, halt note, audit stamp) headed
 breaks routing. Administrative appends use a non-Round heading (e.g.
 `## Pre-Flight Rejection (round N)`) and omit the verdict checkbox entirely.
 
-## Round N — verifying iteration N-1's response to round N-1
+## Round N — verifying iteration N's response to round N-1
 
 **Scope:** Full | Delta — base `<baseBranch or prevSHA>` — reason: <trigger reason, or "delta">
 
