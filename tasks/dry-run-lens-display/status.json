@@ -8,8 +8,8 @@
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "ce319d6fe7312fa54b4f2ce91ed4b8d0b7444e47",
-    "orchestrator_commit": "ce319d6fe7312fa54b4f2ce91ed4b8d0b7444e47",
+    "upstream_commit": "d980fd62e6fd537b7250cc96c77f384c1ea653d1",
+    "orchestrator_commit": "d980fd62e6fd537b7250cc96c77f384c1ea653d1",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.358 (Claude Code)"
