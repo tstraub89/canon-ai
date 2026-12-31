@@ -24,7 +24,7 @@ import * as splitWorktree from './worktree.js';
 import * as splitPolicy from './policy.js';
 import * as splitValidation from './validation.js';
 import { INSTALL_HINTS } from '../cli/deps.js';
-import { agentBackendFor, type AgentRunResult } from './agents/backend.js';
+import { agentBackendById, agentBackendFor, type AgentRunResult } from './agents/backend.js';
 import { promptArtifactFixup } from './prompts/index.js';
 import { refreshCanonSnapshotsAtPaths } from './canon-snapshot.js';
 import { detachAndExit, readCanonPid, removeCanonPid, shouldAutoDetach } from './detach.js';
@@ -1779,14 +1779,25 @@ function printDryRunPlan(state: PipelineState): void {
 
     console.log('Planned phases:');
     const currentIdx = PHASE_ORDER.indexOf(currentPhase);
+    const roles = rolesForTasks(taskIds);
+    const printLens = (kind: string, backend: ReturnType<typeof agentBackendById>, phase: splitTypes.Phase): void => {
+        const cfg = backend.resolveConfig(phase, tasks);
+        console.log(`    • ${kind} lens: ${backend.displayName} / ${cfg.model} / ${cfg.effort}`);
+    };
     for (const phase of PHASE_ORDER.slice(currentIdx)) {
         if (phase === 'human_review') continue;
         if (phase === 'spec_review' && state.tier === 'fast') continue;
         const role = splitPolicy.phasePrimaryRole(phase);
         if (role) {
-            const backend = agentBackendFor(role, rolesForTasks(taskIds));
+            const backend = agentBackendFor(role, roles);
             const cfg = backend.resolveConfig(phase, tasks);
             console.log(`  - ${phase}: ${backend.displayName} / ${cfg.model} / ${cfg.effort}`);
+            if (phase === 'spec_review') {
+                for (const id of roles.spec_reviewers) printLens('spec', agentBackendById(id), phase);
+            } else if (phase === 'code_review') {
+                printLens('anchored', backend, phase);
+                for (const id of roles.cold_reviewers) printLens('cold', agentBackendById(id), phase);
+            }
         }
     }
     console.log('  - human_review: no LLM');

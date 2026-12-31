@@ -6,16 +6,11 @@
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
+| `src/orchestrator/main.ts` | `printDryRunPlan` prints `spec lens` lines under `spec_review` and `anchored lens` / `cold lens` lines under `code_review`; imports `agentBackendById`. |
+| `tests/run-task-safety-providers.test.ts` | Three `--dry-run` cases: populated lenses, empty `spec_reviewers`, empty `cold_reviewers`. |
+| `dist/orchestrator/run-task.js` | Rebuilt with `npm run build`. |
 
 ## Canon Governance
 
@@ -34,124 +29,85 @@ Each CLI version row applies when that tool holds any role for the task. Gemini 
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+Lens lines resolve through the same `agentBackendById(...).resolveConfig(phase, tasks)` lookup that live dispatch uses. Primary phase lines are unchanged. Roles are resolved once before the loop.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| A local `printLens` helper replaces the plan's three inline print blocks. | One place defines the line format. | None |
+| The test fixture is size L, non-delicate, rather than the fixture default. | At size L the Codex `spec_review` and `code_review` models differ, so a lookup of the wrong phase cell fails. | None |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | Primary `console.log` line is unchanged; the existing Claude dry-run test passes; new cases assert no agent invocation log. |
+| AC-2 | Met | Populated and empty `spec_reviewers` cases. |
+| AC-3 | Met | Populated and empty `cold_reviewers` cases. |
+| AC-4 | Met | Exact lines and order asserted per phase, plus the total lens-line count. |
+| AC-5 | Met | See Validation Outcomes. The rebuilt bundle is uncommitted until the orchestrator commits it, so the diff against `HEAD` cannot be clean yet (spec-review nit); a second build produced an identical file hash. |
 
 ## Edge Cases Considered
 
-- ...
+- Fast tier: `spec_review` is skipped before any lens line is printed (existing `continue`; no dedicated test).
+- Bundles: lens cells resolve from the whole task list, as the primary lines do (no dedicated test).
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- None blocking.
+- Docs deferred by the spec (§Non-Goals, §Docs Impact), for QA: `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md`, `.agents/skills/canon-pipeline/SKILL.md` and its `.claude/skills/canon-pipeline/SKILL.md` mirror.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| _(none — no red-first ACs)_ | | | | |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | Three `dry run:` cases in `tests/run-task-safety-providers.test.ts` use `deepEqual` on the lines directly beneath `spec_review` and `code_review`. With `src/orchestrator/main.ts` restored to `d980fd6`, all three failed with an actual value of `[]` against the expected lens lines; with the change, all pass. |
+| Restatement sweep | Searched `dry` in `README.md`, `docs/pipeline-orchestrator.md`, `docs/architecture.md`, `.agents/skills/canon-pipeline/SKILL.md`, `src/orchestrator/cli.ts`. The help text in `src/orchestrator/cli.ts`, the flag table in `docs/pipeline-orchestrator.md` and the `README.md` descriptions remain true. The note in `.agents/skills/canon-pipeline/SKILL.md` stays accurate about which cell each lens resolves but does not say the lines are printed; deferred to QA (see Blockers). |
+| Sibling parity | Compared live dispatch in `src/orchestrator/phases/spec-review.ts` (lenses from `roles.spec_reviewers`) and `src/orchestrator/phases/code-review.ts` (cold lenses from `roles.cold_reviewers`): the preview reads the same lists. `--ship --dry-run` is a separate path that runs no agent, so it gets no lens lines. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run lint` | Pass | |
+| `npm run type-check` | Pass | |
+| `npm test` | Fail – unrelated | In this worktree: 2863 pass, 5 fail, 1 skip. Failures: four `init` / `Gemini dispatches` cases in `tests/agent-backend.test.ts` and `fast-tier spec review keeps the gate when a bundle mixes full-send and normal tasks` in `tests/run-task-safety-worktrees-pr.test.ts`. The main checkout's `.canon/config.json` has an uncommitted `roles` override that a linked worktree reads. Repro: run those cases here (fail), then in a standalone copy of the repository (pass). The full suite in a standalone copy holding this task's changes: 2868 pass, 0 fail, 1 skip. |
+| `npm run build` | Pass | Second build gave the same bundle hash. |
+| `npm run docs-refs-check` | Pass | |
 
 ## Ready for Review
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
+- [x] All spec ACs met (see AC Coverage table above)
+- [x] All applicable validation checks pass (no failures other than the unrelated ones noted above)
+- [x] All deviations from plan documented with rationale
 
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
+## Iteration 2 — addressing review round 1
 
 ### Changes
 
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
 | File | What Changed |
 |---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
+| `tasks/dry-run-lens-display/handoff.md` | Corrected the `Sibling parity` evidence. No source, test or bundle change. |
 
 ### Findings addressed
 
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
-
-### AC deltas (if any)
-
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
+- _correctness bug:_ "`Sibling parity` row wrongly says `--ship --dry-run` gets no lens lines" → confirmed and corrected in the Self-Check below. `src/orchestrator/main.ts` routes any `--dry-run`, with or without `--ship`, through `printDryRunPlan` and exits before the ship branch.
 
 ### Self-Check
 
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
 | Check | Evidence |
 |---|---|
+| Sibling parity | Compared live dispatch in `src/orchestrator/phases/spec-review.ts` (lenses from `roles.spec_reviewers`) and `src/orchestrator/phases/code-review.ts` (cold lenses from `roles.cold_reviewers`): the preview reads the same lists. `--ship --dry-run` goes through the same `printDryRunPlan` as `--dry-run` and does print lens lines; a probe on a fixture task at `spec_review` printed the anchored and cold lens lines, exited 0 and spawned no agent. Only `--ship` without `--dry-run` takes the separate ship path, which prints no plan. |
 
 ### Re-run validation (only checks that re-ran)
 
 | Check | Result | Notes |
 |---|---|---|
-| `<lint>` | Pass | |
--->
+| `npm run docs-refs-check` | Pass | Only this check covers an artifact-only edit. |
