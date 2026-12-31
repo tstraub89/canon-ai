@@ -1,7 +1,7 @@
 {
   "id": "multi-slot-spec-review",
   "title": "Support parallel multi-slot spec-review lenses and synthesis",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-30",
   "updated": "2026-12-31",
   "branch": "task/multi-slot-spec-review",
@@ -61,7 +61,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
