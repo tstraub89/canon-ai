@@ -332,3 +332,13 @@ void test('role config validates backend keys and preserves ordered or empty col
         if (!parsed.ok) assert.match(parsed.message, expected);
     }
 });
+
+void test('spec reviewer lists validate and preserve order', () => {
+    assert.deepEqual(parseRolesSection('{"roles":{"spec_reviewers":[]}}'), { ok: true, section: { spec_reviewers: [] }, unknownKeys: [] });
+    assert.deepEqual(parseRolesSection('{"roles":{"spec_reviewers":["agy","codex"]}}'), { ok: true, section: { spec_reviewers: ['agy', 'codex'] }, unknownKeys: [] });
+    for (const input of ['"codex"', '[42]', '["agy","agy"]']) {
+        const result = parseRolesSection(`{"roles":{"spec_reviewers":${input}}}`);
+        assert.equal(result.ok, false);
+        if (!result.ok) assert.match(result.message, /roles\.spec_reviewers.*claude, codex, agy/);
+    }
+});

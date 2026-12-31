@@ -30,6 +30,7 @@ import {
     promptSpec,
     promptSpecRevision,
     promptSpecReview,
+    promptSpecReviewLens, promptSpecReviewForeman,
 } from '../src/orchestrator/prompts/index.js';
 import { ANCHORED_LENS_RETURN, COLD_CLAUDE_LENS_RETURN } from './run-task-safety-helpers.js';
 import { CODE_REVIEW_PROMPT_BYTE_BUDGET } from '../src/orchestrator/phases/code-review.js';
@@ -1863,7 +1864,7 @@ void test('spec review names the effective holders at each review boundary', () 
     for (const [provider, display] of [['claude', 'Claude'], ['codex', 'Codex']] as const) {
         assert.equal(rule({ ...baseState, provider }), `**Cross-review rule**: Separate ${display} sessions write specs, review specs, implement code and review code. ${independent}`);
     }
-    const roles = { author: 'agy', spec_reviewer: 'agy', implementer: 'codex', reviewer: 'codex', qa: 'agy', cold_reviewers: [] } as const;
+    const roles = { author: 'agy', spec_reviewer: 'agy', implementer: 'codex', reviewer: 'codex', qa: 'agy', spec_reviewers: [], cold_reviewers: [] } as const;
     assert.equal(rule({ ...baseState, roles }), `${prefix} Separate Gemini sessions write specs and review specs. Separate Codex sessions implement code and review code. ${independent}`);
     assert.equal(rule({ ...baseState, roles: { ...roles, author: 'claude', spec_reviewer: 'codex', implementer: 'agy', reviewer: 'agy' } }),
         `${prefix} Claude writes specs → Codex reviews specs. Separate Gemini sessions implement code and review code. ${independent}`);
@@ -1884,4 +1885,80 @@ void test('split role startup follows the active reviewer or implementer', async
             }
         }
     }
+});
+
+void test('multi-slot spec prompts preserve review framing and ordered evidence', async () => {
+    const { roleConfigFor } = await import('../src/orchestrator/policy.js');
+    const roles = { ...roleConfigFor('mixed'), spec_reviewers: ['claude', 'codex'] as const };
+    const state = { ...baseState, roles };
+    const opts = { isReroute: false, fullSendActive: false };
+    const lens = promptSpecReviewLens(state, { ...opts, backend: 'claude' });
+    assert.match(lens, /spec-Claude/);
+    const clean = /```text\n([\s\S]*?)\n```/.exec(lens)?.[1];
+    assert.ok(clean);
+    const { isValidSpecReviewLensReturn } = await import('../src/orchestrator/phases/spec-review.js');
+    assert.equal(isValidSpecReviewLensReturn(clean), true);
+    assert.doesNotMatch(lens, /canon task phase/);
+    assert.doesNotMatch(lens, /Edit files in the working tree|Record it as a Blocker|git ownership|write it under the Shape Check section/i);
+    assert.match(lens, /Read docs\/patterns\.md/);
+    assert.match(lens, /For a judgment call:/);
+    const evidence = [{ backend: 'claude' as const, label: 'spec-Claude', path: '/tmp/a', findings: 'FIRST-EVIDENCE' }, { backend: 'codex' as const, label: 'spec-Codex', path: '/tmp/b', findings: 'SECOND-EVIDENCE' }];
+    const foreman = promptSpecReviewForeman(state, evidence, 'inline', opts);
+    assert.ok(foreman.indexOf('spec-Claude') < foreman.indexOf('spec-Codex'));
+    assert.match(foreman, /FIRST-EVIDENCE/);
+    assert.match(foreman, /Claude and Codex spec-review lenses review them/);
+    const byPath = promptSpecReviewForeman(state, evidence, 'by_path', opts);
+    assert.match(byPath, /\/tmp\/a/);
+    assert.doesNotMatch(byPath, /FIRST-EVIDENCE/);
+    const reroute = { ...makeState(makeReroutedTask()), roles };
+    const amendment = promptSpecReviewForeman(reroute, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    assert.match(amendment, /## Amendment Review/);
+    assert.doesNotMatch(promptSpecReviewLens(reroute, { backend: 'codex', isReroute: true, fullSendActive: false }), /canon task phase|For a judgment call:/);
+    for (const backend of ['claude', 'codex', 'agy'] as const) {
+        for (const [reviewState, isReroute] of [[state, false], [reroute, true]] as const) {
+            const rendered = promptSpecReviewLens(reviewState, { backend, isReroute, fullSendActive: false });
+            assert.doesNotMatch(rendered, /Edit files in the working tree|Record it as a Blocker|git ownership|write it under the Shape Check section/i);
+            assert.doesNotMatch(rendered, /canon task phase/i);
+            assert.match(rendered, /Read docs\/patterns\.md/);
+        }
+    }
+    assert.doesNotMatch(amendment, /This is Round \d/);
+    const first = makeReroutedTask('first', 1);
+    first.status.phases.spec_review!.iterations_current_loop = 1;
+    const firstAmendment = promptSpecReviewForeman({ ...makeState(first), roles }, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    assert.doesNotMatch(firstAmendment, /This is Round \d/);
+    assert.match(firstAmendment, /`first`: `## Amendment Review`/);
+    assert.match(firstAmendment, /re-read the current spec\.md and spec-review\.md/i);
+    assert.doesNotMatch(firstAmendment, /If your context is cold/i);
+    const rule = promptSpecReview(state).split('\n').find(line => line.startsWith('- For a judgment call:'))!;
+    assert.ok(lens.includes(rule));
+    assert.ok(foreman.includes(rule));
+    assert.doesNotMatch(amendment, /For a judgment call:/);
+    assert.ok(foreman.indexOf('FIRST-EVIDENCE') < foreman.indexOf('canon task phase'));
+    const reversed = promptSpecReviewForeman({ ...state, roles: { ...roles, spec_reviewers: ['codex', 'claude'] } }, [...evidence].reverse(), 'inline', opts);
+    assert.ok(reversed.indexOf('### spec-Codex') < reversed.indexOf('### spec-Claude'));
+    const fullTask = { ...state.tasks[0], status: { ...state.tasks[0].status, full_send: true } };
+    const fullState = { ...state, tasks: [fullTask] };
+    assert.match(promptSpecReviewLens(fullState, { backend: 'codex', isReroute: false, fullSendActive: true }), /Full-send mode active/);
+    assert.match(promptSpecReviewForeman(fullState, evidence, 'inline', { isReroute: false, fullSendActive: true }), /Full-send mode active/);
+    const second = makeReroutedTask('second', 2);
+    const exempt = makeReroutedTask('exempt', 1);
+    exempt.status.phases.implement = { ...exempt.status.phases.implement!, reroute_exempt: true } as typeof exempt.status.phases.implement;
+    const bundle = { ...state, tasks: [second, exempt], isBundle: true };
+    const bundlePrompt = promptSpecReviewForeman(bundle, evidence, 'inline', { isReroute: true, fullSendActive: false });
+    const bundleLens = promptSpecReviewLens(bundle, { backend: 'claude', isReroute: true, fullSendActive: false });
+    assert.match(bundleLens, /tag first, then the task ID/i);
+    assert.match(bundleLens, /no headings between findings/i);
+    assert.doesNotMatch(bundlePrompt, /This is Round \d/);
+    assert.match(bundlePrompt, /`second`: `## Amendment Review Round 2`/);
+    assert.doesNotMatch(bundlePrompt, /`exempt`: `## Amendment Review/);
+    assert.match(bundlePrompt, /EXEMPT/);
+    assert.doesNotMatch(bundlePrompt, /produce a completely fresh review/);
+    const followTask = makeTask();
+    followTask.status.phases.spec_review!.iterations_current_loop = 1;
+    const follow = promptSpecReviewForeman({ ...state, tasks: [followTask] }, evidence, 'inline', opts);
+    assert.match(follow, /This is Round 2/);
+    assert.match(follow, /each lens reviewed the current spec fresh/);
+    assert.match(follow, /re-read the current spec\.md and spec-review\.md/i);
+    assert.doesNotMatch(follow, /If your context is cold/i);
 });

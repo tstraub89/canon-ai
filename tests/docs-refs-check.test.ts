@@ -151,10 +151,13 @@ void test('raw and superseded review records are noisy, but the live review rema
             writeFile(root, 'tasks/foo/review-cold-codex.md', broken);
             writeFile(root, 'tasks/foo/review-prior-1.md', broken);
             writeFile(root, 'tasks/foo/review-prior-12.md', broken);
+            for (const backend of ['claude', 'codex', 'agy']) writeFile(root, `tasks/foo/spec-review-lens-${backend}.md`, broken);
         },
         root => {
             assert.deepEqual(runChecks(root), []);
             writeFile(root, 'tasks/foo/review.md', 'See `scripts/nonexistent-target.ts`.\n');
+            writeFile(root, 'tasks/foo/spec-review-lens-other.md', 'See `scripts/nonexistent-target.ts`.\n');
+            assert.ok(runChecks(root).some(issue => issue.file === 'tasks/foo/spec-review-lens-other.md' && issue.reason === 'missing file'));
             assert.ok(runChecks(root).some(issue => issue.file === 'tasks/foo/review.md' && issue.reason === 'missing file'));
         },
     );

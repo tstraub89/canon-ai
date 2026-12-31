@@ -398,6 +398,7 @@
   - **Effort**: `S` as an opt-in documented mod; `M` with a structured status command.
 
 - [ ] **`/canon-claude-review` skill — adversarial Claude self-review before Codex spec_review / code_review** *(framed 2026-05-23; superseded 2026-09-04 — kept only as a pointer. **Priority: none.**)*
+  - Pipeline `spec_review` also supports optional multiple lenses and synthesis via `roles.spec_reviewers`.
   - **Use case 1 (spec self-review) shipped** as `/canon-spec-review` (`.agents/skills/canon-spec-review/SKILL.md`): three parallel sub-agents at the spec, findings classified BLOCKING / STRONG / NIT, one synthesized inline report before `canon run <id>`.
   - **Use case 2 (code self-review) is covered** by `/canon-inline-review` (a `codex review` wrapper for below-pipeline work) plus the pipeline's own three-lens `code_review` — anchored Claude, cold spec-blind Claude, and cold Codex, synthesized by the foreman.
   - **Residual idea**: a Claude-adversarial pass *before* pipeline `code_review` — but the cold-Claude lens already is that pass, one phase later. Close this entry unless a distinct need appears.

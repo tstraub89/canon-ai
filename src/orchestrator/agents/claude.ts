@@ -344,6 +344,11 @@ export async function runClaude(
 }
 
 
+export function claudeRolePrompt(prompt: string, request: { role?: import('../../lib/pipeline-policy.js').AgentRole; interactive: boolean; headlessMode?: 'lens' }): string {
+    const needs = request.headlessMode !== 'lens' && !request.interactive && (request.role === 'implementer' || request.role === 'spec_reviewer');
+    return needs ? `${PHASE_ARTIFACT_COMPLETION}\n\n${prompt}` : prompt;
+}
+
 export const claudeBackend: AgentBackend = {
     id: 'claude',
     displayName: BACKEND_DISPLAY_NAMES.claude,
@@ -357,8 +362,7 @@ export const claudeBackend: AgentBackend = {
         const cfg = claudeBackend.resolveConfig(request.phase, request.tasks);
         // resolveConfig always returns the Claude policy's budget.
         if (cfg.budget === undefined) throw new Error('Claude policy budget missing');
-        const needsCompletionRule = request.headlessMode !== 'lens' && !request.interactive && (request.role === 'implementer' || request.role === 'spec_reviewer');
-        const prompt = needsCompletionRule ? `${PHASE_ARTIFACT_COMPLETION}\n\n${request.prompt}` : request.prompt;
+        const prompt = claudeRolePrompt(request.prompt, request);
         const result = await runClaude(prompt, request.interactive, request.resumeId,
             cfg.model, cfg.effort, cfg.budget, request.metricsContext, request.cwd, request.wrapForResume,
             { headlessMode: request.headlessMode, metricAgent: request.metricAgent, freshOnResumeMiss: request.freshOnResumeMiss });

@@ -26,11 +26,11 @@ const COLD_MARKER = /^(COLD_FINDINGS|COLD_OVERALL_SIGNAL):[ \t]*(.*)$/;
 const TABLE_SEPARATOR = /^\|[\s:|-]+$/;
 const ANCHORED_FINDING_TAG = /^\[(?:correctness bug|risk\/guardrail|optional cleanup\/nit|spec gap)\]/i;
 const COLD_FINDING_TAG = /^\[(?:correctness bug|race condition|lifecycle issue|consistency gap|security risk|code quality|test integrity)\]/i;
-const EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applicable|no\s+(?:findings|gaps|issues)(?:\s+found)?)$/i;
-const LENS_LIST_MARKER = /^(?:[-*+•]|\d+[.)])(?:\s+|$)/;
+export const EMPTY_LENS_ITEM = /^(?:none(?:\s+found)?|n\s*[/.]?\s*a|not\s+applicable|no\s+(?:findings|gaps|issues)(?:\s+found)?)$/i;
+export const LENS_LIST_MARKER = /^(?:[-*+•]|\d+[.)])(?:\s+|$)/;
 const STAGE_2_NOT_RUN = /^(?:stage\s+2\s+(?:did|was)\s+not\s+run|not\s+run)(?:\s*(?:\(\s*stage\s+1\s+failed\s*\)|[—–-]\s*stage\s+1\s+failed))?$/i;
 
-function readLensSections(text: string, marker: RegExp): Map<string, string[]> | null {
+export function readLensSections(text: string, marker: RegExp, options: { preserveIndent?: boolean } = {}): Map<string, string[]> | null {
     const sections = new Map<string, string[]>();
     let section: string[] | undefined;
     for (const raw of text.split(/\r?\n/)) {
@@ -42,7 +42,7 @@ function readLensSections(text: string, marker: RegExp): Map<string, string[]> |
             section = [match[2]];
             sections.set(match[1], section);
         } else {
-            section?.push(line);
+            section?.push(options.preserveIndent ? raw.trimEnd() : line);
         }
     }
     return sections;
@@ -94,17 +94,17 @@ export function isValidColdLensReturn(text: string): boolean {
     return signal === 'approve' ? findings !== 'invalid' : signal === 'changes_requested' && findings === 'listed';
 }
 
-function oversizedPromptError(label: string, bytes: number, taskIds: readonly string[], agent: AgentBackendId): AgentSessionError {
+export function oversizedPromptError(label: string, bytes: number, taskIds: readonly string[], agent: AgentBackendId): AgentSessionError {
     return new AgentSessionError({
         agent, kind: 'exit_code',
         reason: `The ${label} prompt is ${bytes} bytes, over canon's ${CODE_REVIEW_PROMPT_BYTE_BUDGET}-byte prompt budget for task(s) ${taskIds.join(', ')}. No agent was launched for it.`,
     });
 }
 
-type LensAttempt = Pick<AgentRunResult, 'exitCode' | 'text' | 'failureMessage' | 'usageLimit'>;
+export type LensAttempt = Pick<AgentRunResult, 'exitCode' | 'text' | 'failureMessage' | 'usageLimit'>;
 
-async function runValidatedLens(
-    label: string, agent: AgentBackendId, invoke: () => Promise<LensAttempt>, validate: (text: string) => boolean,
+export async function runValidatedLens(
+    label: string, agent: AgentBackendId, invoke: () => Promise<LensAttempt>, validate: (text: string) => boolean, artifactName = 'review.md',
 ): Promise<string> {
     for (let attempt = 0; attempt < 2; attempt++) {
         const result = await invoke();
@@ -125,11 +125,11 @@ async function runValidatedLens(
     }
     throw new AgentSessionError({
         agent, kind: 'exit_code',
-        reason: 'It returned an invalid or empty response twice. No review.md round was written.',
+        reason: `It returned an invalid or empty response twice. No ${artifactName} round was written.`,
     });
 }
 
-async function runNamedLens(label: string, backendId: AgentBackendId, run: () => Promise<string>): Promise<string> {
+export async function runNamedLens(label: string, backendId: AgentBackendId, run: () => Promise<string>, phaseLabel = 'code-review'): Promise<string> {
     try {
         return await run();
     } catch (error) {
@@ -137,12 +137,12 @@ async function runNamedLens(label: string, backendId: AgentBackendId, run: () =>
             throw new AgentSessionError({
                 agent: error.agent, kind: error.kind, exitCode: error.exitCode, signal: error.signal,
                 sessionId: error.sessionId, failureMessage: error.failureMessage,
-                reason: `The ${label} code-review lens failed. ${error.reason}`,
+                reason: `The ${label} ${phaseLabel} lens failed. ${error.reason}`,
             });
         }
         throw new AgentSessionError({
             agent: backendId, kind: 'exit_code',
-            reason: `The ${label} code-review lens failed. ${error instanceof Error ? error.message : String(error)}`,
+            reason: `The ${label} ${phaseLabel} lens failed. ${error instanceof Error ? error.message : String(error)}`,
         });
     }
 }

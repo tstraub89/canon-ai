@@ -1,6 +1,6 @@
 import { roleBackendId, type AgentRole, type PrimaryAgentRole, type AgentBackendId, type PipelinePhase, type RoleConfig } from '../../lib/pipeline-policy.js';
 import type { SessionHealth, TaskContext } from '../types.js';
-import { claudeBackend, claudePromptArg } from './claude.js';
+import { claudeBackend, claudePromptArg, claudeRolePrompt } from './claude.js';
 import { codexBackend, codexPromptArg } from './codex.js';
 import { agyBackend, agyPromptArg } from './agy.js';
 import type { ColdReviewRange } from '../prompts/index.js';
@@ -79,10 +79,10 @@ export function agentBackendFor(role: PrimaryAgentRole, roles: RoleConfig): Agen
 
 export function promptArgFor(
     id: AgentBackendId, prompt: string,
-    options: Pick<AgentRunRequest, 'interactive' | 'resumeId' | 'wrapForResume' | 'headlessMode'>,
+    options: Pick<AgentRunRequest, 'interactive' | 'resumeId' | 'wrapForResume' | 'headlessMode'> & { role?: AgentRole },
 ): string {
     switch (id) {
-        case 'claude': return claudePromptArg(prompt, options);
+        case 'claude': return claudePromptArg(claudeRolePrompt(prompt, options), options);
         case 'codex': return codexPromptArg(prompt, options);
         case 'agy': return agyPromptArg(prompt, options);
     }

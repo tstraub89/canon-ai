@@ -4747,6 +4747,14 @@ void test('Gemini init and doctor require agy and doctor checks catalog presence
         assert.match(invalidRoles.stdout, /✗ Roles config.*roles\.qa.*claude, codex, agy.*"wrong"/);
         fs.writeFileSync(configFile, JSON.stringify({ roles: { qa: 'codex', typo: true } }));
         assert.match(agyCodex().stdout, /Roles config.*roles\.typo/);
+        fs.writeFileSync(configFile, JSON.stringify({ roles: { spec_reviewers: ['agy'] } }));
+        const specLenses = runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: 'codex' } });
+        assert.match(specLenses.stdout, /Roles config.*spec_reviewers=\["agy"\]/);
+        assert.match(specLenses.stdout, /agy model catalog/);
+        fs.writeFileSync(configFile, JSON.stringify({ roles: { spec_reviewers: ['agy', 'agy'] } }));
+        const duplicateLenses = runDistCli(['doctor'], { cwd: dir, env: { ...env, CANON_PROVIDER: 'codex' } });
+        assert.equal(duplicateLenses.status, 1);
+        assert.match(duplicateLenses.stdout, /Roles config.*roles\.spec_reviewers.*duplicate/);
         if (savedConfig == null) fs.rmSync(configFile); else fs.writeFileSync(configFile, savedConfig);
         for (const [family, detail] of [
             ['claude-opus-5-5', /AGY_MODEL_STRONG.*gemini-/],

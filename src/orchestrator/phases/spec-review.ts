@@ -4,17 +4,59 @@ import path from 'node:path';
 
 import { info, warn } from '../cli.js';
 import { getMaxReviewLoops, isPlanCombined } from '../policy.js';
-import { agentBackendFor } from '../agents/backend.js';
+import { agentBackendFor, agentBackendById, promptArgFor } from '../agents/backend.js';
 import { codexLaunchResumeId } from '../agents/codex.js';
-import { usageLimitError } from '../agents/errors.js';
-import { autoBlockPhase, readStatus, resolveTaskCwd, taskDirFor, writeStatus } from '../state.js';
+import { usageLimitError, AgentSessionError, isAgentSessionError } from '../agents/errors.js';
+import { autoBlockPhase, readStatus, taskDirFor, writeStatus } from '../state.js';
 import type { PipelineState, PhaseRunResult, SpecReviewCounterFields, SpecReviewCounterSnapshot } from '../types.js';
-import { promptSpecReview } from '../prompts/index.js';
+import { promptSpecReview, promptSpecReviewLens, promptSpecReviewForeman, specLensLabel, type SpecLensInput } from '../prompts/index.js';
 import { extractCheckedVerdict, isTemplateUnfilled } from '../validation.js';
 import { getActiveCwd } from '../worktree.js';
 import { evaluateSpecReviewLoop } from '../review-loop.js';
 import { taskPhase } from '../../task/index.js';
+import { AGENT_BACKENDS } from '../../lib/pipeline-policy.js';
+import { readLensSections, EMPTY_LENS_ITEM, LENS_LIST_MARKER, CODE_REVIEW_PROMPT_BYTE_BUDGET, oversizedPromptError, runNamedLens, runValidatedLens } from './code-review.js';
 
+
+const SPEC_LENS_MARKER = /^(SHAPE_CHECK|FINDINGS|OVERALL_SIGNAL):[ \t]*(.*)$/;
+
+export function isValidSpecReviewLensReturn(text: string): boolean {
+    const sections = readLensSections(text, SPEC_LENS_MARKER, { preserveIndent: true });
+    if (!sections) return false;
+    const signal = sections.get('OVERALL_SIGNAL')?.[0]?.toLowerCase();
+    if (signal !== 'approve' && signal !== 'changes_requested') return false;
+    const items = (key: string): string[] => (sections.get(key) ?? []).map(line => line.trim()
+        .replace(LENS_LIST_MARKER, '')
+        .replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '')).filter(Boolean);
+    const empty = (item: string): boolean => EMPTY_LENS_ITEM.test(item) || /^no\s+concerns$/i.test(item);
+    const shape = items('SHAPE_CHECK');
+    const findings = items('FINDINGS');
+    if (!shape.length || !findings.length) return false;
+    const shapeConcern = shape.some(item => !empty(item));
+    if (findings.every(empty)) return signal === 'approve' ? !shapeConcern : shapeConcern;
+    let inTaggedItem = false;
+    let parentIndent = 0;
+    let blocking = false;
+    let mentionsBlocking = false;
+    for (const line of sections.get('FINDINGS') ?? []) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const isListItem = LENS_LIST_MARKER.test(trimmed);
+        const indent = (line.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
+        const item = trimmed.replace(LENS_LIST_MARKER, '').replace(/^[\s`*_(]+|[\s`*_().,;:!?…]+$/g, '');
+        if (!item) continue;
+        const tag = /^\[(blocking|nit)\]/i.exec(item);
+        const nested = !tag && inTaggedItem && isListItem && indent > parentIndent;
+        if (!nested && (isListItem || tag || !inTaggedItem)) {
+            if (!tag) return false;
+            parentIndent = inTaggedItem ? Math.min(parentIndent, indent) : indent;
+            inTaggedItem = true;
+            if (tag?.[1].toLowerCase() === 'blocking') blocking = true;
+        }
+        if (/\[blocking\]/i.test(item)) mentionsBlocking = true;
+    }
+    return signal === 'approve' ? !shapeConcern && !mentionsBlocking : shapeConcern || blocking;
+}
 
 export function autoBlockSpecReview(taskIds: string[], iterationCount: number, reason: string): void {
     autoBlockPhase(taskIds, 'spec_review', iterationCount, reason);
@@ -129,14 +171,60 @@ export async function runSpecReviewPhase(
 
     info(`Phase: spec_review (${backend.displayName} reviews spec${state.isBundle ? 's' : ''})`);
     // Even an interactive review can be followed by a headless recovery retry.
-    const specReviewEntry = backend.id === 'codex' ? snapshotSpecReviewCounters(taskIds) : undefined;
+    const roles = rolesOf(state);
+    const multiSlot = roles.spec_reviewers.length > 0;
+    const specReviewEntry = backend.id === 'codex' || multiSlot ? snapshotSpecReviewCounters(taskIds) : undefined;
     for (const t of tasks) taskPhase(t.taskId, 'spec_review', 'in_progress');
     const launchResumeId = backend.id === 'codex' ? codexLaunchResumeId(resumeId, interactive) : resumeId;
     const isReReview = launchResumeId !== null && (backend.id !== 'claude' || specReviewCheck.count > 0);
-    const specReviewPrompt = isReReview
+    let specReviewPrompt = isReReview && !multiSlot
         ? `The spec${state.isBundle ? 's have' : ' has'} been revised since your last review. Re-read the current spec.md ${state.isBundle ? 'files' : 'file'} from disk and produce a completely fresh review — do not replay or summarise your previous output.\n\n${promptSpecReview(state)}`
         : promptSpecReview(state);
     const activeCwd = getActiveCwd(taskIds);
+    if (multiSlot && specReviewEntry) {
+        const isReroute = tasks.some(t => t.status.phases.implement?.rerouted === true);
+        const fullSendActive = tasks.some(t => t.status.full_send === true);
+        const options = { isReroute, fullSendActive };
+        const lensPrompts = roles.spec_reviewers.map(id => ({ id, prompt: promptSpecReviewLens(state, { ...options, backend: id }) }));
+        for (const { id, prompt } of lensPrompts) {
+            const bytes = Buffer.byteLength(promptArgFor(id, prompt, { interactive: false, resumeId: null, wrapForResume: false, headlessMode: 'lens' }));
+            if (bytes > CODE_REVIEW_PROMPT_BYTE_BUDGET) {
+                restoreSpecReviewCounters(specReviewEntry);
+                throw oversizedPromptError(specLensLabel(id), bytes, taskIds, id);
+            }
+        }
+        const metricsContext = { taskId: taskIds.join('+'), phase: 'spec_review', iteration: specReviewCheck.count, activeCwd };
+        const settled = await Promise.allSettled(lensPrompts.map(({ id, prompt }) => runNamedLens(specLensLabel(id), id,
+            () => runValidatedLens(specLensLabel(id), id, () => agentBackendById(id).run({
+                role: 'spec_reviewer', phase: 'spec_review', tasks, prompt, interactive: false, resumeId: null,
+                wrapForResume: false, headlessMode: 'lens', metricAgent: `${id}:spec-review-lens`, cwd: activeCwd, metricsContext,
+            }), isValidSpecReviewLensReturn, 'spec-review.md'), 'spec-review')));
+        const errors = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map(r => r.reason as unknown);
+        if (errors.length) {
+            restoreSpecReviewCounters(specReviewEntry);
+            const error = errors.find(e => isAgentSessionError(e) && e.kind === 'usage_limit') ?? errors[0];
+            if (isAgentSessionError(error)) throw new AgentSessionError({ agent: error.agent, kind: error.kind, reason: error.reason, exitCode: error.exitCode, signal: error.signal, failureMessage: error.failureMessage, sessionId: null });
+            throw error;
+        }
+        const lenses: SpecLensInput[] = lensPrompts.map(({ id }, index) => {
+            const result = settled[index];
+            if (result.status !== 'fulfilled') throw new Error('Unreachable rejected spec lens');
+            return { backend: id, label: specLensLabel(id), findings: result.value, path: path.resolve(taskDirFor(taskIds[0]), `spec-review-lens-${id}.md`) };
+        });
+        for (const taskId of taskIds) {
+            const dir = taskDirFor(taskId);
+            for (const lens of lenses) fs.writeFileSync(path.join(dir, `spec-review-lens-${lens.backend}.md`), lens.findings ?? '', 'utf8');
+            for (const id of AGENT_BACKENDS) if (!roles.spec_reviewers.includes(id)) fs.rmSync(path.join(dir, `spec-review-lens-${id}.md`), { force: true });
+        }
+        const bytesFor = (prompt: string): number => Math.max(...[launchResumeId, ...(launchResumeId !== null ? [null] : [])].map(id => Buffer.byteLength(promptArgFor(backend.id, prompt, { role: 'spec_reviewer', interactive, resumeId: id }))));
+        specReviewPrompt = promptSpecReviewForeman(state, lenses, 'inline', options);
+        if (bytesFor(specReviewPrompt) > CODE_REVIEW_PROMPT_BYTE_BUDGET) specReviewPrompt = promptSpecReviewForeman(state, lenses, 'by_path', options);
+        const bytes = bytesFor(specReviewPrompt);
+        if (bytes > CODE_REVIEW_PROMPT_BYTE_BUDGET) {
+            restoreSpecReviewCounters(specReviewEntry);
+            throw oversizedPromptError('spec_review foreman', bytes, taskIds, backend.id);
+        }
+    }
     const result = await backend.run({ role: 'spec_reviewer', phase: 'spec_review', tasks, prompt: specReviewPrompt, interactive: interactive, resumeId: launchResumeId, metricsContext: {
         taskId: taskIds.join('+'),
         phase: 'spec_review',
@@ -156,7 +244,7 @@ export async function runSpecReviewPhase(
     // discussion #27). Reset to pending so the next run retries instead of
     // silently advancing on a stale phase pointer.
     for (const t of tasks) {
-        const reviewPath = path.join(resolveTaskCwd(t.taskId), 'tasks', t.taskId, 'spec-review.md');
+        const reviewPath = path.join(taskDirFor(t.taskId), 'spec-review.md');
         let reviewContent: string | null = null;
         try { reviewContent = fs.readFileSync(reviewPath, 'utf8'); } catch { /* missing */ }
         if (isTemplateUnfilled(reviewContent)) {

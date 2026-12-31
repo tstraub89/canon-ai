@@ -852,14 +852,15 @@ void test('main-checkout role overrides stay live between runs and do not merge 
         const result = runNodeInline(`
             import assert from 'node:assert/strict';
             import fs from 'node:fs';
-            import { resolveTaskRoles, resolveBundleRoles } from ${JSON.stringify(policy)};
+            import { resolveTaskRoles, resolveBundleRoles, requiredAgentBackends } from ${JSON.stringify(policy)};
             const a = { id: 'a', provider: 'codex', phases: {} };
             const b = { ...a, id: 'b' };
-            const base = { author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'codex', qa: 'codex', cold_reviewers: [] };
+            const base = { author: 'agy', spec_reviewer: 'codex', implementer: 'codex', reviewer: 'codex', qa: 'codex', spec_reviewers: [], cold_reviewers: [] };
             assert.deepEqual(resolveTaskRoles(a), base);
             assert.deepEqual(resolveBundleRoles([a,b]), base);
-            fs.writeFileSync(${JSON.stringify(config)}, '{"roles":{"cold_reviewers":["agy","codex"]}}');
-            assert.deepEqual(resolveTaskRoles(a), {...base, author:'codex',cold_reviewers:['agy','codex']});
+            fs.writeFileSync(${JSON.stringify(config)}, '{"roles":{"cold_reviewers":["agy","codex"],"spec_reviewers":["agy"]}}');
+            assert.deepEqual(resolveTaskRoles(a), {...base, author:'codex',cold_reviewers:['agy','codex'],spec_reviewers:['agy']});
+            assert.ok(requiredAgentBackends(resolveTaskRoles(a)).includes('agy'));
             assert.throws(() => resolveBundleRoles([a,{...b,provider:'agy'}]), /mixed-provider bundle.*a: codex, b: agy/);
             assert.deepEqual(a, { id: 'a', provider: 'codex', phases: {} });
         `, process.env, root);

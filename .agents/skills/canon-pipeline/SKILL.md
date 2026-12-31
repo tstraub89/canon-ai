@@ -12,9 +12,9 @@ This skill drives `canon run`. It encodes:
 - pre-flight checks before invoking the pipeline
 - snag-recovery flows (auto-block reset, phase mismatch, post-merge sync)
 
-For orchestrator internals — pipeline tiers, the model/effort matrices, env-var defaults, worktree mechanics, session-resumption, auto-commit guardrails — read `docs/pipeline-orchestrator.md` on demand. Per-repository Codex models and implement effort live in the `codex` section of the repository's canon config, and `canon run <id> --dry-run` prints each primary phase's model and effort without spawning an agent (the anchored lens resolves the reviewer's `code_review` cell and each cold lens resolves its own backend's `code_review` cell).
+For orchestrator internals — pipeline tiers, the model/effort matrices, env-var defaults, worktree mechanics, session-resumption, auto-commit guardrails — read `docs/pipeline-orchestrator.md` on demand. Per-repository Codex models and implement effort live in the `codex` section of the repository's canon config, and `canon run <id> --dry-run` prints each primary phase's model and effort without spawning an agent (the anchored lens resolves the reviewer's `code_review` cell, each cold lens resolves its own backend's `code_review` cell, and each spec-review lens resolves its own backend's `spec_review` cell).
 
-The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role and set an ordered list of cold reviewers. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
+The task's pinned preset comes from `CANON_PROVIDER` at creation. Presets are `mixed` (default), `claude`, `gemini`, `codex`, `agy` and `agy-codex`. The main checkout's .canon/config.json `roles` section can override each role, set an ordered list of cold reviewers, and set an ordered list of spec-review lenses (`spec_reviewers`) whose findings the spec reviewer synthesizes. The last three presets run without Claude by default. See “Provider Selection” in `docs/pipeline-orchestrator.md` for role mappings and lens permissions.
 
 ## Command reference
 

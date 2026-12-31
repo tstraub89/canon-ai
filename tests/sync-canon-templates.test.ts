@@ -80,6 +80,8 @@ void test('internal-only template discovery retains the complete orchestrator ba
         'implement.md',
         'plan-reroute.md',
         'qa.md',
+        'spec-review-foreman.md',
+        'spec-review-lens.md',
         'spec-review-reroute.md',
         'spec-revision.md',
     ]);

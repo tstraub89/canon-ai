@@ -80,6 +80,7 @@ var MIXED_ROLE_CONFIG = {
   implementer: "codex",
   reviewer: "claude",
   qa: "claude",
+  spec_reviewers: [],
   cold_reviewers: ["claude", "codex"]
 };
 var PHASE_PRIMARY_ROLE = {
@@ -91,11 +92,11 @@ var PHASE_PRIMARY_ROLE = {
   qa: "qa"
 };
 function requiredAgentBackends(roles) {
-  return [.../* @__PURE__ */ new Set([...PRIMARY_AGENT_ROLES.map((role) => roles[role]), ...roles.cold_reviewers])];
+  return [.../* @__PURE__ */ new Set([...PRIMARY_AGENT_ROLES.map((role) => roles[role]), ...roles.spec_reviewers, ...roles.cold_reviewers])];
 }
 function agyReachablePhases(roles) {
   const phases = Object.keys(PHASE_PRIMARY_ROLE);
-  return phases.filter((phase) => roles[PHASE_PRIMARY_ROLE[phase]] === "agy" || phase === "code_review" && roles.cold_reviewers.includes("agy"));
+  return phases.filter((phase) => roles[PHASE_PRIMARY_ROLE[phase]] === "agy" || phase === "code_review" && roles.cold_reviewers.includes("agy") || phase === "spec_review" && roles.spec_reviewers.includes("agy"));
 }
 var PROVIDERS = ["mixed", "claude", "gemini", "codex", "agy", "agy-codex"];
 function singleBackendRoles(backend) {
@@ -105,6 +106,7 @@ function singleBackendRoles(backend) {
     implementer: backend,
     reviewer: backend,
     qa: backend,
+    spec_reviewers: [],
     cold_reviewers: [backend]
   };
 }
@@ -117,6 +119,7 @@ var ROLE_CONFIGS = {
     implementer: "agy",
     reviewer: "claude",
     qa: "claude",
+    spec_reviewers: [],
     cold_reviewers: ["claude", "agy"]
   },
   codex: singleBackendRoles("codex"),
@@ -127,6 +130,7 @@ var ROLE_CONFIGS = {
     implementer: "codex",
     reviewer: "agy",
     qa: "agy",
+    spec_reviewers: [],
     cold_reviewers: ["codex"]
   }
 };
@@ -1400,20 +1404,24 @@ function parseRolesSection(raw) {
     }
     section[role] = backend;
   }
-  let coldReviewers;
-  if (Object.hasOwn(roles, "cold_reviewers")) {
-    const cold = roles.cold_reviewers;
-    if (!Array.isArray(cold)) return invalidRoles(`roles.cold_reviewers must be an array of ${allowed}; received ${JSON.stringify(cold)}.`);
-    coldReviewers = [];
-    const entries = cold;
-    for (const [index, backend] of entries.entries()) {
-      if (!isAgentBackend(backend)) return invalidRoles(`roles.cold_reviewers[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`);
-      if (coldReviewers.includes(backend)) return invalidRoles(`roles.cold_reviewers contains a duplicate; received ${JSON.stringify(cold)}. Allowed values: ${allowed}, each at most once.`);
-      coldReviewers.push(backend);
+  const parseBackendList = (key) => {
+    if (!Object.hasOwn(roles, key)) return { ok: true, value: void 0 };
+    const list = roles[key];
+    if (!Array.isArray(list)) return { ok: false, error: invalidRoles(`roles.${key} must be an array of ${allowed}; received ${JSON.stringify(list)}.`) };
+    const out = [];
+    for (const [index, backend] of list.entries()) {
+      if (!isAgentBackend(backend)) return { ok: false, error: invalidRoles(`roles.${key}[${index}] must be one of ${allowed}; received ${JSON.stringify(backend)}.`) };
+      if (out.includes(backend)) return { ok: false, error: invalidRoles(`roles.${key} contains a duplicate; received ${JSON.stringify(list)}. Allowed values: ${allowed}, each at most once.`) };
+      out.push(backend);
     }
-  }
-  const unknownKeys = Object.keys(roles).filter((key) => key !== "cold_reviewers" && !PRIMARY_AGENT_ROLES.some((role) => role === key)).map((key) => `roles.${key}`);
-  return { ok: true, section: coldReviewers ? { ...section, cold_reviewers: coldReviewers } : section, unknownKeys };
+    return { ok: true, value: out };
+  };
+  const cold = parseBackendList("cold_reviewers");
+  if (!cold.ok) return cold.error;
+  const spec = parseBackendList("spec_reviewers");
+  if (!spec.ok) return spec.error;
+  const unknownKeys = Object.keys(roles).filter((key) => key !== "cold_reviewers" && key !== "spec_reviewers" && !PRIMARY_AGENT_ROLES.some((role) => role === key)).map((key) => `roles.${key}`);
+  return { ok: true, section: { ...section, ...cold.value ? { cold_reviewers: cold.value } : {}, ...spec.value ? { spec_reviewers: spec.value } : {} }, unknownKeys };
 }
 function loadRolesSection(root) {
   try {
