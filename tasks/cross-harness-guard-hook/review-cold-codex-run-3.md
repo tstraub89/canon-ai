@@ -1,0 +1,3 @@
+<!-- round=3 reviewed_sha=4a1bf3d0bfa4397e0ebd2d9d9a67a3698d663dd1 scope=delta base=c2c7c3b7824eb1095e19ffcfd88ec59ccc3bc5a3 reason="delta" -->
+
+The changes add effective coverage for the regex matcher branch and confirm the Claude-only doctor output includes its guard check. I found no actionable defects in the diff; Antigravity args.Cwd remains a documented spec gap, not a regression introduced here.

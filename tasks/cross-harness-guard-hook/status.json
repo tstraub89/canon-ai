@@ -1,15 +1,15 @@
 {
   "id": "cross-harness-guard-hook",
   "title": "Support Antigravity and Codex CLI hooks in canon-guard.mjs",
-  "status": "implement",
+  "status": "human_review",
   "created": "2026-12-31",
   "updated": "2026-12-31",
-  "branch": "",
+  "branch": "task/cross-harness-guard-hook",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
     "upstream_commit": "<unavailable>",
-    "orchestrator_commit": "69611886329f48c9fc6d24a3c82394e4f0d12711",
+    "orchestrator_commit": "4de98e78f6af6c536207556dfd6cfc9f42125cb4",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.358 (Claude Code)"
@@ -31,7 +31,7 @@
       "verdict": "approved",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 2,
+      "iterations_total": 3,
       "changes_requested_total": 1,
       "auto_block_count": 0,
       "preflight_rejections_current_loop": 0
@@ -41,21 +41,24 @@
       "agent": "claude"
     },
     "implement": {
-      "status": "pending",
-      "agent": "codex"
+      "status": "done",
+      "agent": "codex",
+      "rerouted": true,
+      "reroute_count": 1
     },
     "code_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude",
-      "verdict": "",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 4,
+      "changes_requested_total": 2,
+      "auto_block_count": 1,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "done",
       "agent": "claude"
     },
     "human_review": {
@@ -63,17 +66,28 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2026-12-31",
+      "phase": "code_review",
+      "iteration_count": 0,
+      "reason": "Code review surfaced a spec_gap verdict for task(s): cross-harness-guard-hook. The implementation cannot resolve this — the root cause is in the spec. Recovery options (both operate on the full blocked bundle [cross-harness-guard-hook]):\n  FIX: add ## Amendment to tasks/cross-harness-guard-hook/spec.md, then: canon run cross-harness-guard-hook --reroute\n  BLESS: canon task accept cross-harness-guard-hook code_review --reason \"<why>\""
+    }
+  ],
   "sessions": {
-    "spec_reviewer": "01a2c9fa-7878-7e60-8fac-19854ab8d169",
-    "author": "9e3ebbd9-27d8-4220-acc9-71e86743f329"
+    "author": "9e3ebbd9-27d8-4220-acc9-71e86743f329",
+    "implementer": "01a2ca01-0641-7a03-97df-f21b5b7cf087",
+    "spec_reviewer": "01a2ca2a-a77f-7423-979d-445d55eac773",
+    "reviewer": "73cacbf3-af19-4fbd-a86b-53a6cd014148"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
   "provider": "mixed",
   "session_backends": {
+    "author": "claude",
+    "implementer": "codex",
     "spec_reviewer": "codex",
-    "author": "claude"
+    "reviewer": "claude"
   }
 }
