@@ -54,6 +54,8 @@ import {
     formatAge,
     parseClaudeVersion,
     parseCodexProjectTrust,
+    codexConfigPath,
+    checkCodexProjectTrust,
     checkCodexSandboxNetwork,
     parseCodexSandboxNetworkAccess,
     MIN_CLAUDE_VERSION,
@@ -73,6 +75,21 @@ function withTempDir(fn: (dir: string) => void): void {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canon-cli-'));
     try { fn(dir); }
     finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+function withCodexHome(home: string, codexHome: string | undefined, fn: () => void): void {
+    const previousHome = process.env.HOME;
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.HOME = home;
+    if (codexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = codexHome;
+    try { fn(); }
+    finally {
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+        if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = previousCodexHome;
+    }
 }
 
 function runCanonCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
@@ -2025,6 +2042,75 @@ void test('README cross-harness guard JSON matches exported recommendations', ()
 
 // ── Codex sandbox network check ─────────────────────────────────────────────
 
+void test('Codex config path and doctor checks honor CODEX_HOME and empty/unset fallback', () => {
+    withTempDir(root => {
+        const homeDir = path.join(root, 'home');
+        const codexHome = path.join(root, 'custom-codex');
+        const projectDir = path.join(root, 'project');
+        fs.mkdirSync(homeDir);
+        fs.mkdirSync(path.join(homeDir, '.codex'));
+        fs.mkdirSync(codexHome);
+        fs.mkdirSync(projectDir);
+        const defaultPath = path.join(homeDir, '.codex', 'config.toml');
+        const customPath = path.join(codexHome, 'config.toml');
+        const projectTrust = `[projects."${projectDir}"]\ntrust_level = "trusted"`;
+
+        assert.equal(codexConfigPath({ CODEX_HOME: codexHome }, homeDir), customPath);
+        assert.equal(codexConfigPath({ CODEX_HOME: '' }, homeDir), defaultPath);
+        assert.equal(codexConfigPath({}, homeDir), defaultPath);
+
+        fs.writeFileSync(customPath, '[sandbox_workspace_write]\nnetwork_access = true\n' + projectTrust);
+        withCodexHome(homeDir, codexHome, () => {
+            const sandbox = checkCodexSandboxNetwork('linux');
+            assert.equal(sandbox?.status, 'pass');
+            assert.ok(sandbox?.detail?.includes(customPath));
+            assert.equal(checkCodexProjectTrust(projectDir).status, 'pass');
+        });
+
+        fs.writeFileSync(path.join(homeDir, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n' + projectTrust, { flag: 'w' });
+        fs.rmSync(customPath);
+        withCodexHome(homeDir, codexHome, () => {
+            const sandbox = checkCodexSandboxNetwork('linux');
+            assert.equal(sandbox?.status, 'warn');
+            assert.ok(sandbox?.detail?.includes(customPath));
+            const trust = checkCodexProjectTrust(projectDir);
+            assert.equal(trust.status, 'warn');
+            assert.ok(trust.detail?.includes(customPath));
+        });
+
+        fs.rmSync(defaultPath, { force: true });
+        for (const codexHomeValue of ['', undefined]) {
+            withCodexHome(homeDir, codexHomeValue, () => {
+                const sandbox = checkCodexSandboxNetwork('linux');
+                assert.equal(sandbox?.status, 'warn');
+                assert.ok(sandbox?.detail?.includes(defaultPath));
+                const trust = checkCodexProjectTrust(projectDir);
+                assert.equal(trust.status, 'warn');
+                assert.ok(trust.detail?.includes(defaultPath));
+            });
+        }
+
+        for (const [contents, expectedStatus] of [
+            [`[projects."${projectDir}"]\ntrust_level = "untrusted"`, 'warn'],
+            ['[projects."/somewhere-else"]\ntrust_level = "trusted"', 'warn'],
+        ] as const) {
+            fs.writeFileSync(customPath, contents);
+            withCodexHome(homeDir, codexHome, () => {
+                const trust = checkCodexProjectTrust(projectDir);
+                assert.equal(trust.status, expectedStatus);
+                assert.ok(trust.detail?.includes(customPath));
+            });
+        }
+        fs.rmSync(customPath);
+        fs.mkdirSync(customPath);
+        withCodexHome(homeDir, codexHome, () => {
+            const trust = checkCodexProjectTrust(projectDir);
+            assert.equal(trust.status, 'warn');
+            assert.ok(trust.detail?.includes(customPath));
+        });
+    });
+});
+
 void test('package scripts do not invoke the tsx CLI binary', () => {
     const packageJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as { scripts: Record<string, string> };
     const tsxCliInvocation = /(^|;|&&|\|\||\||\bnpx\s+|\bnpm\s+exec\s+)\s*tsx\b/;
@@ -2114,7 +2200,8 @@ void test('doctor provider gating hides Codex sandbox check in Claude mode on ev
         fs.mkdirSync(homeDir);
         writeExecutable(binDir, 'claude', ['echo "2.1.72 (Claude Code)"']);
         writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
-        const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        const baseEnv: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        delete baseEnv.CODEX_HOME;
         const claude = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'claude' } });
         assert.equal(claude.status, 0, claude.stderr);
         assert.doesNotMatch(claude.stdout, /codex sandbox network/);
@@ -2129,7 +2216,8 @@ void test('doctor mixed provider warns about Codex sandbox network on Linux', { 
         fs.mkdirSync(homeDir);
         writeExecutable(binDir, 'claude', ['echo "2.1.72 (Claude Code)"']);
         writeExecutable(binDir, 'codex', ['echo "codex 1.0.0"']);
-        const baseEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        const baseEnv: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir, PATH: `${binDir}:${process.env.PATH ?? ''}` };
+        delete baseEnv.CODEX_HOME;
         const mixed = runDistCli(['doctor'], { env: { ...baseEnv, CANON_PROVIDER: 'mixed' } });
         assert.equal(mixed.status, 0, mixed.stderr);
         assert.match(mixed.stdout, /!.*codex sandbox network \(Linux\)/);
