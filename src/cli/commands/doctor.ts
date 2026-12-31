@@ -145,10 +145,18 @@ function guardedTools(preToolUse: unknown, targets: readonly string[]): Set<stri
     return tools;
 }
 
-type HookConfig = { status: 'missing' | 'invalid' } | { status: 'ok'; value: unknown };
+type HookConfig =
+    | { status: 'missing' | 'invalid' }
+    | { status: 'unreadable'; message: string }
+    | { status: 'ok'; value: unknown };
 function readHookConfig(filePath: string): HookConfig {
-    if (!existsSync(filePath)) return { status: 'missing' };
-    try { return { status: 'ok', value: JSON.parse(readFileSync(filePath, 'utf8')) as unknown }; }
+    let raw: string;
+    try { raw = readFileSync(filePath, 'utf8'); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return { status: 'missing' };
+        return { status: 'unreadable', message: error instanceof Error ? error.message : String(error) };
+    }
+    try { return { status: 'ok', value: JSON.parse(raw) as unknown }; }
     catch { return { status: 'invalid' }; }
 }
 
@@ -197,10 +205,11 @@ export function checkCodexGuardHook(cwd: string): Check {
         ? guardedTools(config.value.hooks.PreToolUse, CODEX_GUARD_HOOK_TOOLS) : new Set<string>();
     const problems: string[] = [];
     if (!guardScriptPresent(cwd)) problems.push('script missing — run `canon upgrade` to restore it');
-    if (config.status === 'invalid') problems.push('`.codex/hooks.json` is not valid JSON; fix the file first');
+    if (config.status === 'unreadable') problems.push(`could not read \`.codex/hooks.json\` (${config.message})`);
+    else if (config.status === 'invalid') problems.push('`.codex/hooks.json` is not valid JSON; fix the file first');
     else if (!tools.has('Bash')) problems.push('canon-guard.mjs is not registered for Bash in `.codex/hooks.json`');
     if (problems.length === 0) return { label: '.codex/hooks.json', status: 'pass', detail: 'registered for Bash (apply_patch is not covered)' };
-    return { label: '.codex/hooks.json', status: 'warn', detail: `${problems.join('; ')} — merge this snippet into .codex/hooks.json, then approve the hook with /hooks in Codex CLI (see the canon-ai README Guard hooks):\n${JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)}` };
+    return { label: '.codex/hooks.json', status: 'warn', detail: `${problems.join('; ')} — merge this snippet into .codex/hooks.json, then approve the hook with /hooks in Codex CLI (inline hooks in .codex/config.toml are not checked; see the canon-ai README Guard hooks):\n${JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)}` };
 }
 
 export function checkAgyGuardHook(cwd: string): Check {
@@ -215,7 +224,8 @@ export function checkAgyGuardHook(cwd: string): Check {
     const missing = AGY_GUARD_HOOK_TOOLS.filter(tool => !tools.has(tool));
     const problems: string[] = [];
     if (!guardScriptPresent(cwd)) problems.push('script missing — run `canon upgrade` to restore it');
-    if (config.status === 'invalid') problems.push('`.agents/hooks.json` is not valid JSON');
+    if (config.status === 'unreadable') problems.push(`could not read \`.agents/hooks.json\` (${config.message})`);
+    else if (config.status === 'invalid') problems.push('`.agents/hooks.json` is not valid JSON');
     else if (missing.length === AGY_GUARD_HOOK_TOOLS.length) problems.push(`not registered in \`.agents/hooks.json\` for ${missing.join(', ')}`);
     else if (missing.length > 0) problems.push(`registered, but misses ${missing.join(', ')}`);
     if (problems.length === 0) return { label: '.agents/hooks.json', status: 'pass', detail: 'registered for run_command, write_file and edit_file (write_file/edit_file hook payload not yet verified live)' };

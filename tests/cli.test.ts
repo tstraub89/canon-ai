@@ -1896,6 +1896,7 @@ void test('checkCodexGuardHook: registration, unrelated hooks and invalid JSON',
         const check = checkCodexGuardHook(dir);
         assert.equal(check.status, 'warn');
         assert.match(check.detail ?? '', /approve the hook with \/hooks/);
+        assert.match(check.detail ?? '', /inline hooks in \.codex\/config\.toml are not checked/);
         assert.ok((check.detail ?? '').includes(JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)));
         fs.writeFileSync(path.join(codexDir, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ command: 'other-hook' }] }] } }));
         assert.match(checkCodexGuardHook(dir).detail ?? '', /not registered for Bash/);
@@ -1903,6 +1904,12 @@ void test('checkCodexGuardHook: registration, unrelated hooks and invalid JSON',
         assert.equal(checkCodexGuardHook(dir).detail, 'registered for Bash (apply_patch is not covered)');
         fs.writeFileSync(path.join(codexDir, 'hooks.json'), '{');
         assert.match(checkCodexGuardHook(dir).detail ?? '', /not valid JSON/);
+        fs.rmSync(path.join(codexDir, 'hooks.json'));
+        fs.mkdirSync(path.join(codexDir, 'hooks.json'));
+        const unreadable = checkCodexGuardHook(dir);
+        assert.equal(unreadable.status, 'warn');
+        assert.match(unreadable.detail ?? '', /could not read/);
+        assert.doesNotMatch(unreadable.detail ?? '', /not valid JSON/);
     });
 });
 
@@ -1976,6 +1983,12 @@ void test('checkAgyGuardHook: invalid JSON and full registration details', () =>
         assert.match(checkAgyGuardHook(dir).detail ?? '', /payload not yet verified live/);
         fs.writeFileSync(file, '{');
         assert.match(checkAgyGuardHook(dir).detail ?? '', /not valid JSON/);
+        fs.rmSync(file);
+        fs.mkdirSync(file);
+        const unreadable = checkAgyGuardHook(dir);
+        assert.equal(unreadable.status, 'warn');
+        assert.match(unreadable.detail ?? '', /could not read/);
+        assert.doesNotMatch(unreadable.detail ?? '', /not valid JSON/);
     });
 });
 

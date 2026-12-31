@@ -2477,9 +2477,15 @@ function guardedTools(preToolUse, targets) {
   return tools;
 }
 function readHookConfig(filePath) {
-  if (!existsSync(filePath)) return { status: "missing" };
+  let raw;
   try {
-    return { status: "ok", value: JSON.parse(readFileSync(filePath, "utf8")) };
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { status: "missing" };
+    return { status: "unreadable", message: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    return { status: "ok", value: JSON.parse(raw) };
   } catch {
     return { status: "invalid" };
   }
@@ -2526,10 +2532,11 @@ function checkCodexGuardHook(cwd) {
   const tools = config3.status === "ok" && isRecord(config3.value) && isRecord(config3.value.hooks) ? guardedTools(config3.value.hooks.PreToolUse, CODEX_GUARD_HOOK_TOOLS) : /* @__PURE__ */ new Set();
   const problems = [];
   if (!guardScriptPresent(cwd)) problems.push("script missing \u2014 run `canon upgrade` to restore it");
-  if (config3.status === "invalid") problems.push("`.codex/hooks.json` is not valid JSON; fix the file first");
+  if (config3.status === "unreadable") problems.push(`could not read \`.codex/hooks.json\` (${config3.message})`);
+  else if (config3.status === "invalid") problems.push("`.codex/hooks.json` is not valid JSON; fix the file first");
   else if (!tools.has("Bash")) problems.push("canon-guard.mjs is not registered for Bash in `.codex/hooks.json`");
   if (problems.length === 0) return { label: ".codex/hooks.json", status: "pass", detail: "registered for Bash (apply_patch is not covered)" };
-  return { label: ".codex/hooks.json", status: "warn", detail: `${problems.join("; ")} \u2014 merge this snippet into .codex/hooks.json, then approve the hook with /hooks in Codex CLI (see the canon-ai README Guard hooks):
+  return { label: ".codex/hooks.json", status: "warn", detail: `${problems.join("; ")} \u2014 merge this snippet into .codex/hooks.json, then approve the hook with /hooks in Codex CLI (inline hooks in .codex/config.toml are not checked; see the canon-ai README Guard hooks):
 ${JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)}` };
 }
 function checkAgyGuardHook(cwd) {
@@ -2544,7 +2551,8 @@ function checkAgyGuardHook(cwd) {
   const missing = AGY_GUARD_HOOK_TOOLS.filter((tool) => !tools.has(tool));
   const problems = [];
   if (!guardScriptPresent(cwd)) problems.push("script missing \u2014 run `canon upgrade` to restore it");
-  if (config3.status === "invalid") problems.push("`.agents/hooks.json` is not valid JSON");
+  if (config3.status === "unreadable") problems.push(`could not read \`.agents/hooks.json\` (${config3.message})`);
+  else if (config3.status === "invalid") problems.push("`.agents/hooks.json` is not valid JSON");
   else if (missing.length === AGY_GUARD_HOOK_TOOLS.length) problems.push(`not registered in \`.agents/hooks.json\` for ${missing.join(", ")}`);
   else if (missing.length > 0) problems.push(`registered, but misses ${missing.join(", ")}`);
   if (problems.length === 0) return { label: ".agents/hooks.json", status: "pass", detail: "registered for run_command, write_file and edit_file (write_file/edit_file hook payload not yet verified live)" };
