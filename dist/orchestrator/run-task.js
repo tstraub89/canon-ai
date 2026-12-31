@@ -8090,7 +8090,7 @@ function promptColdReviewAgy(range) {
 }
 function promptAnchoredReview(state, input) {
   const { tasks } = state;
-  const { isRound1, roundN, maxIter } = resolveCodeReviewRound(tasks);
+  const { isRound1, roundN } = resolveCodeReviewRound(tasks);
   const taskPaths = tasks.map(({ taskId }) => {
     const dir = `tasks/${taskId}`;
     const prior = isRound1 ? "" : `, \`${dir}/review.md\``;
@@ -8101,8 +8101,8 @@ function promptAnchoredReview(state, input) {
   return render3("code-review-anchored.md", {
     isRound1,
     roundN,
-    priorIteration: maxIter,
-    iteration: maxIter + 1,
+    priorIteration: roundN,
+    iteration: roundN,
     taskPaths,
     scopeWord: isDelta ? "Delta" : "Full",
     scopeBase: input.scope.base,
@@ -8134,7 +8134,7 @@ function promptCodeReview(state, baseBranch, scopedDiff = null, coldLenses = nul
   const isDeltaScope = scopeInfo?.scope === "delta";
   const effectiveScopedDiff = isDeltaScope ? null : scopedDiff;
   const hasDiff = effectiveScopedDiff !== null;
-  const priorIteration = maxIter;
+  const priorIteration = roundN;
   const diffView = hasDiff ? {
     hasDiff,
     baseBranch: resolvedBaseBranch,

@@ -754,7 +754,7 @@ export function promptAnchoredReview(state: PipelineState, input: {
     carryTestGaps: boolean;
 }): string {
     const { tasks } = state;
-    const { isRound1, roundN, maxIter } = resolveCodeReviewRound(tasks);
+    const { isRound1, roundN } = resolveCodeReviewRound(tasks);
     const taskPaths = tasks.map(({ taskId }) => {
         const dir = `tasks/${taskId}`;
         const prior = isRound1 ? '' : `, \`${dir}/review.md\``;
@@ -763,7 +763,7 @@ export function promptAnchoredReview(state: PipelineState, input: {
     const isDelta = input.scope.scope === 'delta';
     const diff = isDelta ? null : input.diff;
     return render('code-review-anchored.md', {
-        isRound1, roundN, priorIteration: maxIter, iteration: maxIter + 1, taskPaths,
+        isRound1, roundN, priorIteration: roundN, iteration: roundN, taskPaths,
         scopeWord: isDelta ? 'Delta' : 'Full',
         scopeBase: input.scope.base,
         fullRange: `${input.baseBranch}...${input.pin?.headSha ?? 'HEAD'}`,
@@ -811,7 +811,7 @@ export function promptCodeReview(
     const isDeltaScope = scopeInfo?.scope === 'delta';
     const effectiveScopedDiff = isDeltaScope ? null : scopedDiff;
     const hasDiff = effectiveScopedDiff !== null;
-    const priorIteration = maxIter;
+    const priorIteration = roundN;
     const diffView = hasDiff
         ? {
             hasDiff,
