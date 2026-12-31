@@ -43,6 +43,10 @@ import {
     checkRuntimeFilesGitignored,
     checkRecommendedPermissions,
     checkGuardHook,
+    checkCodexGuardHook,
+    checkAgyGuardHook,
+    RECOMMENDED_CODEX_GUARD_HOOKS,
+    RECOMMENDED_AGY_GUARD_HOOKS,
     guardHookRegistration,
     GUARD_HOOK_PATH,
     GUARD_HOOK_TOOLS,
@@ -1882,6 +1886,48 @@ void test('guardHookNotice reports an unregistered or partially registered hook'
         writeSettings(dir, RECOMMENDED_GUARD_HOOKS);
         assert.equal(guardHookNotice(dir), null, 'full registration stays silent');
     });
+});
+
+void test('checkCodexGuardHook: registration, unrelated hooks and invalid JSON', () => {
+    withTempDir(dir => {
+        writeGuardScript(dir);
+        const codexDir = path.join(dir, '.codex');
+        fs.mkdirSync(codexDir, { recursive: true });
+        const check = checkCodexGuardHook(dir);
+        assert.equal(check.status, 'warn');
+        assert.match(check.detail ?? '', /approve the hook with \/hooks/);
+        assert.ok((check.detail ?? '').includes(JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)));
+        fs.writeFileSync(path.join(codexDir, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ command: 'other-hook' }] }] } }));
+        assert.match(checkCodexGuardHook(dir).detail ?? '', /not registered for Bash/);
+        fs.writeFileSync(path.join(codexDir, 'hooks.json'), JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS));
+        assert.equal(checkCodexGuardHook(dir).detail, 'registered for Bash (apply_patch is not covered)');
+        fs.writeFileSync(path.join(codexDir, 'hooks.json'), '{');
+        assert.match(checkCodexGuardHook(dir).detail ?? '', /not valid JSON/);
+    });
+});
+
+void test('checkAgyGuardHook: enabled named hooks union coverage and malformed shapes are safe', () => {
+    withTempDir(dir => {
+        writeGuardScript(dir);
+        const agents = path.join(dir, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const file = path.join(agents, 'hooks.json');
+        fs.writeFileSync(file, JSON.stringify(RECOMMENDED_AGY_GUARD_HOOKS));
+        assert.match(checkAgyGuardHook(dir).detail ?? '', /payload not yet verified live/);
+        fs.writeFileSync(file, JSON.stringify({ '$schema': 'ignore', off: { enabled: false, PreToolUse: RECOMMENDED_AGY_GUARD_HOOKS['canon-guard'].PreToolUse }, one: { PreToolUse: { matcher: 'run_command|write_file|edit_file', hooks: [{ command: 'canon-guard.mjs' }] } } }));
+        assert.equal(checkAgyGuardHook(dir).status, 'pass');
+        fs.writeFileSync(file, '{');
+        assert.match(checkAgyGuardHook(dir).detail ?? '', /not valid JSON/);
+    });
+});
+
+void test('README cross-harness guard JSON matches exported recommendations', () => {
+    const readme = fs.readFileSync(path.join(process.cwd(), 'README.md'), 'utf8');
+    const codex = readme.match(/#### Codex CLI[\s\S]*?```json\n([\s\S]*?)\n```/);
+    const agy = readme.match(/#### Antigravity[\s\S]*?```json\n([\s\S]*?)\n```/);
+    assert.ok(codex && agy);
+    assert.deepEqual(JSON.parse(codex[1]), RECOMMENDED_CODEX_GUARD_HOOKS);
+    assert.deepEqual(JSON.parse(agy[1]), RECOMMENDED_AGY_GUARD_HOOKS);
 });
 
 // ── Codex sandbox network check ─────────────────────────────────────────────

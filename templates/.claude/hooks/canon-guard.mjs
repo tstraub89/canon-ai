@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 const WRAPPERS = new Set(['env', 'command', 'exec', 'time', 'nohup', 'npx', 'sudo']);
+const CLAUDE_WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
+const AGY_WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 const GH_VALUE_FLAGS = new Set(['-t', '--subject', '-b', '--body', '-F', '--body-file', '-A', '--author-email', '--match-head-commit']);
 const PERL_VALUE_FLAGS = new Set(['M', 'm', 'I', 'e', 'E', 'F', 'x', 'V']);
 const PERL_DEBUG_FLAGS = new Set(['p', 's', 'l', 't', 'o', 'c', 'P', 'm', 'f', 'r', 'x', 'u', 'U', 'X', 'D', 'S', 'T', 'R', 'J', 'v', 'C', 'A', 'q', 'M', 'B', 'L', 'i', 'y']);
@@ -14,6 +16,11 @@ const GH_TIMEOUT_MS = Number(process.env.CANON_GUARD_GH_TIMEOUT_MS) || 3000;
 function main() {
     if (process.env.CANON_GUARD_TEST_THROW === '1') throw new Error('test seam');
     const payload = JSON.parse(readFileSync(0, 'utf8'));
+    if (isAntigravityPayload(payload)) {
+        const reason = evaluateAntigravity(payload);
+        if (reason) process.stdout.write(JSON.stringify({ decision: 'deny', reason }));
+        return;
+    }
     const reason = evaluate(payload);
     if (reason) {
         process.stdout.write(JSON.stringify({
@@ -38,18 +45,38 @@ function evaluate(payload) {
         return null;
     }
 
-    if (['Edit', 'Write', 'MultiEdit'].includes(payload.tool_name)) {
-        return isTaskStatusFile(payload.tool_input.file_path, payload.cwd)
-            ? statusReason(path.basename(path.dirname(payload.tool_input.file_path)))
-            : null;
+    if (CLAUDE_WRITE_TOOLS.has(payload.tool_name)) {
+        return evaluateStatusWrite(payload.tool_input.file_path, payload.cwd);
     }
 
-    if (payload.tool_name !== 'Bash' || typeof payload.tool_input.command !== 'string') return null;
+    if (payload.tool_name !== 'Bash') return null;
+    return evaluateShell(payload.tool_input.command, payload.cwd);
+}
 
-    const commands = scan(payload.tool_input.command);
-    return statusRuleBash(commands, payload.cwd) ??
+function isAntigravityPayload(payload) {
+    return isRecord(payload) && payload.hookEventName === 'PreToolUse' && isRecord(payload.toolCall);
+}
+
+function evaluateAntigravity(payload) {
+    const { cwd, toolCall } = payload;
+    if (typeof cwd !== 'string' || cwd === '' || !isRecord(toolCall.args)) return null;
+    if (toolCall.name === 'run_command') return evaluateShell(toolCall.args.CommandLine, cwd);
+    if (AGY_WRITE_TOOLS.has(toolCall.name)) return evaluateStatusWrite(toolCall.args.Path, cwd);
+    return null;
+}
+
+function evaluateShell(command, cwd) {
+    if (typeof command !== 'string') return null;
+    const commands = scan(command);
+    return statusRuleBash(commands, cwd) ??
         monitorRule(commands) ??
-        mergeRule(commands, payload.cwd);
+        mergeRule(commands, cwd);
+}
+
+function evaluateStatusWrite(filePath, cwd) {
+    return isTaskStatusFile(filePath, cwd)
+        ? statusReason(path.basename(path.dirname(path.resolve(cwd, filePath))))
+        : null;
 }
 
 function isRecord(value) {

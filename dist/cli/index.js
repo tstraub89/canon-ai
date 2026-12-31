@@ -2442,83 +2442,114 @@ var RECOMMENDED_GUARD_HOOKS = {
     }]
   }
 };
+var CODEX_GUARD_HOOK_TOOLS = ["Bash"];
+var RECOMMENDED_CODEX_GUARD_HOOKS = {
+  hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: 'root=$(git rev-parse --show-toplevel 2>/dev/null); test -n "$root" && test -f "$root/.claude/hooks/canon-guard.mjs" && node "$root/.claude/hooks/canon-guard.mjs" || true', timeout: 10 }] }] }
+};
+var AGY_GUARD_HOOK_TOOLS = ["run_command", "write_file", "edit_file"];
+var RECOMMENDED_AGY_GUARD_HOOKS = {
+  "canon-guard": { PreToolUse: [{ matcher: "run_command|write_file|edit_file", hooks: [{ type: "command", command: "test -f ../.claude/hooks/canon-guard.mjs && node ../.claude/hooks/canon-guard.mjs || true", timeout: 10 }] }] }
+};
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function readGuardHookTools(settingsPath) {
-  if (!existsSync(settingsPath)) return /* @__PURE__ */ new Set();
-  let parsed;
+function matcherCovers(matcher, tool) {
+  if (typeof matcher !== "string") return true;
+  const trimmed = matcher.trim();
+  if (trimmed === "" || trimmed === "*" || trimmed === ".*") return true;
+  const names = trimmed.replace(/[\^$()]/g, "").split("|").map((name) => name.trim());
+  if (names.includes(tool)) return true;
   try {
-    parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
+    return new RegExp(`^(?:${trimmed})$`).test(tool);
   } catch {
-    return /* @__PURE__ */ new Set();
+    return false;
   }
-  if (!isRecord(parsed) || !isRecord(parsed.hooks)) return /* @__PURE__ */ new Set();
-  const preToolUse = parsed.hooks.PreToolUse;
+}
+function guardedTools(preToolUse, targets) {
   const entries = Array.isArray(preToolUse) ? preToolUse : preToolUse === void 0 ? [] : [preToolUse];
   const tools = /* @__PURE__ */ new Set();
-  for (const rawEntry of entries) {
-    if (!isRecord(rawEntry)) continue;
-    const innerHooks = Array.isArray(rawEntry.hooks) ? rawEntry.hooks : [];
-    const runsGuard = innerHooks.some(
-      (hook) => isRecord(hook) && typeof hook.command === "string" && hook.command.includes("canon-guard.mjs")
-    );
-    if (!runsGuard) continue;
-    const matcher = rawEntry.matcher;
-    if (typeof matcher !== "string" || matcher.trim() === "" || matcher.trim() === "*") {
-      GUARD_HOOK_TOOLS.forEach((tool) => tools.add(tool));
-      continue;
-    }
-    const names = matcher.replace(/[\^$()]/g, "").split("|").map((name) => name.trim());
-    for (const tool of GUARD_HOOK_TOOLS) {
-      if (names.includes(tool)) tools.add(tool);
-    }
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    const innerHooks = Array.isArray(entry.hooks) ? entry.hooks : [];
+    if (!innerHooks.some((hook) => isRecord(hook) && typeof hook.command === "string" && hook.command.includes("canon-guard.mjs"))) continue;
+    for (const tool of targets) if (matcherCovers(entry.matcher, tool)) tools.add(tool);
   }
   return tools;
 }
+function readHookConfig(filePath) {
+  if (!existsSync(filePath)) return { status: "missing" };
+  try {
+    return { status: "ok", value: JSON.parse(readFileSync(filePath, "utf8")) };
+  } catch {
+    return { status: "invalid" };
+  }
+}
+function guardScriptPresent(cwd) {
+  try {
+    return statSync(join(cwd, GUARD_HOOK_PATH)).isFile();
+  } catch {
+    return false;
+  }
+}
+function readGuardHookTools(settingsPath) {
+  const config3 = readHookConfig(settingsPath);
+  if (config3.status !== "ok" || !isRecord(config3.value) || !isRecord(config3.value.hooks)) return /* @__PURE__ */ new Set();
+  return guardedTools(config3.value.hooks.PreToolUse, GUARD_HOOK_TOOLS);
+}
 function guardHookRegistration(cwd) {
   const tools = /* @__PURE__ */ new Set();
-  for (const settingsPath of [
-    join(cwd, ".claude", "settings.json"),
-    join(cwd, ".claude", "settings.local.json")
-  ]) {
+  for (const settingsPath of [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]) {
     readGuardHookTools(settingsPath).forEach((tool) => tools.add(tool));
   }
   if (GUARD_HOOK_TOOLS.every((tool) => tools.has(tool))) return "full";
   return tools.size > 0 ? "partial" : "none";
 }
 function checkGuardHook(cwd) {
-  const scriptPath = join(cwd, GUARD_HOOK_PATH);
-  let scriptPresent = false;
-  try {
-    scriptPresent = statSync(scriptPath).isFile();
-  } catch {
-  }
+  const scriptPresent = guardScriptPresent(cwd);
   const registration = guardHookRegistration(cwd);
-  if (scriptPresent && registration === "full") {
-    return { label: GUARD_HOOK_PATH, status: "pass", detail: "registered for Bash, Edit, Write and MultiEdit" };
-  }
+  if (scriptPresent && registration === "full") return { label: GUARD_HOOK_PATH, status: "pass", detail: "registered for Bash, Edit, Write and MultiEdit" };
   const missingTools = GUARD_HOOK_TOOLS.filter((tool) => !readGuardHookToolsFromProject(cwd).has(tool));
   const problems = [];
   if (!scriptPresent) problems.push("script missing \u2014 run `canon upgrade` to restore it");
   if (registration === "none") problems.push("not registered in `.claude/settings.json` or `.claude/settings.local.json`");
   if (registration === "partial") problems.push(`registered, but its matcher misses ${missingTools.join(", ")} \u2014 use matcher Bash|Edit|Write|MultiEdit`);
-  return {
-    label: GUARD_HOOK_PATH,
-    status: "warn",
-    detail: `${problems.join("; ")} \u2014 merge this snippet into your Claude Code settings (see the canon-ai README "Guard hooks"):
-${JSON.stringify(RECOMMENDED_GUARD_HOOKS, null, 2)}`
-  };
+  return { label: GUARD_HOOK_PATH, status: "warn", detail: `${problems.join("; ")} \u2014 merge this snippet into your Claude Code settings (see the canon-ai README "Guard hooks"):
+${JSON.stringify(RECOMMENDED_GUARD_HOOKS, null, 2)}` };
 }
 function readGuardHookToolsFromProject(cwd) {
   const tools = /* @__PURE__ */ new Set();
-  for (const settingsPath of [
-    join(cwd, ".claude", "settings.json"),
-    join(cwd, ".claude", "settings.local.json")
-  ]) {
-    readGuardHookTools(settingsPath).forEach((tool) => tools.add(tool));
-  }
+  for (const settingsPath of [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]) readGuardHookTools(settingsPath).forEach((tool) => tools.add(tool));
   return tools;
+}
+function checkCodexGuardHook(cwd) {
+  const config3 = readHookConfig(join(cwd, ".codex", "hooks.json"));
+  const tools = config3.status === "ok" && isRecord(config3.value) && isRecord(config3.value.hooks) ? guardedTools(config3.value.hooks.PreToolUse, CODEX_GUARD_HOOK_TOOLS) : /* @__PURE__ */ new Set();
+  const problems = [];
+  if (!guardScriptPresent(cwd)) problems.push("script missing \u2014 run `canon upgrade` to restore it");
+  if (config3.status === "invalid") problems.push("`.codex/hooks.json` is not valid JSON; fix the file first");
+  else if (!tools.has("Bash")) problems.push("canon-guard.mjs is not registered for Bash in `.codex/hooks.json`");
+  if (problems.length === 0) return { label: ".codex/hooks.json", status: "pass", detail: "registered for Bash (apply_patch is not covered)" };
+  return { label: ".codex/hooks.json", status: "warn", detail: `${problems.join("; ")} \u2014 merge this snippet into .codex/hooks.json, then approve the hook with /hooks in Codex CLI (see the canon-ai README Guard hooks):
+${JSON.stringify(RECOMMENDED_CODEX_GUARD_HOOKS, null, 2)}` };
+}
+function checkAgyGuardHook(cwd) {
+  const config3 = readHookConfig(join(cwd, ".agents", "hooks.json"));
+  const tools = /* @__PURE__ */ new Set();
+  if (config3.status === "ok" && isRecord(config3.value)) {
+    for (const entry of Object.values(config3.value)) {
+      if (!isRecord(entry) || entry.enabled === false) continue;
+      guardedTools(entry.PreToolUse, AGY_GUARD_HOOK_TOOLS).forEach((tool) => tools.add(tool));
+    }
+  }
+  const missing = AGY_GUARD_HOOK_TOOLS.filter((tool) => !tools.has(tool));
+  const problems = [];
+  if (!guardScriptPresent(cwd)) problems.push("script missing \u2014 run `canon upgrade` to restore it");
+  if (config3.status === "invalid") problems.push("`.agents/hooks.json` is not valid JSON");
+  else if (missing.length === AGY_GUARD_HOOK_TOOLS.length) problems.push(`not registered in \`.agents/hooks.json\` for ${missing.join(", ")}`);
+  else if (missing.length > 0) problems.push(`registered, but misses ${missing.join(", ")}`);
+  if (problems.length === 0) return { label: ".agents/hooks.json", status: "pass", detail: "registered for run_command, write_file and edit_file (write_file/edit_file hook payload not yet verified live)" };
+  return { label: ".agents/hooks.json", status: "warn", detail: `${problems.join("; ")} \u2014 merge this snippet into \`.agents/hooks.json\` (see the canon-ai README "Guard hooks"):
+${JSON.stringify(RECOMMENDED_AGY_GUARD_HOOKS, null, 2)}` };
 }
 var RECOMMENDED_NUDGE = [
   "This project uses canon, a spec-first multi-agent pipeline.",
@@ -3156,7 +3187,7 @@ function doctorCmd(args2) {
   ];
   const codexSandboxNetwork = requiredAgents.has("codex") ? checkCodexSandboxNetwork() : null;
   const configChecks = [
-    ...requiredAgents.has("codex") ? [checkCodexProjectTrust(cwd)] : [],
+    ...requiredAgents.has("codex") ? [checkCodexProjectTrust(cwd), checkCodexGuardHook(cwd)] : [],
     ...codexSandboxNetwork ? [codexSandboxNetwork] : [],
     ...checkClaudeConfig ? [checkRecommendedPermissions(cwd), checkGuardHook(cwd), checkLocalSettingsGitignored(cwd)] : [],
     checkRuntimeFilesGitignored(cwd),
@@ -3164,7 +3195,7 @@ function doctorCmd(args2) {
     checkCodeReviewConfig(cwd),
     rolesCheck,
     ...!providerError && (requiredAgents.has("codex") || !requiredAgents.has("agy")) ? [checkCodexConfig(cwd)] : [],
-    ...requiredAgents.has("agy") ? checkAgy(cwd, agyReachablePhases(roles)) : []
+    ...requiredAgents.has("agy") ? [checkAgyGuardHook(cwd), ...checkAgy(cwd, agyReachablePhases(roles))] : []
   ];
   const orchestratorChecks = checkActiveOrchestrators(cwd);
   console.log("\ncanon doctor\n");

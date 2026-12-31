@@ -227,7 +227,7 @@
   - **Remaining direction, if the README workaround proves insufficient**: Codex network access plus a prompt rule to delete the root and workspace links and install with a worktree-local package-manager cache, or a canon-run frozen install (`npm ci`, `pnpm install --frozen-lockfile`, Yarn `--immutable`, `bun install --frozen-lockfile`) in place of the link. Risks found for the canon-run install: kill the install's process group on timeout; lifecycle scripts run unsandboxed; pnpm and branch-added workspaces create directories the ignore gate cannot predict; untracked `.npmrc` is not carried into worktrees; hook installers may rewrite the main checkout's hooks.
   - **Effort**: `M`.
 
-- [ ] **Antigravity hook support for the canon guard**
+- [x] **Antigravity hook support for the canon guard** — shipped with Codex CLI Bash support; Codex `apply_patch` remains uncovered until its hook payload is verified.
   - `codex`, `agy` and `agy-codex` can run without Claude. Canon selects the author, reviewers, implementer and QA through the preset and the main checkout's `roles` config. Cross-harness skills live under .agents/skills/.
   - Antigravity lifecycle hooks use .agents/hooks.json (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`). Tool input is camelCase, such as `toolCall.name` and `toolCall.args.CommandLine` or `toolCall.args.Path`. `PreToolUse` expects `{ decision, reason }` and `SessionStart` expects `{ injectSteps: [{ systemMessage: { systemMessage } }] }`. Adapt those formats to the existing logic in `.claude/hooks/canon-guard.mjs` and ship registration guidance.
   - Preserve the distinction between agy deny rules and Claude guard hooks. Keep adopter-owned settings separate from managed scaffolding.

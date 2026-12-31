@@ -2,7 +2,7 @@
 
 Drop project-specific scripts here. These are orchestrator shell hooks: the orchestrator checks for them at defined points in the pipeline and runs them when present. Absence is the default — canon ships no orchestrator hooks in this directory.
 
-This directory's shell hooks are separate from canon's Claude Code guard hook, installed at `.claude/hooks/canon-guard.mjs`. The guard hook registers through a recommend-only entry in Claude Code settings; it does not add a script to this orchestrator hook directory.
+This directory's shell hooks are separate from canon's Claude Code, Codex CLI and Antigravity guard hook, installed at `.claude/hooks/canon-guard.mjs`. The guard hook registers through a recommend-only entry in Claude Code settings; it does not add a script to this orchestrator hook directory.
 
 ## Available hooks
 
