@@ -1,7 +1,7 @@
 {
   "id": "cross-harness-guard-hook",
   "title": "Support Antigravity and Codex CLI hooks in canon-guard.mjs",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-31",
   "updated": "2026-12-31",
   "branch": "task/cross-harness-guard-hook",
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
