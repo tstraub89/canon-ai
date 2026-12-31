@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--
+  Canon Framework Infographic — source for public/canon-framework.webp
+
+  Regenerate after editing (adjust height to match the bottom margin):
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+      --headless=new --screenshot=/tmp/canon-framework.png \
+      --window-size=1080,1688 --force-device-scale-factor=2 --hide-scrollbars \
+      --virtual-time-budget=1000 \
+      "file://$(pwd)/public/canon-framework.html"
+
+    cwebp -quiet -q 88 /tmp/canon-framework.png -o public/canon-framework.webp
+-->
+<meta charset="utf-8">
+<title>Canon Framework</title>
+<style>
+  :root {
+    --navy: #0f2347;
+    --navy-soft: #1e3a5f;
+    --teal: #0d9488;
+    --teal-dark: #0f766e;
+    --teal-tint: #f0fdfa;
+    --blue: #2563eb;
+    --blue-tint: #eff6ff;
+    --slate: #475569;
+    --slate-muted: #64748b;
+    --border: #cbd5e1;
+    --border-light: #e2e8f0;
+    --bg: #ffffff;
+    --card-bg: #f8fafc;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 1080px;
+    background: var(--bg);
+    color: var(--navy);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  .canvas {
+    width: 1080px;
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: #ffffff;
+  }
+
+  /* ── Header ─────────────────────────────────────────────── */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 26px;
+    padding: 2px 12px 6px;
+  }
+
+  .logo-crop {
+    width: 126px;
+    height: 112px;
+    overflow: hidden;
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .logo-crop img {
+    position: absolute;
+    width: 196px;
+    height: 196px;
+    left: -34px;
+    top: -10px;
+    display: block;
+  }
+
+  .header-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .brand-title {
+    font-size: 64px;
+    font-weight: 800;
+    letter-spacing: -2px;
+    line-height: 0.96;
+    color: var(--navy);
+  }
+
+  .brand-subtitle {
+    font-size: 23px;
+    font-weight: 700;
+    color: var(--navy);
+    letter-spacing: -0.2px;
+    margin-top: 2px;
+  }
+
+  .brand-tagline {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--teal);
+    letter-spacing: 0.1px;
+  }
+
+  /* ── Section Cards ──────────────────────────────────────── */
+  .section {
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    background: #ffffff;
+    padding: 15px 18px 14px;
+    box-shadow: 0 2px 8px rgba(15, 35, 71, 0.04);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--navy);
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .section-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .section-title {
+    font-size: 20px;
+    font-weight: 750;
+    color: var(--navy);
+    letter-spacing: -0.3px;
+    line-height: 1.15;
+  }
+
+  .section-subtitle {
+    font-size: 12.2px;
+    font-weight: 600;
+    color: var(--slate-muted);
+    line-height: 1.25;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    font-weight: 600;
+    color: var(--navy);
+    background: #eef2f7;
+    padding: 1px 4.5px;
+    border-radius: 4px;
+  }
+
+  .teal-foot {
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--teal-dark);
+    margin-top: auto;
+    padding-top: 10px;
+    line-height: 1.38;
+  }
+
+  .teal-foot code {
+    color: var(--teal-dark);
+    background: #e6f7f5;
+  }
+
+  /* ── Section 1: Core Idea ───────────────────────────────── */
+  .core-row {
+    display: grid;
+    grid-template-columns: 1fr 22px 1fr 22px 1fr 22px 1fr 22px 1.02fr;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .role-card {
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    background: var(--card-bg);
+    padding: 11px 10px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 6px;
+  }
+
+  .role-card.arbiter {
+    background: var(--teal-tint);
+    border-color: #5eead4;
+  }
+
+  .role-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1.5px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .role-card.arbiter .role-icon {
+    border-color: var(--teal);
+    border-width: 2.5px;
+    box-shadow: 0 0 0 4px rgba(13, 148, 136, 0.14);
+  }
+
+  .role-name {
+    font-size: 14px;
+    font-weight: 750;
+    color: var(--navy);
+  }
+
+  .role-desc {
+    font-size: 11.7px;
+    line-height: 1.3;
+    color: var(--slate);
+  }
+
+  .arrow-cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* ── Section 2: Pipeline Flow ───────────────────────────── */
+  .flow-row {
+    display: grid;
+    grid-template-columns: repeat(7, auto 1fr) auto;
+    align-items: center;
+    gap: 0;
+    padding: 2px 6px 4px;
+  }
+
+  .flow-step {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: 90px;
+  }
+
+  .flow-box {
+    width: 58px;
+    height: 58px;
+    border-radius: 11px;
+    border: 1.5px solid var(--border);
+    background: var(--card-bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .flow-box.gate {
+    border-color: var(--teal);
+    background: var(--teal-tint);
+  }
+
+  .flow-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--navy);
+    font-family: var(--mono);
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+  }
+
+  .flow-label.sans {
+    font-family: var(--sans);
+    color: var(--teal-dark);
+  }
+
+  .flow-arrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 22px;
+  }
+
+  .loop-wrap {
+    margin: 0 38px;
+    position: relative;
+  }
+
+  .loop-caption {
+    text-align: center;
+    margin-top: 2px;
+    line-height: 1.35;
+  }
+
+  .loop-caption .primary {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--navy);
+  }
+
+  .loop-caption .secondary {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--teal-dark);
+  }
+
+  /* ── Section 3: Review Lenses ───────────────────────────── */
+  .lenses-code-grid {
+    display: grid;
+    grid-template-columns: 1.34fr 38px 0.92fr;
+    align-items: center;
+    gap: 0;
+  }
+
+  .lenses-left {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .lens-box {
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    background: var(--card-bg);
+    padding: 9px 11px;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .lens-box svg {
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .lens-text {
+    font-size: 11.7px;
+    line-height: 1.34;
+    color: var(--slate);
+  }
+
+  .lens-text strong {
+    color: var(--navy);
+    font-weight: 700;
+  }
+
+  .foreman-box {
+    border: 1.5px solid var(--navy-soft);
+    border-radius: 10px;
+    background: #ffffff;
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 6px;
+    box-shadow: 0 2px 6px rgba(15, 35, 71, 0.05);
+  }
+
+  .foreman-box strong {
+    font-size: 13px;
+    color: var(--navy);
+  }
+
+  .foreman-box span {
+    font-size: 11.4px;
+    line-height: 1.32;
+    color: var(--slate);
+  }
+
+  .lens-divider {
+    border: 0;
+    border-top: 1px dashed var(--border);
+    margin: 12px 0;
+  }
+
+  .lenses-spec-grid {
+    display: grid;
+    grid-template-columns: 1.34fr 38px 0.92fr;
+    align-items: center;
+    gap: 0;
+  }
+
+  .spec-synth-box {
+    border: 1.5px solid #99f6e4;
+    border-radius: 10px;
+    background: var(--teal-tint);
+    padding: 9px 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .spec-synth-box svg { flex-shrink: 0; }
+
+  .spec-synth-text {
+    font-size: 11.3px;
+    line-height: 1.3;
+    color: var(--slate);
+  }
+
+  .spec-synth-text strong {
+    color: var(--navy);
+    font-weight: 700;
+  }
+
+  /* ── Section 4: Failure Modes Table ─────────────────────── */
+  .fm-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    font-size: 12.2px;
+  }
+
+  .fm-table th {
+    background: var(--navy);
+    color: #ffffff;
+    font-weight: 700;
+    text-align: left;
+    padding: 9px 12px;
+    font-size: 12.5px;
+  }
+
+  .fm-table th:first-child { width: 53%; border-right: 1px solid rgba(255,255,255,0.2); }
+
+  .fm-table td {
+    padding: 10px 12px;
+    line-height: 1.32;
+    color: var(--navy);
+    border-top: 1px solid var(--border-light);
+    vertical-align: middle;
+  }
+
+  .fm-table td:first-child {
+    border-right: 1px solid var(--border-light);
+    color: var(--slate);
+    font-weight: 500;
+  }
+
+  .fm-table td:last-child {
+    font-weight: 650;
+    color: var(--navy);
+  }
+
+  .fm-table tr:nth-child(even) td { background: var(--card-bg); }
+
+  /* ── Section 5: Knowledge Base Hub ──────────────────────── */
+  .kb-hub {
+    position: relative;
+    width: 100%;
+    height: 184px;
+    margin-top: 6px;
+  }
+
+  .kb-lines {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .kb-center {
+    position: absolute;
+    left: 50%;
+    top: 46%;
+    transform: translate(-50%, -50%);
+    width: 66px;
+    height: 66px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 2.5px solid var(--teal);
+    box-shadow: 0 0 0 5px rgba(13, 148, 136, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .kb-node {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    border: 1.5px solid var(--border-light);
+    border-radius: 8px;
+    padding: 5px 8px;
+    box-shadow: 0 1px 3px rgba(15, 35, 71, 0.04);
+  }
+
+  .kb-node svg { flex-shrink: 0; }
+
+  .kb-node-text {
+    font-size: 10.6px;
+    line-height: 1.25;
+    color: var(--slate);
+  }
+
+  .kb-node-text strong {
+    display: block;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--navy);
+    font-weight: 700;
+  }
+
+  .kb-tl { left: 0px; top: 4px; width: 178px; }
+  .kb-tr { right: 0px; top: 4px; width: 178px; }
+  .kb-ml { left: 0px; top: 70px; width: 184px; }
+  .kb-mr { right: 0px; top: 70px; width: 184px; }
+  .kb-bc { left: 50%; bottom: 2px; transform: translateX(-50%); width: 204px; }
+
+  /* ── Section 6: Learning Loop ───────────────────────────── */
+  .learn-wrap {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    margin: auto 0;
+    padding: 18px 0 6px;
+  }
+
+  .learn-row {
+    display: grid;
+    grid-template-columns: 1fr 16px 1fr 16px 1fr 16px 1fr 16px 1fr;
+    align-items: start;
+    gap: 0;
+  }
+
+  .learn-step {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 7px;
+  }
+
+  .learn-circle {
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    border: 2px solid var(--navy);
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .learn-circle.t { border-color: var(--teal); }
+
+  .learn-label {
+    font-size: 11.4px;
+    font-weight: 700;
+    color: var(--navy);
+    line-height: 1.24;
+  }
+
+  .learn-arrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 58px;
+  }
+
+  .learn-return {
+    margin: 2px 36px 0;
+  }
+
+  /* ── Section 7: Providers, Config & Tiers ───────────────── */
+  .p7-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .p7-row {
+    display: grid;
+    grid-template-columns: 74px 1fr;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .p7-label {
+    display: flex;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--teal-dark);
+    letter-spacing: 0.1px;
+  }
+
+  .presets-6 {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+  }
+
+  .preset-card {
+    border: 1.5px solid var(--border);
+    border-radius: 9px;
+    background: var(--card-bg);
+    padding: 8px 8px 7px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 4px;
+  }
+
+  .preset-card.default {
+    background: var(--blue-tint);
+    border-color: #93c5fd;
+  }
+
+  .preset-card.free {
+    background: var(--teal-tint);
+    border-color: #99f6e4;
+  }
+
+  .preset-name {
+    font-family: var(--mono);
+    font-size: 12.2px;
+    font-weight: 750;
+    color: var(--navy);
+  }
+
+  .preset-desc {
+    font-size: 10.6px;
+    line-height: 1.26;
+    color: var(--slate);
+  }
+
+  .preset-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    text-transform: uppercase;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    margin-top: 1px;
+  }
+
+  .tag-default { background: #dbeafe; color: #1d4ed8; }
+  .tag-free { background: #ccfbf1; color: #0f766e; }
+  .tag-claude { background: #e2e8f0; color: #334155; }
+
+  .duo-cards {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .info-card {
+    border: 1.5px solid var(--border);
+    border-radius: 9px;
+    background: var(--card-bg);
+    padding: 9px 12px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .info-card svg { flex-shrink: 0; }
+
+  .info-text {
+    font-size: 11.7px;
+    line-height: 1.35;
+    color: var(--slate);
+  }
+
+  .info-text strong {
+    color: var(--navy);
+    font-weight: 750;
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <!-- ══ Header ═════════════════════════════════════════════ -->
+  <header class="header">
+    <div class="logo-crop">
+      <img src="./canon-logo.webp" alt="Canon emblem">
+    </div>
+    <div class="header-text">
+      <div class="brand-title">Canon</div>
+      <div class="brand-subtitle">The law your agents work under</div>
+      <div class="brand-tagline">A spec-first, multi-agent coding pipeline for AI-driven software development</div>
+    </div>
+  </header>
+
+  <!-- ══ 1. Core Idea ═══════════════════════════════════════ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="badge">1</div>
+      <div class="section-title">Core Idea</div>
+    </div>
+    <div class="core-row">
+      <div class="role-card">
+        <div class="role-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="8" width="16" height="11" rx="3"/>
+            <path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5"/>
+            <circle cx="12" cy="3" r="1" fill="#0d9488" stroke="none"/>
+          </svg>
+        </div>
+        <div class="role-name">Author</div>
+        <div class="role-desc">Writes specs and plans before code</div>
+      </div>
+
+      <div class="arrow-cell">
+        <svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+
+      <div class="role-card">
+        <div class="role-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+            <path d="M3 8.5h18"/>
+            <path d="M7.5 12.5l3 2.5-3 2.5M12.5 17.5h4" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="role-name">Implementer</div>
+        <div class="role-desc">Writes code and handoff report</div>
+      </div>
+
+      <div class="arrow-cell">
+        <svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+
+      <div class="role-card">
+        <div class="role-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9" cy="8.5" r="3"/>
+            <circle cx="16.5" cy="9.5" r="2.3" stroke="#0d9488"/>
+            <path d="M3.5 18.5c0-3 2.4-5 5.5-5s5.5 2 5.5 5"/>
+            <path d="M15 14c2.4.2 4.5 1.8 4.5 4.5" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="role-name">Reviewers</div>
+        <div class="role-desc">Independent spec &amp; code review</div>
+      </div>
+
+      <div class="arrow-cell">
+        <svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+
+      <div class="role-card">
+        <div class="role-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6l7-3z"/>
+            <path d="M8.8 12l2.2 2.2 4.2-4.4" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="role-name">QA</div>
+        <div class="role-desc">Verifies docs &amp; writes summary</div>
+      </div>
+
+      <div class="arrow-cell">
+        <svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0d9488" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+
+      <div class="role-card arbiter">
+        <div class="role-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="9.5" r="5"/>
+            <path d="M12 7.2l.8 1.6 1.8.2-1.3 1.2.3 1.8-1.6-.9-1.6.9.3-1.8-1.3-1.2 1.8-.2z"/>
+            <path d="M9 13.8l-1.2 6.2 4.2-2.2 4.2 2.2-1.2-6.2" stroke="#0f2347"/>
+          </svg>
+        </div>
+        <div class="role-name">Human</div>
+        <div class="role-desc">Approves, tests &amp; ships — final arbiter</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 2. Pipeline Flow ═══════════════════════════════════ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="badge">2</div>
+      <div class="section-title">Pipeline Flow</div>
+    </div>
+    <div class="flow-row">
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 3v5h5"/>
+            <path d="M9 13h6M9 16.5h4" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="flow-label">spec</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="2.5"/>
+            <path d="M4 9h16"/>
+            <path d="M8.5 14.5l2.3 2.3 4.7-4.8" stroke="#0d9488" stroke-width="2.1"/>
+          </svg>
+        </div>
+        <div class="flow-label">spec_review</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box gate">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="11" width="14" height="10" rx="2"/>
+            <path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>
+            <circle cx="12" cy="16" r="1.4" fill="#0d9488" stroke="none"/>
+          </svg>
+        </div>
+        <div class="flow-label sans">human gate</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="4" width="14" height="17" rx="2"/>
+            <path d="M9 4V3h6v1"/>
+            <circle cx="9.5" cy="11" r="1.6" stroke="#0d9488"/>
+            <circle cx="14.5" cy="16" r="1.6" stroke="#0d9488"/>
+            <path d="M10.7 12.2l2.6 2.6" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="flow-label">plan</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.5 8L4 12l4.5 4M15.5 8L20 12l-4.5 4"/>
+            <path d="M13.5 6.5l-3 11" stroke="#0d9488"/>
+          </svg>
+        </div>
+        <div class="flow-label">implement</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10.8" cy="10.8" r="6.5"/>
+            <path d="M15.6 15.6L20 20"/>
+            <path d="M8.8 9l-1.8 1.8 1.8 1.8M12.8 9l1.8 1.8-1.8 1.8" stroke="#0d9488" stroke-width="1.7"/>
+          </svg>
+        </div>
+        <div class="flow-label">code_review</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6l7-3z"/>
+            <path d="M8.8 12l2.2 2.2 4.2-4.4" stroke="#0d9488" stroke-width="2.1"/>
+          </svg>
+        </div>
+        <div class="flow-label">qa</div>
+      </div>
+      <div class="flow-arrow"><svg width="20" height="14" viewBox="0 0 20 14"><path d="M1 7h15M11 2l6 5-6 5" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+      <div class="flow-step">
+        <div class="flow-box gate">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="8.5" r="3" stroke="#0d9488"/>
+            <path d="M6.8 19c0-2.8 2.3-4.6 5.2-4.6s5.2 1.8 5.2 4.6" stroke="#0d9488"/>
+            <circle cx="5.5" cy="10.5" r="2"/>
+            <circle cx="18.5" cy="10.5" r="2"/>
+            <path d="M2.5 18c0-1.9 1.2-3.2 3-3.5M21.5 18c0-1.9-1.2-3.2-3-3.5"/>
+          </svg>
+        </div>
+        <div class="flow-label">human_review</div>
+      </div>
+    </div>
+
+    <div class="loop-wrap">
+      <svg width="100%" height="26" viewBox="0 0 912 26">
+        <path d="M902 4v12a8 8 0 0 1-8 8H18a8 8 0 0 1-8-8V5" fill="none" stroke="#0d9488" stroke-width="2" stroke-dasharray="6 5"/>
+        <path d="M5 10l5-6 5 6" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M897 10l5-6 5 6" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div class="loop-caption">
+      <div class="primary">Automatic loops on <code>changes_requested</code> verdicts</div>
+      <div class="secondary">Runaway review loops auto-block and escalate to human</div>
+    </div>
+  </section>
+
+  <!-- ══ 3 & 4 Row ══════════════════════════════════════════ -->
+  <div class="grid-2">
+    <!-- 3. Review Lenses -->
+    <section class="section">
+      <div class="section-head">
+        <div class="badge">3</div>
+        <div class="section-title-wrap">
+          <div class="section-title">Review Lenses</div>
+          <div class="section-subtitle">Orchestrator-run · read-only where supported</div>
+        </div>
+      </div>
+
+      <div class="lenses-code-grid">
+        <div class="lenses-left">
+          <div class="lens-box">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="5.5" r="2.2"/>
+              <path d="M12 7.7V20M8 10.5h8M5.5 14c0 3.6 2.9 6 6.5 6s6.5-2.4 6.5-6"/>
+            </svg>
+            <div class="lens-text"><strong>Anchored review</strong> — checks the diff against the spec &amp; acceptance criteria</div>
+          </div>
+
+          <div class="lens-box">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2.5v19M3.5 7.5l17 9M20.5 7.5l-17 9"/>
+              <path d="M9.5 4.8L12 7l2.5-2.2M9.5 19.2L12 17l2.5 2.2"/>
+            </svg>
+            <div class="lens-text"><strong>Cold lenses</strong> — spec-blind diff review via <code>roles.cold_reviewers</code> (Claude, Codex, Gemini/<code>agy</code>, or <code>[]</code> for anchored-only)</div>
+          </div>
+        </div>
+
+        <svg width="38" height="128" viewBox="0 0 38 128">
+          <path d="M2 30H16a4 4 0 0 1 4 4v60a4 4 0 0 1-4 4H2" fill="none" stroke="#0d9488" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M20 64h14M28 58l7 6-7 6" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+
+        <div class="foreman-box">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 5l5 5-3 3-5-5 3-3z"/>
+            <path d="M12 10L5.5 16.5a1.8 1.8 0 0 0 2.5 2.5L14.5 12.5"/>
+            <path d="M4 20.5h12" stroke="#0f2347"/>
+          </svg>
+          <strong>Foreman</strong>
+          <span>Synthesis-only verdict from anchored + cold lenses</span>
+        </div>
+      </div>
+
+      <hr class="lens-divider">
+
+      <div class="lenses-spec-grid">
+        <div class="lens-box">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z"/>
+            <path d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5" stroke="#0f2347"/>
+          </svg>
+          <div class="lens-text"><strong>Parallel spec lenses</strong> (optional) — <code>roles.spec_reviewers</code></div>
+        </div>
+
+        <svg width="38" height="28" viewBox="0 0 38 28">
+          <path d="M3 14h31M28 8l7 6-7 6" fill="none" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+
+        <div class="spec-synth-box">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="2.5"/>
+            <path d="M8.5 12.5l2.3 2.3 4.7-4.8" stroke="#0d9488"/>
+          </svg>
+          <div class="spec-synth-text"><strong>Spec reviewer</strong> synthesizes one verdict</div>
+        </div>
+      </div>
+
+      <div class="teal-foot">No agent reviews its own work.</div>
+    </section>
+
+    <!-- 4. Failure Modes → Structural Answers -->
+    <section class="section">
+      <div class="section-head">
+        <div class="badge">4</div>
+        <div class="section-title">Failure Modes → Structural Answers</div>
+      </div>
+      <table class="fm-table">
+        <thead>
+          <tr>
+            <th>Common failure mode</th>
+            <th>Canon’s answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Jumps to implementation before requirements are clear</td>
+            <td>Spec phase first</td>
+          </tr>
+          <tr>
+            <td>Silently drops a requirement</td>
+            <td>Spec-compliance gate in code review</td>
+          </tr>
+          <tr>
+            <td>Reinvents an existing pattern</td>
+            <td>Pitfalls matched to the files a task touches</td>
+          </tr>
+          <tr>
+            <td>Re-debates a settled decision</td>
+            <td><code>decisions.md</code></td>
+          </tr>
+          <tr>
+            <td>Forgets past mistakes</td>
+            <td><code>lessons-learned.md</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- ══ 5 & 6 Row ══════════════════════════════════════════ -->
+  <div class="grid-2">
+    <!-- 5. The Canon Knowledge Base -->
+    <section class="section">
+      <div class="section-head">
+        <div class="badge">5</div>
+        <div class="section-title">The Canon Knowledge Base</div>
+      </div>
+      <div class="kb-hub">
+        <svg class="kb-lines" viewBox="0 0 476 184">
+          <line x1="238" y1="84" x2="178" y2="29" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 4"/>
+          <line x1="238" y1="84" x2="298" y2="29" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 4"/>
+          <line x1="238" y1="84" x2="184" y2="90" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 4"/>
+          <line x1="238" y1="84" x2="292" y2="90" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 4"/>
+          <line x1="238" y1="117" x2="238" y2="138" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 4"/>
+        </svg>
+
+        <div class="kb-center">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v16H4.5A2.5 2.5 0 0 0 2 21.5z"/>
+            <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v16h7.5a2.5 2.5 0 0 1 2.5 2.5z"/>
+            <path d="M5.5 7.5H9M5.5 11H9M15 7.5h3.5M15 11h3.5" stroke="#0d9488"/>
+          </svg>
+        </div>
+
+        <div class="kb-node kb-tl">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#0d9488"/></svg>
+          <div class="kb-node-text"><strong>docs/patterns.md</strong>Recurring patterns</div>
+        </div>
+
+        <div class="kb-node kb-tr">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#0d9488"/></svg>
+          <div class="kb-node-text"><strong>docs/decisions.md</strong>Settled decisions</div>
+        </div>
+
+        <div class="kb-node kb-ml">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#0d9488"/></svg>
+          <div class="kb-node-text"><strong>docs/lessons-learned.md</strong>Cross-task wisdom</div>
+        </div>
+
+        <div class="kb-node kb-mr">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#0d9488"/></svg>
+          <div class="kb-node-text"><strong>docs/codebase-map.md</strong>Structure &amp; navigation</div>
+        </div>
+
+        <div class="kb-node kb-bc">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#0d9488"/></svg>
+          <div class="kb-node-text"><strong>docs/product-context.md</strong>User-visible behavior</div>
+        </div>
+      </div>
+
+      <div class="teal-foot">
+        Rules and doc excerpts are injected just-in-time by per-phase prompts and <code>/canon-*</code> skills — cross-agent skills live in <code>.agents/skills/</code>.
+      </div>
+    </section>
+
+    <!-- 6. Compounding Learning Loop -->
+    <section class="section">
+      <div class="section-head">
+        <div class="badge">6</div>
+        <div class="section-title">Compounding Learning Loop</div>
+      </div>
+
+      <div class="learn-wrap">
+        <div class="learn-row">
+          <div class="learn-step">
+            <div class="learn-circle">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3c3 2.5 4.5 6 4.5 10l-4.5 3-4.5-3C7.5 9 9 5.5 12 3z"/>
+                <circle cx="12" cy="9.5" r="1.4" stroke="#0d9488"/>
+                <path d="M7.5 13L5 16h3M16.5 13L19 16h-3"/>
+              </svg>
+            </div>
+            <div class="learn-label">1 Ship<br>work</div>
+          </div>
+
+          <div class="learn-arrow"><svg width="16" height="12" viewBox="0 0 16 12"><path d="M1 6h12M9 2l4.5 4L9 10" fill="none" stroke="#0f2347" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+          <div class="learn-step">
+            <div class="learn-circle t">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="10.5" cy="10.5" r="6"/>
+                <path d="M15 15l5 5" stroke="#0d9488" stroke-width="2.1"/>
+              </svg>
+            </div>
+            <div class="learn-label">2 Catch<br>misses</div>
+          </div>
+
+          <div class="learn-arrow"><svg width="16" height="12" viewBox="0 0 16 12"><path d="M1 6h12M9 2l4.5 4L9 10" fill="none" stroke="#0f2347" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+          <div class="learn-step">
+            <div class="learn-circle">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="4" width="14" height="16" rx="2"/>
+                <path d="M9 3v2M15 3v2M8.5 10h7M8.5 13.5h7M8.5 17h4" stroke="#0d9488"/>
+              </svg>
+            </div>
+            <div class="learn-label">3 Record<br>lesson</div>
+          </div>
+
+          <div class="learn-arrow"><svg width="16" height="12" viewBox="0 0 16 12"><path d="M1 6h12M9 2l4.5 4L9 10" fill="none" stroke="#0f2347" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+          <div class="learn-step">
+            <div class="learn-circle t">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6.5 17.5a4 4 0 0 1-.8-7.9A5.5 5.5 0 0 1 16.5 8a4.2 4.2 0 0 1 1 8.3"/>
+                <path d="M12 19v-7M9.2 14.8L12 12l2.8 2.8" stroke="#0f2347"/>
+              </svg>
+            </div>
+            <div class="learn-label">4 Promote<br>into canon</div>
+          </div>
+
+          <div class="learn-arrow"><svg width="16" height="12" viewBox="0 0 16 12"><path d="M1 6h12M9 2l4.5 4L9 10" fill="none" stroke="#0f2347" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+
+          <div class="learn-step">
+            <div class="learn-circle">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19h16M6.5 19v-4M11 19v-6.5M15.5 19v-9"/>
+                <path d="M6.5 11.5l4.5-3.5 3.5 2 4.5-4.5" stroke="#0d9488" stroke-width="2"/>
+                <path d="M16 5.5h3v3" stroke="#0d9488"/>
+              </svg>
+            </div>
+            <div class="learn-label">5 Improve<br>next run</div>
+          </div>
+        </div>
+
+        <div class="learn-return">
+          <svg width="100%" height="34" viewBox="0 0 404 34">
+            <path d="M396 3v15a10 10 0 0 1-10 10H18a10 10 0 0 1-10-10V5" fill="none" stroke="#0f2347" stroke-width="2.1"/>
+            <path d="M3 10l5-6 5 6" fill="none" stroke="#0f2347" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="teal-foot">The value compounds with use.</div>
+    </section>
+  </div>
+
+  <!-- ══ 7. Providers, Config & Tiers ═══════════════════════ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="badge">7</div>
+      <div class="section-title">Providers, Config &amp; Tiers</div>
+    </div>
+
+    <div class="p7-grid">
+      <!-- Presets row -->
+      <div class="p7-row">
+        <div class="p7-label">Presets</div>
+        <div class="presets-6">
+          <div class="preset-card default">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="1.9">
+              <circle cx="9.2" cy="12" r="5.5" stroke="#2563eb"/>
+              <circle cx="14.8" cy="12" r="5.5" stroke="#0d9488"/>
+            </svg>
+            <div class="preset-name">mixed</div>
+            <div class="preset-desc">Claude + Codex</div>
+            <span class="preset-tag tag-default">default</span>
+          </div>
+
+          <div class="preset-card">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9">
+              <circle cx="12" cy="12" r="6.5"/>
+              <circle cx="12" cy="12" r="2.2" fill="#0f2347" stroke="none"/>
+            </svg>
+            <div class="preset-name">claude</div>
+            <div class="preset-desc">Claude only</div>
+            <span class="preset-tag tag-claude">single vendor</span>
+          </div>
+
+          <div class="preset-card">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linejoin="round">
+              <path d="M12 4l2.1 5.9L20 12l-5.9 2.1L12 20l-2.1-5.9L4 12l5.9-2.1z" stroke="#0d9488"/>
+            </svg>
+            <div class="preset-name">gemini</div>
+            <div class="preset-desc">Claude + Gemini</div>
+            <span class="preset-tag tag-claude">hybrid</span>
+          </div>
+
+          <div class="preset-card free">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 7l-4 5 4 5M16 7l4 5-4 5"/>
+              <path d="M13.5 6l-3 12" stroke="#0d9488"/>
+            </svg>
+            <div class="preset-name">codex</div>
+            <div class="preset-desc">Codex only</div>
+            <span class="preset-tag tag-free">claude-free</span>
+          </div>
+
+          <div class="preset-card free">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linejoin="round">
+              <path d="M12 3.5l7 4v9l-7 4-7-4v-9z"/>
+              <path d="M12 12l7-4.5M12 12v8.5M12 12L5 7.5" stroke="#0f2347" stroke-width="1.5"/>
+            </svg>
+            <div class="preset-name">agy</div>
+            <div class="preset-desc">Gemini only</div>
+            <span class="preset-tag tag-free">claude-free</span>
+          </div>
+
+          <div class="preset-card free">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4l8 4-8 4-8-4z" stroke="#0d9488"/>
+              <path d="M4 12.5l8 4 8-4M4 17l8 4 8-4" stroke="#0f2347"/>
+            </svg>
+            <div class="preset-name">agy-codex</div>
+            <div class="preset-desc">Gemini + Codex</div>
+            <span class="preset-tag tag-free">claude-free</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Config row -->
+      <div class="p7-row">
+        <div class="p7-label">Config</div>
+        <div class="duo-cards">
+          <div class="info-card">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/>
+              <path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2" stroke="#0d9488"/>
+              <circle cx="12" cy="12" r="1.4" fill="#0d9488" stroke="none"/>
+            </svg>
+            <div class="info-text">
+              <strong>Per-role overrides</strong> — <code>.canon/config.json</code> <code>roles</code> assigns Claude, Codex, or Gemini (<code>agy</code>) per role, plus <code>spec_reviewers</code> &amp; <code>cold_reviewers</code>.
+            </div>
+          </div>
+
+          <div class="info-card">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#0f2347" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6l7-3z"/>
+              <path d="M9 12l2 2 4-4" stroke="#0d9488" stroke-width="2.1"/>
+            </svg>
+            <div class="info-text">
+              <strong>Cross-harness</strong> — <code>.agents/skills/</code> across coding agents; guard hooks cover Claude Code, Codex CLI &amp; Antigravity (blocks <code>status.json</code> writes, piped polling &amp; task merges).
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tiers row -->
+      <div class="p7-row">
+        <div class="p7-label">Tiers</div>
+        <div class="duo-cards">
+          <div class="info-card">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
+              <path d="M13.5 2L5 13h6l-1.5 9L19 10.5h-6z" fill="#0d9488"/>
+            </svg>
+            <div class="info-text">
+              <strong>Fast tier</strong> — XS tasks (non-delicate); spec + plan in one session; human gate replaces <code>spec_review</code>.
+            </div>
+          </div>
+
+          <div class="info-card">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linejoin="round">
+              <path d="M12 3l9 4.5-9 4.5-9-4.5z" fill="#0d9488" fill-opacity="0.16" stroke="#0d9488"/>
+              <path d="M3 12l9 4.5 9-4.5" stroke="#0f2347"/>
+              <path d="M3 16.5L12 21l9-4.5" stroke="#0f2347"/>
+            </svg>
+            <div class="info-text">
+              <strong>Full tier</strong> — S / M / L / XL / delicate tasks; separate phases; specs reviewed before the human gate.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>
