@@ -14,3 +14,12 @@
 | 2026-12-31T06:10:19.683Z | doctor-codex-home | spec_review | codex:spec-review-lens | gpt-6-luna | 0 | 46.0s | 126487 | ok | high | commands=2; empty=0; reasoning=1615 |
 | 2026-12-31T06:11:00.045Z | doctor-codex-home | spec_review | codex | gpt-6-luna | 0 | 40.3s | 129486 | ok | high | commands=3; empty=0; reasoning=747 |
 | 2026-12-31T06:12:09.873Z | doctor-codex-home | plan | agy | gemini-helium-medium | 0 | 41.4s | 78774 | ok | medium | commands=3; empty=0; reasoning=2045 |
+| 2026-12-31T06:28:07.766Z | doctor-codex-home | implement | codex | gpt-6-luna | 0 | 504.8s | 4329511 | ok | high | commands=30; empty=0; reasoning=6075 |
+| 2026-12-31T06:30:49.958Z | doctor-codex-home | code_review | codex:code-review-cold | gpt-6-luna | 0 | 21.8s | - | ok | high | - |
+| 2026-12-31T06:34:00.755Z | doctor-codex-home | code_review | agy:code-review-anchored | gemini-helium-high | 0 | 212.6s | 160023 | ok | high | commands=14; empty=0; reasoning=16734 |
+| 2026-12-31T06:35:12.467Z | doctor-codex-home | code_review | agy | gemini-helium-high | 0 | 71.7s | 109629 | ok | high | commands=4; empty=0; reasoning=9576 |
+| 2026-12-31T06:37:56.112Z | doctor-codex-home | implement | codex | gpt-6-luna | 1 | 163.1s | 7462368 | ok | high | commands=10; empty=0; reasoning=13222 |
+| 2026-12-31T06:38:39.886Z | doctor-codex-home | code_review | codex:code-review-cold | gpt-6-luna | 1 | 42.8s | - | ok | high | - |
+| 2026-12-31T06:39:02.537Z | doctor-codex-home | code_review | agy:code-review-anchored | gemini-helium-high | 1 | 65.4s | 89146 | ok | high | commands=9; empty=0; reasoning=11010 |
+| 2026-12-31T06:39:30.337Z | doctor-codex-home | code_review | agy | gemini-helium-high | 1 | 27.8s | 136300 | ok | high | commands=2; empty=0; reasoning=12574 |
+| 2026-12-31T06:40:31.627Z | doctor-codex-home | qa | agy | gemini-helium-medium | 0 | 60.7s | 93198 | ok | medium | commands=5; empty=0; reasoning=4090 |
