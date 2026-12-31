@@ -63,17 +63,17 @@ None.
 | Category | Follow-up | Tracked |
 |---|---|---|
 | scope | Update `README.md:353`, `.canon/README.md:39`, and `templates/.canon/README.md:39` to mention `$CODEX_HOME/config.toml` with the `~/.codex/config.toml` fallback (outside QA docs-freshness list and spec Affected Files). | post-ship |
-| scope | Update the `~/.codex/config.toml` error message wording in `src/orchestrator/agents/codex.ts:65` (excluded by spec Non-Goals). | untracked |
-| scope | `docs/decisions.md:336` mentions `~/.codex/config.toml` for personal Codex defaults (general guidance, excluded by spec Non-Goals). | untracked |
+| scope | Update the `~/.codex/config.toml` error message wording in `src/orchestrator/agents/codex.ts:65` (excluded by spec Non-Goals). | dropped |
+| scope | `docs/decisions.md:336` mentions `~/.codex/config.toml` for personal Codex defaults (general guidance, excluded by spec Non-Goals). | dropped |
 | observation | Iteration 1 `npm test` hung after printing test cases inside the Codex sandbox, while the full suite passed outside it. | #196 |
-| risk | `tests/cli.test.ts:2212` (`doctor mixed provider warns about Codex sandbox network on Linux`, skipped on macOS) adds `delete baseEnv.CODEX_HOME;` at line 2220 and was not marked as CI-only-verified in `tasks/doctor-codex-home/handoff.md`. | untracked |
-| nit | `tasks/doctor-codex-home/handoff.md:193` — Iteration 2's `Red-First Evidence` row summarizes the three pre-fix behavioral failures in prose rather than pasting verbatim assertion output, references deleted temporary file [tests/doctor-codex-home-red.tmp.test.ts](tests/doctor-codex-home-red.tmp.test.ts), and omits `checkCodexProjectTrust`'s pre-fix warning-path assertion. | untracked |
-| nit | `tasks/doctor-codex-home/handoff.md:199` — Iteration 2's `Test integrity` row omits explicit mention of the two modified spawned doctor tests (`tests/cli.test.ts:2204`, `tests/cli.test.ts:2220`). | untracked |
-| nit | `tasks/doctor-codex-home/handoff.md:122` — Baseline `## Ready for Review` checkboxes (lines 122–124) remain unchecked after Iteration 2 updated AC-4, AC-5, and `npm test` to Met/Pass. | untracked |
-| nit | `tasks/doctor-codex-home/handoff.md:204` — Iteration 2 `### Blockers` attributes all deferred restatements to `tasks/doctor-codex-home/spec.md` §Non-Goals, whereas `.canon/README.md` and `templates/.canon/README.md` are deferred by §Affected Files scope rather than named verbatim in §Non-Goals. | untracked |
-| nit | `src/cli/commands/doctor.ts:478` — Pre-existing JSDoc comment on `parseCodexProjectTrust` still mentions `~/.codex/config.toml` (non-runtime, outside AC-3). | untracked |
-| nit | `src/cli/commands/doctor.ts:706` — Pre-existing ancestor-untrusted warning branch in `checkCodexProjectTrust` does not include `${configPath}` (outside the four warning branches named in AC-2). | untracked |
-| nit | `tests/cli.test.ts:2070` — Writes to `path.join(homeDir, '.codex', 'config.toml')` instead of reusing `defaultPath` defined at `tests/cli.test.ts:2054`. | untracked |
+| risk | `tests/cli.test.ts:2212` (`doctor mixed provider warns about Codex sandbox network on Linux`, skipped on macOS) adds `delete baseEnv.CODEX_HOME;` at line 2220 and was not marked as CI-only-verified in `tasks/doctor-codex-home/handoff.md`. | dropped |
+| nit | `tasks/doctor-codex-home/handoff.md:193` — Iteration 2's `Red-First Evidence` row summarizes the three pre-fix behavioral failures in prose rather than pasting verbatim assertion output, references deleted temporary file [tests/doctor-codex-home-red.tmp.test.ts](tests/doctor-codex-home-red.tmp.test.ts), and omits `checkCodexProjectTrust`'s pre-fix warning-path assertion. | dropped |
+| nit | `tasks/doctor-codex-home/handoff.md:199` — Iteration 2's `Test integrity` row omits explicit mention of the two modified spawned doctor tests (`tests/cli.test.ts:2204`, `tests/cli.test.ts:2220`). | dropped |
+| nit | `tasks/doctor-codex-home/handoff.md:122` — Baseline `## Ready for Review` checkboxes (lines 122–124) remain unchecked after Iteration 2 updated AC-4, AC-5, and `npm test` to Met/Pass. | dropped |
+| nit | `tasks/doctor-codex-home/handoff.md:204` — Iteration 2 `### Blockers` attributes all deferred restatements to `tasks/doctor-codex-home/spec.md` §Non-Goals, whereas `.canon/README.md` and `templates/.canon/README.md` are deferred by §Affected Files scope rather than named verbatim in §Non-Goals. | dropped |
+| nit | `src/cli/commands/doctor.ts:478` — Pre-existing JSDoc comment on `parseCodexProjectTrust` still mentions `~/.codex/config.toml` (non-runtime, outside AC-3). | dropped |
+| nit | `src/cli/commands/doctor.ts:706` — Pre-existing ancestor-untrusted warning branch in `checkCodexProjectTrust` does not include `${configPath}` (outside the four warning branches named in AC-2). | dropped |
+| nit | `tests/cli.test.ts:2070` — Writes to `path.join(homeDir, '.codex', 'config.toml')` instead of reusing `defaultPath` defined at `tests/cli.test.ts:2054`. | dropped |
 
 ## Proposed Changelog
 

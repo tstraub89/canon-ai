@@ -1,15 +1,15 @@
 {
   "id": "doctor-codex-home",
   "title": "Honor CODEX_HOME in canon doctor Codex config checks",
-  "status": "human_review",
+  "status": "complete",
   "created": "2026-12-31",
   "updated": "2026-12-31",
   "branch": "task/doctor-codex-home",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "05229fabdfacfcabdfbd3861d9160987b30f06ab",
-    "orchestrator_commit": "05229fabdfacfcabdfbd3861d9160987b30f06ab",
+    "upstream_commit": "6ffa445876f9a7976c5ef16d0a1ac45fee88bb52",
+    "orchestrator_commit": "6ffa445876f9a7976c5ef16d0a1ac45fee88bb52",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.358 (Claude Code)"
@@ -60,7 +60,7 @@
       "agent": "agy"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
