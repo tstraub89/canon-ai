@@ -416,7 +416,7 @@ Codex and Gemini model overrides:
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGY_MODEL_LIGHT` | `agy.models.light`, else `gemini-helium` | Light Gemini family for the built-in agy cells. |
-| `AGY_MODEL_STRONG` | `agy.models.strong`, else `gemini-4-neon` | Strong Gemini family for M/L/XL `spec` and `plan`, XL/delicate `spec_review` and `implement`, and L/XL/delicate `code_review` (anchored and cold lenses). |
+| `AGY_MODEL_STRONG` | `agy.models.strong`, else `gemini-4-neon` | Strong Gemini family for M/L/XL/delicate `spec` and `plan`, XL/delicate `spec_review` and `implement`, and L/XL/delicate `code_review` (anchored and cold lenses). |
 | `CODEX_MODEL_MINI` | `codex.models.mini`, else `gpt-6-luna` | Overrides config. Codex model for XS/S `spec`/`plan`, `qa` at all sizes, non-delicate `spec_review`/`implement` at XS–L, and XS–M `code_review` (including the cold-Codex lens). |
 | `CODEX_MODEL_FULL` | `codex.models.full`, else `gpt-6.2-sol` | Overrides config. Codex model for M/L/XL/delicate `spec`/`plan`, XL/delicate `spec_review`/`implement`, and L/XL/delicate `code_review` (including the cold-Codex lens). `qa` stays on mini. |
 
