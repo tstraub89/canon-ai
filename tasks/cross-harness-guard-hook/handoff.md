@@ -1,157 +1,93 @@
 # Implementation Handoff: cross-harness-guard-hook
 
 > Author: implementer | Spec: `tasks/cross-harness-guard-hook/spec.md` | Plan: `tasks/cross-harness-guard-hook/plan.md`
->
-> **Per-iteration sections.** This file is cumulative across review rounds. The sections below cover Iteration 1 (initial implementation). On subsequent revisions, append a new `## Iteration N — addressing review round N-1` section near the bottom rather than rewriting the file — the reviewer reads it as the cumulative record.
 
 ## Changes
 
-> One row per file changed — or a comma-separated list of files in the first column when they're tightly coupled (e.g. a source file with its test, or a generated artifact with its source script). The first column holds one or more tokens — each either `` `path/to/file.ext` `` or `[path/to/file.ext](url)` — separated by commas, with an optional short note after the last token. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. Group only files that change together for the same reason; unrelated files read better on separate rows. Every listed path must exist in `git diff <base>...HEAD` after auto-commit, except gitignored build output listed beside its generator and this task's own artifacts under `tasks/<id>/`; those may be listed without appearing in the diff and are not checked.
->
-> The pre-flight coverage check reads rows ONLY from this table and from `### Changes` tables inside `## Iteration N` sections. A file-list table under any other heading is invisible to it — don't invent new coverage sections.
->
-> **Deleting a file?** In this table use the `[path/to/file.ext](path/to/file.ext)` markdown-link form — **not** backticks and **not** bare prose. Backticks trip `docs-refs-check` (a backtick path-ref to a now-missing path under a `validDirs` dir reads as broken); bare prose fails this table's path parse (the first column must be a backtick-path or a markdown-link). The markdown-link is the one form that satisfies both.
-
-> **Directory paths:** backticking a path to an existing directory is fine — `docs-refs-check` accepts it. A backticked directory path that no longer exists (for example, one this task deleted) can be reported as a missing reference, so describe removed directories in prose or use the markdown-link form above.
-
 | File | What Changed |
 |---|---|
-
-## Canon Governance
-
-The authoritative provenance stamp for this task lives in `status.json.canon`. Reference those fields here instead of duplicating them as a second source of truth.
-
-| Field | Source |
-|---|---|
-| Upstream repo | `status.json.canon.upstream_repo` |
-| Upstream commit | `status.json.canon.upstream_commit` |
-| Orchestrator commit | `status.json.canon.orchestrator_commit` |
-| Codex CLI | `status.json.canon.codex_cli` |
-| Claude Code | `status.json.canon.claude_code` |
-| Canon version | `status.json.canon.canon_version` |
-
-Each CLI version row applies when that tool holds any role for the task. Gemini runs use agy, whose resolved model and effort appear in invocation metrics.
+| `.claude/hooks/canon-guard.mjs`, `templates/.claude/hooks/canon-guard.mjs` | Added Antigravity handling, shared resolved status-write handling, and `resolveCommandCwd` for `run_command` `args.Cwd`; synced mirror. |
+| `src/cli/commands/doctor.ts`, `dist/cli/index.js` | Added Codex and Antigravity hook recommendations/checks, shared matcher evaluation, provider gating, and rebuilt CLI distribution. |
+| `tests/canon-guard.test.ts` | Added Antigravity/Codex payload tests, command execution coverage, relative status task-id coverage, and AC-15/16 directory-resolution tests. |
+| `tests/cli.test.ts` | Added doctor matcher, registration, snippet, and provider-gating coverage. |
+| `README.md` | Added Codex and Antigravity hook snippets/caveats and updated guard and doctor descriptions. |
+| `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md` | Generalized guard behavior to each registered harness; synced mirror. |
+| `.canon/hooks/README.md` | Generalized project hook registration description. |
+| `docs/BACKLOG.md` | Marked Antigravity support shipped and noted the Codex `apply_patch` gap. |
+| `docs/codebase-map.md` | Documented cross-harness hook and backend-gated doctor checks. |
+| `docs/decisions.md` | Documented per-harness tool coverage, registration, and fail-open limits. |
+| `tasks/cross-harness-guard-hook/spec.md`, `tasks/cross-harness-guard-hook/plan.md` | Recorded the human amendment for Antigravity command working-directory resolution and its reroute plan. |
+| `tasks/cross-harness-guard-hook/notes.md` | Recorded the resolved `args.Cwd` behavior and file-tool scope. |
 
 ## Intent & Rationale
 
-Brief explanation of the approach taken and why.
+Keep one standalone guard and apply each harness's payload/output contract. For Antigravity `run_command`, use a non-empty string `args.Cwd` as the effective command directory, resolved relative to `payload.cwd`; expand `~/` with the same home-directory behavior as status-path resolution. Otherwise use `payload.cwd`. Antigravity file tools and Claude/Codex payloads retain their existing directory handling.
 
 ## Deviations from Plan
 
-**Spec ACs are binding. Plan approach is guidance.** You may implement differently than the plan specifies if you have good reason — document it here. Undocumented deviations and silently dropped ACs are critical violations.
-
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| None | Implemented the original plan and the amended reroute plan. | None |
 
 ## AC Coverage
 
-Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC IDs may be flat-numbered (`AC-1`) or grouped under section letters (`AC-A1`) — mirror whatever scheme spec.md uses.
-
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1 | Met | Antigravity strict deny JSON and empty allow output cover shell bypasses, including loop polling and bare merge with hook process cwd different from `payload.cwd`. |
+| AC-2 | Met | Shared status-write helper resolves relative and absolute repo/worktree paths and task IDs. |
+| AC-3 | Met | Missing, empty, non-string and malformed fields fail open. |
+| AC-4 | Met | Codex-compatible deny envelope includes `hookEventName`; allowed Bash output is empty. |
+| AC-5 | Met | Existing Claude guard tests pass unchanged. |
+| AC-6 | Met | Codex command tested from a non-git directory, repo root, nested directory and worktree. |
+| AC-7 | Met | Antigravity command tested absent and installed from `.agents/`. |
+| AC-8 | Met | Shared matcher covers spaced alternatives, wildcard and regex forms; invalid regex is skipped safely. |
+| AC-9 | Met | Doctor tests cover missing, partial, split, disabled, malformed, invalid-regex and missing-script cases. |
+| AC-10 | Met | Claude JSON remains first; Codex and Antigravity snippets match exported recommendations and document trust/payload caveats. |
+| AC-11 | Met | Pipeline doc and mirror, hook README and backlog describe shipped coverage. |
+| AC-12 | Met | Template check passes; build leaves `dist/` unchanged. |
+| AC-13 | Met | No out-of-scope source/config files or doctor write APIs were added. |
+| AC-14 | Met | Codebase map and decisions describe all harnesses, tool coverage and provider-gated checks. |
+| AC-15 | Met | Relative, absolute, `~/` and task-worktree `args.Cwd` cases deny with exact keys and expected reasons; controls prove fallback/override behavior. |
+| AC-16 | Met | Absent, empty, whitespace, number and null `args.Cwd` fall back to `payload.cwd`; missing/empty payload cwd still fails open. |
 
 ## Edge Cases Considered
 
-- ...
+- Relative `args.Cwd` resolves against `payload.cwd`, never the hook process cwd.
+- `~/` uses `os.homedir()`; bare `~`, empty, whitespace-only and non-string values do not select a command directory.
+- A missing or empty `payload.cwd` remains fail-open even when `args.Cwd` is supplied, per AC-3 and the amendment judgment call.
+- `write_file` and `edit_file` continue to use `payload.cwd`; the amendment only changes `run_command`.
+- Codex `apply_patch` remains uncovered, and Antigravity file-tool payload shape remains unverified live.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- None. The human amendment resolves the prior `args.Cwd` spec gap.
 
 ## Red-First Evidence
 
-> Record one row per red-first AC. “Ran against” is the commit of the pre-fix code. In place of a pre-fix failure excerpt, the only alternatives are a reference to a `[wrong-premise]` Blocker, or (for an environment-bound escape) the named alternative's outcome or a statement that it was not executable and why. If the task has no red-first ACs, leave the “none” placeholder row.
-
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-15 | `node --import tsx --test --test-name-pattern='AC-15 args.Cwd' tests/canon-guard.test.ts` | `4a1bf3d0bfa4397e0ebd2d9d9a67a3698d663dd1` | Four subtests (relative directory, absolute directory, home-prefixed directory, and task-worktree bare merge) failed because stdout was empty: pre-amendment code allowed each operation. The two no-`Cwd` controls passed. | After `resolveCommandCwd`, all AC-15 subtests passed with exact deny keys/reasons. AC-16 and full suite also passed. |
 
 ## Self-Check
 
-> One row per pre-handoff self-check, each with evidence a reviewer can check against the diff. **Test integrity:** each behavioral test added or changed, the assertion that pins its failure reason, and how you know it fails without the change (a Red-First Evidence row counts; regenerated snapshots and fixture-only edits are exempt and can be summarized in one line). **Restatement sweep:** the search pattern(s) you ran for each changed contract, and every hit outside Affected Files with how it was handled — updated, or recorded as a Blocker. **Sibling parity:** the parallel paths you examined for each added guard or branch, and whether each got the same treatment, or why not. A row may read `N/A — <reason>`. Write a literal pipe inside a cell as `\|`. Cite paths by the same file-citation rule as the rest of this handoff (full repository-root paths; the markdown-link form for a file that does not exist).
-
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `tests/canon-guard.test.ts` asserts the exact Antigravity keys, deny values/reasons, empty stdout controls and payload-cwd mismatch. The AC-15 pre-fix run above proves the four new override cases fail without the change. AC-16 assertions fail if fallback or payload-cwd fail-open behavior changes. Existing relative status test pins Claude task-id resolution. `tests/cli.test.ts` pins matcher branches, doctor details/snippets and provider gating. |
+| Restatement sweep | Searched `Antigravity`, `run_command`, `args.Cwd` and `payload.cwd` across `README.md`, `docs/` and `.canon/`. Existing coverage statements in README and `docs/decisions.md` remain accurate; `docs/BACKLOG.md` names the Antigravity input fields but does not state cwd precedence. No extra doc edit was needed for this amendment. |
+| Sibling parity | `args.Cwd` is applied only to Antigravity `run_command`, as amended. `write_file`/`edit_file` have no amended `Cwd` contract and remain on `payload.cwd`; Claude and Codex adapters are unchanged. Tests cover fallback and opposite-direction override, plus both shell rules that consume cwd: status write and branch lookup. |
 
 ## Validation Outcomes
 
-> All applicable checks must record a result before submitting for review. Result values:
->
-> | Value | Use when |
-> |---|---|
-> | `Pass` | Agent ran the check; it passed. |
-> | `Fail` | Agent ran the check; it failed. Move unresolved failures to Blockers. |
-> | `not_configured` | Check doesn't apply to this task type. Only valid for non-required checks. |
-> | `N/A` | Legacy synonym for `not_configured`. Prefer `not_configured` going forward. |
-> | `human_pending` | Only a human can run this (OAuth, cross-browser, deployed-only smoke). Required checks may use this state; the `human_review` gate will refuse to close the task until the human resolves it OR writes an explicit waiver in done.md. |
-> | `deferred_by_spec` | Explicitly out of scope per spec. Requires a spec citation in Notes (e.g., `Spec: §Non-Goals — explicitly defers this`). |
-> | `blocked` | Check would have run but infrastructure was unavailable (CI down, network out). Triage required — distinct from `Fail`. |
->
-> A `Fail` row whose cause lies outside this task's diff: name the result `Fail – unrelated` explicitly, and Notes must cite a specific file reference outside this task's affected files (a sibling worktree path, a fixed-port test's own file, an unrelated spec's path) — the code reviewer only accepts `Fail – unrelated` when Notes names such a reference credibly. Pre-flight's own check is textual — naming a changed file in that row, even to say it passed, can reclassify the whole row as task-owned and reject the handoff. Don't rely on an unqualified filename escaping the check; keep Notes free of any path from this task's diff.
-> Record every check in spec.md's Validation Required section here, plus any extra checks you ran. Required checks should not be marked `N/A` or `not_configured` — run the check or adjust the spec; the code reviewer verifies coverage against the spec. The `Check` cell is for human readability (the pre-flight gate no longer string-matches it against the spec), so write whatever names the check clearly — but keep a check's label identical across a baseline row and any later `### Re-run validation` row so its result updates in place.
-
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `node --import tsx --test tests/canon-guard.test.ts` | Pass | Guard tests passed, including AC-15/16. |
+| `npm run build` and `git diff --exit-code -- dist/` | Pass | The hook is not bundled; no distribution diff was produced. |
+| `npm run lint` | Pass | oxlint completed without warnings. |
+| `npm run type-check` | Pass | TypeScript completed without errors. |
+| `npm run sync-templates:check` | Pass | Managed files in sync. |
+| `npm run docs-refs-check` | Pass | All refs OK. |
+| `npm test` | Pass | 2,863 passed, 2 skipped, 0 failed. |
 
-## Ready for Review
+## Human Test Plan
 
-- [ ] All spec ACs met (see AC Coverage table above)
-- [ ] All applicable validation checks pass (no failures)
-- [ ] All deviations from plan documented with rationale
-
----
-
-<!--
-On revision rounds, append below this line:
-
-## Iteration N — addressing review round N-1
-
-### Changes
-
-> One row per file changed in this iteration, or a comma-separated list when files are tightly coupled — see the baseline Changes note above for the grouping guidance and token format. No wildcards, no unfilled `<placeholder>` text, and no prose-embedded paths. (Deleted files: `[path](path)` markdown-link form only — see the baseline Changes note.)
-
-| File | What Changed |
-|---|---|
-
-> **Reverting a file?** Perfect revert (no longer in `git diff base...HEAD`): delete it from all prior Changes tables and omit it here. Imperfect revert (still in diff, e.g. trailing newline): add it here as "Reverted to original (describe residual diff)".
-
-### Findings addressed
-
-- _correctness bug:_ "<one-line summary>" → fixed at file:line
-- _risk/guardrail:_ ... → ...
-- _spec gap:_ ... → ...
-- _optional cleanup/nit:_ ... → addressed / deferred (rationale)
-
-### AC deltas (if any)
-
-- AC-N: was Partial → now Met (file:line)
-
-### Red-First Evidence
-
-_Include only when this round adds or changes a red-first test or adds missing evidence._
-
-| AC | Command | Ran against | Pre-fix failure | Post-fix result |
-|---|---|---|---|---|
-
-### Self-Check
-
-_Include only when this round makes an earlier Self-Check row incomplete or untrue, and include only the rows it updates. Each row restates that check's evidence for all work on the branch, not only this round, and supersedes every earlier version of that row (earlier rows stay in place as history). This subsection never replaces the baseline `## Self-Check` section._
-
-| Check | Evidence |
-|---|---|
-
-### Re-run validation (only checks that re-ran)
-
-| Check | Result | Notes |
-|---|---|---|
-| `<lint>` | Pass | |
--->
+Not run live. The project-scoped Antigravity hook can be tried with a task worktree and a `run_command` call carrying a relative or absolute `Cwd`; expected behavior is a deny for task-state writes and task-branch merges, and normal execution for non-task paths.

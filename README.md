@@ -191,7 +191,7 @@ canon task new my-first-feature "Short description"
 canon run my-first-feature
 ```
 
-Run `canon doctor` after install to verify your effective roles and environment. It checks Node and git, Claude Code's version when required, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, guard-hook registration and local-settings gitignore checks run only when the provider uses Claude Code or a Claude settings file exists. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the default preset for new tasks with the main-checkout role overrides. Existing tasks keep their preset pins.
+Run `canon doctor` after install to verify your effective roles and environment. It checks Node and git, Claude Code's version when required, the skills under `.agents/skills/` and the `.claude/skills/` mirrors when Claude settings apply, and whether each instruction file an agent loads mentions canon (see Discovery nudge below). Recommended permissions, Claude guard-hook registration and local-settings gitignore checks run when Claude settings apply; Codex CLI and Antigravity guard-hook checks run when those backends are required. Doctor also checks project config and installed templates, plus the provider-specific Codex or Gemini tools and settings. It checks the default preset for new tasks with the main-checkout role overrides. Existing tasks keep their preset pins.
 
 ### Discovery nudge (recommended)
 
@@ -276,7 +276,7 @@ Claude Code creates `settings.json` on first use — check what's already there 
 
 ### Guard hooks (recommended)
 
-`canon init` installs `.claude/hooks/canon-guard.mjs`, and `canon upgrade` keeps it current. Canon never writes `.claude/settings.json` or `.claude/settings.local.json`, so registering the hook is optional. When registered, it redirects Claude away from three pipeline bypasses:
+`canon init` installs `.claude/hooks/canon-guard.mjs`, and `canon upgrade` keeps it current. Canon never writes adopter hook configuration, so registering the hook is optional. When registered, it redirects Claude Code, Codex CLI and Antigravity away from three pipeline bypasses:
 
 - Direct edits to `tasks/<id>/status.json`: use the matching `canon task phase`, `canon task set`, `canon task accept`, or `canon task reset-*` command; if none covers the change, give the human the exact edit.
 - Piping `canon run` or `canon watch`, or polling `.canon-run.log`: run `canon run <id>` bare, then `canon watch <id>` without a pipe.
@@ -303,7 +303,47 @@ To register it, merge this block into the existing `hooks` key in `.claude/setti
 }
 ```
 
-`canon doctor` warns until the script is present and registered for all four tools. The shell rules apply only to Claude Code's Bash tool. Sessions using the PowerShell tool (the Windows default) get only the Edit/Write/MultiEdit `status.json` rule, and Codex sessions are not covered. This is a guardrail against habit, not a security boundary.
+#### Codex CLI
+
+Merge this block into the project-scoped `<project>/.codex/hooks.json` `hooks` key. Codex requires approval of new or changed hooks through `/hooks`; inline `[hooks]` in `<project>/.codex/config.toml` is not checked here.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Bash",
+      "hooks": [{
+        "type": "command",
+        "command": "root=$(git rev-parse --show-toplevel 2>/dev/null); test -n \"$root\" && test -f \"$root/.claude/hooks/canon-guard.mjs\" && node \"$root/.claude/hooks/canon-guard.mjs\" || true",
+        "timeout": 10
+      }]
+    }]
+  }
+}
+```
+
+Codex Bash shell rules are covered; `apply_patch` is not covered because its hook payload has not been verified.
+
+#### Antigravity
+
+Merge this project-scoped hook into `<project>/.agents/hooks.json`. Antigravity runs the command from `.agents/`, so the relative script path is intentional.
+
+```json
+{
+  "canon-guard": {
+    "PreToolUse": [{
+      "matcher": "run_command|write_file|edit_file",
+      "hooks": [{
+        "type": "command",
+        "command": "test -f ../.claude/hooks/canon-guard.mjs && node ../.claude/hooks/canon-guard.mjs || true",
+        "timeout": 10
+      }]
+    }]
+  }
+}
+```
+
+The `write_file` / `edit_file` hook payload has not been verified live. `canon doctor` checks the script and registration for the required backends and prints the matching snippet. Claude's Windows PowerShell tool gets only the Edit/Write/MultiEdit `status.json` rule. This is a guardrail against habit, not a security boundary.
 
 ### Trust model
 
@@ -347,7 +387,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | Command | What it does |
 |---|---|
 | `canon init` | Install canon into the current repo. Refuses symlinks at destination files or parent directories; replace them with regular files/directories first. |
-| `canon doctor` | Verify environment and canon setup — Node, git, required agent CLIs, canon skills under `.agents/skills/` (and `.claude/skills/` mirrors when Claude settings apply), Claude settings and guard-hook checks only when the provider uses Claude Code or Claude settings files exist, project config, and that the instruction files each agent loads mention canon. |
+| `canon doctor` | Verify environment and canon setup — Node, git, required agent CLIs, canon skills under `.agents/skills/` (and `.claude/skills/` mirrors when Claude settings apply), Claude settings and guard-hook checks when Claude settings apply, plus Codex CLI and Antigravity guard-hook checks when those backends are required, project config, and that the instruction files each agent loads mention canon. |
 | `canon completion <shell>` | Print a completion script for bash, zsh, fish, or tcsh; see Shell completion. |
 | `canon task new <id> "Title" [--base <branch>]` | Scaffold a new task from templates |
 | `canon task status <id>` | Show full `status.json` detail for a task. |
@@ -537,7 +577,7 @@ Drop this into any repo and you have:
 - `.canon/templates/` — artifact templates (status, spec, spec-review, plan, handoff, review, done, notes, pr-body)
 - Agent rules and per-agent guidance delivered just-in-time via per-phase prompt templates (`src/orchestrator/prompts/templates/`) and the `/canon-*` skills; adopters generate their own `AGENTS.md` / `CLAUDE.md` with the built-in `/init`
 - `docs/` — knowledge corpus templates with detailed scaffolding
-- `.claude/hooks/canon-guard.mjs` — Claude Code guard hook (registration is recommend-only; canon never writes `.claude/settings.json`)
+- `.claude/hooks/canon-guard.mjs` — Claude Code, Codex CLI and Antigravity guard hook (registration is recommend-only; canon never writes adopter hook settings)
 - Agent skills installed by `canon init` under `.agents/skills/` (mirrored to `.claude/skills/` for Claude Code): `/canon-init` (knowledge-corpus bootstrap), `/canon-spec` (new task authoring), `/canon-spec-review` (pre-flight a spec), `/canon-inline-review` (independent cross-review of below-pipeline work), `/canon-pipeline` (drive an existing task), `/canon-status` (in-flight task map), `/canon-changelog` (release notes for versioned projects), `/canon-sweep` (triage the lessons-learned buffer), `/canon-prune` (prune the permanent docs)
 - Unit-test suite covering the policy module, orchestrator extractors, and validation parsers (`npm test`)
 

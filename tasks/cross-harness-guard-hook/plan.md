@@ -274,3 +274,92 @@ If only `dist/cli/index.js` changes, as expected, the handoff needs no row for t
 ## Rollback Plan
 
 Revert the PR. There is no data or schema change. An adopter who already registered the Codex snippet keeps working, because that payload is handled by the original code path. A registered Antigravity snippet becomes a no-op that allows every call.
+
+## Reroute Plan
+
+> Reroute round 1. Implements the spec section "Amendment — Resolve Antigravity `run_command` `args.Cwd`" (AC-15, AC-16). Amendment review verdict: approved, no nits.
+
+### Round Scope
+
+- **Feasibility:**
+  - *Exists:* `evaluateAntigravity`, `evaluateShell` and `isTaskStatusFile` in `.claude/hooks/canon-guard.mjs`; `runAgy`, `agyPayload` and `withCanonRepo` in `tests/canon-guard.test.ts`. `resolveCommandCwd` is new.
+  - *Real path:* stdin → `main()` → `evaluateAntigravity()` → `evaluateShell(CommandLine, cwd)` → `statusRuleBash` / `mergeRule`. Both rules already take `cwd` as a parameter, so only the value passed in changes. Nothing on this path reads `args.Cwd` today.
+  - *Callers:* `evaluateAntigravity` is called only by `main()`. `evaluateShell` has two callers, `evaluate()` (Claude/Codex, unchanged) and the `run_command` line in `evaluateAntigravity`.
+  - *Tests that can fail:* I ran the helper below against the committed script in a throwaway repo, with the hook process in `.agents/`. All four AC-15 shapes (relative, absolute, `~/`, worktree merge) went from allowed to denied with the expected reason. The AC-16 cases already pass today, as expected for preservation tests; Step 1 says which wrong fix each one catches.
+  - *Predicates:* absent, `null`, number, `""` and whitespace-only `args.Cwd` fall back to `payload.cwd`. A bare `~` is not expanded, the same as `isTaskStatusFile`. A directory that does not exist makes the branch lookup fail, so the call is allowed.
+  - *Scope:* every file below is in the amendment's Affected Files.
+  - *Async/stateful:* N/A, one-shot synchronous process.
+- **Already done, do not re-plan:** Steps 1-7 of the original plan are committed at `4a1bf3d`. The archived review's round 3 marks AC-1 to AC-14 met and CB-1 to CB-8 fixed. SG-1 is its only open finding, and this amendment resolves it. Its optional nits are out of scope.
+- **Superseded:** the original Step 1 rule "`run_command` also accepts an optional `args.Cwd` … do not read it here" no longer applies. `write_file` and `edit_file` still resolve against `payload.cwd` only.
+
+#### Step 1: Write the AC-15 and AC-16 tests first
+
+Files: `tests/canon-guard.test.ts`
+
+Add two tests after "Antigravity malformed and unhandled payloads fail open". Use `withCanonRepo`, create `<repo>/.agents`, and run every case from there through `runAgy(agyPayload('run_command', { CommandLine, Cwd }, payloadCwd), agents, env)`. Leave existing tests unchanged.
+
+**AC-15, `payload.cwd` = `fixture.repo` (on `main`):**
+
+| `CommandLine` | `Cwd` | Reason must contain |
+|---|---|---|
+| `echo x > status.json` | `tasks/foo` | `tasks/foo/status.json` |
+| `echo x > status.json` | `<repo>/tasks/foo` (absolute) | `tasks/foo/status.json` |
+| `echo x > status.json` | `~/repo/tasks/foo`, with `HOME` and `USERPROFILE` set to `fixture.root` | `tasks/foo/status.json` |
+| `gh pr merge` | `fixture.internalWorktree` (branch `task/foo`) | `canon run foo --ship` |
+
+- For each row, assert that the sorted keys are exactly `['decision', 'reason']` and that `decision` is `deny`. `runAgy` already asserts exit `0`.
+- Controls: both commands without `Cwd` give empty stdout. This proves `Cwd` causes the denial.
+- Opposite direction: `echo x > status.json` with `payload.cwd` = `<repo>/tasks/foo` and `Cwd` = `fixture.repo` gives empty stdout. The current code wrongly denies it.
+- The bare merge reads the branch from `git`, so it needs no `gh` shim.
+
+**AC-16:**
+
+- For `Cwd` absent, `''`, `'   '`, `123` and `null`, with `payload.cwd` = `fixture.repo`: `echo x > tasks/foo/status.json` is denied and `echo okay` gives empty stdout. The number case catches a missing type check (`path.resolve` throws, so the call is allowed). The whitespace case catches a missing `trim()` check.
+- For `payload.cwd` missing and `''`, with `Cwd` = absolute `<repo>/tasks/foo`: `echo x > status.json` gives empty stdout. Use the absolute path, so the test fails if the code accepts `args.Cwd` alone. `agyPayload` always sets `cwd`, so build the missing case as an inline object, as the existing malformed-payload test does.
+
+**Red-first evidence:** before editing the guard, run `node --import tsx --test tests/canon-guard.test.ts` and record the AC-15 failure (allowed, empty stdout). An `assert` stops at the first failing row, so use one `t.test` subtest per row to show each shape failing. If the AC-16 test fails at this point, the test is wrong.
+
+#### Step 2: Resolve `args.Cwd` in the guard
+
+Files: `.claude/hooks/canon-guard.mjs`, `templates/.claude/hooks/canon-guard.mjs`
+
+In `evaluateAntigravity`, change only the `run_command` line, and add the helper below the function:
+
+```js
+    if (toolCall.name === 'run_command') {
+        return evaluateShell(toolCall.args.CommandLine, resolveCommandCwd(cwd, toolCall.args.Cwd));
+    }
+```
+
+```js
+// Antigravity's run_command can set its own working directory; payload.cwd is only the default.
+function resolveCommandCwd(cwd, argCwd) {
+    if (typeof argCwd !== 'string' || argCwd.trim() === '') return cwd;
+    const expanded = argCwd.startsWith('~/') ? path.join(os.homedir(), argCwd.slice(2)) : argCwd;
+    return path.resolve(cwd, expanded);
+}
+```
+
+- Keep the `payload.cwd` check at the top of `evaluateAntigravity` as it is. It keeps AC-3 true.
+- `trim()` only tests for emptiness. Resolve the original string.
+- Use a function declaration, not a top-level `const` (trap 1 in the original plan).
+- Do not refactor the `~/` expansion in `isTaskStatusFile` to share code. That is outside this amendment.
+- Run `npm run sync-templates` to update the mirror. Never edit it by hand.
+
+#### Step 3: Validate and update the handoff
+
+Files: `tasks/cross-harness-guard-hook/handoff.md`
+
+1. Rerun `node --import tsx --test tests/canon-guard.test.ts`. Both new tests pass and no existing test changes result.
+2. Run `npm run build`, then `git diff --exit-code -- dist/`. Expect no change, because the guard script is not bundled into `dist/`. If `dist/` does change, find out why before listing it.
+3. Run `npm run lint`, `npm run type-check`, `npm run sync-templates:check`, `npm run docs-refs-check`, then `npm test`.
+4. Append the next `## Iteration N` section to the handoff, with:
+   - a Changes row for the guard and its mirror, and one for the test file;
+   - AC-15 and AC-16 as met, under AC deltas;
+   - a Red-First Evidence row for AC-15, run against `4a1bf3d`;
+   - a note that the `args.Cwd` blocker carried in Iterations 2 and 3 is resolved by the amendment;
+   - updated Self-Check rows: Test integrity (add the new tests) and Sibling parity (`write_file`/`edit_file` have no `Cwd` in the spec, and Claude/Codex payloads are unchanged).
+
+No docs change: a search of `README.md`, `docs/` and `.canon/` found no text saying which directory Antigravity commands resolve against.
+
+**Rollback:** revert this round's commit. The guard goes back to resolving against `payload.cwd` only.

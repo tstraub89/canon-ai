@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { RECOMMENDED_GUARD_HOOKS } from '../src/cli/commands/doctor.js';
+import { RECOMMENDED_AGY_GUARD_HOOKS, RECOMMENDED_CODEX_GUARD_HOOKS, RECOMMENDED_GUARD_HOOKS } from '../src/cli/commands/doctor.js';
 
 const SCRIPT_PATH = path.join(process.cwd(), '.claude', 'hooks', 'canon-guard.mjs');
 
@@ -562,5 +562,199 @@ void test('deny reasons stay adopter-safe, actionable, and end with the next act
         assert.match(reasons[2], /without the pipe/);
         assert.match(reasons[3], /canon watch <id>/);
         assert.match(reasons[4], /canon run foo --ship/);
+    });
+});
+
+function runAgy(payload: unknown, cwd: string, env: NodeJS.ProcessEnv = {}): { stdout: string; parsed: Record<string, unknown> | null } {
+    const result = spawnSync(process.execPath, [SCRIPT_PATH], { cwd, env: { ...process.env, ...env }, input: JSON.stringify(payload), encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr ?? 'hook process must fail open with exit 0');
+    const stdout = result.stdout ?? '';
+    return { stdout, parsed: stdout ? JSON.parse(stdout) as Record<string, unknown> : null };
+}
+
+function agyPayload(name: string, args: unknown, cwd: string): unknown {
+    return { hookEventName: 'PreToolUse', cwd, conversationId: 'fixture', stepIdx: 1, workspacePaths: [cwd], toolCall: { id: 'fixture', name, args } };
+}
+
+void test('Antigravity shell and file hooks deny with strict protojson and use payload cwd', async () => {
+    await withCanonRepo(fixture => {
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const blocked = [
+            'echo x > tasks/foo/status.json',
+            'canon run foo | cat',
+            'canon watch foo | cat',
+            'tail -f tasks/foo/.canon-run.log',
+            'while true; do tail -f tasks/foo/.canon-run.log; sleep 1; done',
+        ];
+        for (const command of blocked) {
+            const result = runAgy(agyPayload('run_command', { CommandLine: command }, fixture.repo), agents);
+            assert.deepEqual(Object.keys(result.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(result.parsed?.decision, 'deny');
+            assert.match(String(result.parsed?.reason), /Retry|hand the edit to the human/);
+        }
+        const binDir = path.join(fixture.root, 'bin');
+        makeGhShim(binDir);
+        const merge = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge' }, fixture.internalWorktree), agents, { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` });
+        assert.deepEqual(Object.keys(merge.parsed ?? {}).sort(), ['decision', 'reason']);
+        assert.equal(merge.parsed?.decision, 'deny');
+        assert.match(String(merge.parsed?.reason), /canon run foo --ship/);
+        assert.equal(runAgy(agyPayload('run_command', { CommandLine: 'echo okay' }, fixture.repo), agents).stdout, '');
+        for (const name of ['write_file', 'edit_file']) {
+            const denied = runAgy(agyPayload(name, { Path: 'status.json' }, path.join(fixture.repo, 'tasks', 'foo')), agents);
+            assert.deepEqual(Object.keys(denied.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(denied.parsed?.decision, 'deny');
+            assert.match(String(denied.parsed?.reason), /tasks\/foo\/status\.json/);
+            for (const target of [path.join(fixture.repo, 'tasks', 'foo', 'status.json'), path.join(fixture.internalWorktree, 'tasks', 'foo', 'status.json')]) {
+                const absolute = runAgy(agyPayload(name, { Path: target }, fixture.repo), agents);
+                assert.equal(absolute.parsed?.decision, 'deny');
+                assert.match(String(absolute.parsed?.reason), /tasks\/foo\/status\.json/);
+            }
+            assert.equal(runAgy(agyPayload(name, { Path: 'README.md' }, fixture.repo), agents).stdout, '');
+            assert.equal(runAgy(agyPayload(name, { Path: path.join(fixture.noCanonRepo, 'tasks', 'foo', 'status.json') }, fixture.repo), agents).stdout, '');
+        }
+    });
+});
+
+void test('Antigravity malformed and unhandled payloads fail open', () => {
+    const cwd = process.cwd();
+    for (const payload of [
+        { hookEventName: 'PreToolUse', cwd: '', toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
+        { hookEventName: 'PreToolUse', cwd: 7, toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
+        { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
+        agyPayload('run_command', null, cwd),
+        agyPayload('run_command', {}, cwd),
+        agyPayload('run_command', { CommandLine: 7 }, cwd),
+        agyPayload('write_file', {}, cwd),
+        agyPayload('write_file', { Path: 7 }, cwd),
+        agyPayload('edit_file', null, cwd),
+        agyPayload('edit_file', { Path: 7 }, cwd),
+        agyPayload('read_file', { Path: 'tasks/foo/status.json' }, cwd),
+    ]) assert.equal(runAgy(payload, cwd).stdout, '');
+});
+
+void test('AC-15 args.Cwd selects Antigravity command directory relative to payload cwd', async t => {
+    await withCanonRepo(async fixture => {
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const homeEnv = { HOME: fixture.root, USERPROFILE: fixture.root };
+        const denied = (reason: string, cwd: string, env: NodeJS.ProcessEnv = {}) => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json', Cwd: cwd }, fixture.repo), agents, env);
+            assert.deepEqual(Object.keys(result.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(result.parsed?.decision, 'deny');
+            assert.match(String(result.parsed?.reason), new RegExp(reason));
+        };
+        await t.test('relative task directory', () => denied('tasks/foo/status\\.json', 'tasks/foo'));
+        await t.test('absolute task directory', () => denied('tasks/foo/status\\.json', path.join(fixture.repo, 'tasks', 'foo')));
+        await t.test('home-prefixed task directory', () => denied('tasks/foo/status\\.json', '~/repo/tasks/foo', homeEnv));
+        await t.test('args.Cwd overrides task-directory payload cwd', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json', Cwd: fixture.repo }, path.join(fixture.repo, 'tasks', 'foo')), agents);
+            assert.equal(result.stdout, '');
+        });
+        await t.test('bare merge uses task worktree branch', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge', Cwd: fixture.internalWorktree }, fixture.repo), agents);
+            assert.deepEqual(Object.keys(result.parsed ?? {}).sort(), ['decision', 'reason']);
+            assert.equal(result.parsed?.decision, 'deny');
+            assert.match(String(result.parsed?.reason), /canon run foo --ship/);
+        });
+        await t.test('missing Cwd uses payload cwd', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'echo x > status.json' }, fixture.repo), agents);
+            assert.equal(result.stdout, '');
+        });
+        await t.test('missing Cwd leaves bare merge at payload branch', () => {
+            const result = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge' }, fixture.repo), agents);
+            assert.equal(result.stdout, '');
+        });
+    });
+});
+
+void test('AC-16 args.Cwd falls back safely and payload cwd remains required', async t => {
+    await withCanonRepo(async fixture => {
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        for (const [label, cwd] of [['absent', undefined], ['empty', ''], ['whitespace', '   '], ['number', 123], ['null', null]] as const) {
+            await t.test(`${label} Cwd falls back to payload cwd`, () => {
+                const args: Record<string, unknown> = { CommandLine: 'echo x > tasks/foo/status.json' };
+                if (cwd !== undefined) args.Cwd = cwd;
+                const denied = runAgy(agyPayload('run_command', args, fixture.repo), agents);
+                assert.equal(denied.parsed?.decision, 'deny');
+                assert.match(String(denied.parsed?.reason), /tasks\/foo\/status\.json/);
+                args.CommandLine = 'echo okay';
+                assert.equal(runAgy(agyPayload('run_command', args, fixture.repo), agents).stdout, '');
+            });
+        }
+        for (const [label, payloadCwd] of [['missing', undefined], ['empty', '']] as const) {
+            await t.test(`${label} payload cwd still fails open`, () => {
+                const payload = { hookEventName: 'PreToolUse', ...(payloadCwd === undefined ? {} : { cwd: payloadCwd }), toolCall: { name: 'run_command', args: { CommandLine: 'echo x > status.json', Cwd: path.join(fixture.repo, 'tasks', 'foo') } } };
+                assert.equal(runAgy(payload, agents).stdout, '');
+            });
+        }
+    });
+});
+
+void test('Codex Bash payload preserves Claude deny envelope', () => {
+    const result = runGuard({ cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'canon run foo | cat' } });
+    assert.equal(result.denied, true);
+    assert.match(result.reason, /canon watch/);
+    const parsed: unknown = JSON.parse(result.stdout);
+    assert.ok(isRecord(parsed) && isRecord(parsed.hookSpecificOutput));
+    assert.equal(parsed.hookSpecificOutput.hookEventName, 'PreToolUse');
+    const allowed = runGuard({ cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'echo allowed' } });
+    assert.equal(allowed.stdout, '');
+});
+
+void test('Claude status writes resolve relative task ids against payload cwd', async () => {
+    await withCanonRepo(fixture => {
+        const taskDir = path.join(fixture.repo, 'tasks', 'foo');
+        const result = runGuard(statusPayload('Edit', 'status.json', taskDir), { cwd: fixture.repo });
+        assertStatusDenied(result);
+        assert.match(result.reason, /tasks\/foo\/status\.json/);
+        assert.doesNotMatch(result.reason, /tasks\/\.\/status\.json/);
+    });
+});
+
+void test('recommended Codex and Antigravity commands resolve the installed script from their hook directories', async () => {
+    await withCanonRepo(fixture => {
+        const command = RECOMMENDED_CODEX_GUARD_HOOKS.hooks.PreToolUse[0].hooks[0].command;
+        const payload = JSON.stringify({ cwd: fixture.repo, tool_name: 'Bash', tool_input: { command: 'canon run foo | cat' } });
+        const run = (cwd: string, cmd: string, input: string) => spawnSync('sh', ['-c', cmd], { cwd, input, encoding: 'utf8' });
+        const missing = run(fixture.root, command, payload);
+        assert.equal(missing.status, 0);
+        assert.equal(missing.stdout, '');
+
+        const install = (repo: string) => {
+            const hook = path.join(repo, '.claude', 'hooks', 'canon-guard.mjs');
+            fs.mkdirSync(path.dirname(hook), { recursive: true });
+            fs.copyFileSync(SCRIPT_PATH, hook);
+        };
+        const agyCommand = RECOMMENDED_AGY_GUARD_HOOKS['canon-guard'].PreToolUse[0].hooks[0].command;
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const absentAgy = run(agents, agyCommand, JSON.stringify({ hookEventName: 'PreToolUse', cwd: fixture.repo, toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } }));
+        assert.equal(absentAgy.status, 0);
+        assert.equal(absentAgy.stdout, '');
+
+        install(fixture.repo);
+        for (const cwd of [fixture.repo, path.join(fixture.repo, 'nested')]) {
+            fs.mkdirSync(cwd, { recursive: true });
+            const result = run(cwd, command, payload);
+            assert.equal(result.status, 0);
+            const parsed: unknown = JSON.parse(result.stdout ?? '');
+            assert.ok(isRecord(parsed) && isRecord(parsed.hookSpecificOutput));
+            assert.equal(parsed.hookSpecificOutput.permissionDecision, 'deny');
+        }
+        install(fixture.internalWorktree);
+        const worktreeResult = run(fixture.internalWorktree, command, payload.replace(fixture.repo, fixture.internalWorktree));
+        assert.equal(worktreeResult.status, 0);
+        const parsedWorktree: unknown = JSON.parse(worktreeResult.stdout ?? '');
+        assert.ok(isRecord(parsedWorktree) && isRecord(parsedWorktree.hookSpecificOutput));
+        assert.equal(parsedWorktree.hookSpecificOutput.permissionDecision, 'deny');
+
+        const agyPayload = JSON.stringify({ hookEventName: 'PreToolUse', cwd: fixture.repo, toolCall: { id: 'x', name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } });
+        const agyResult = run(agents, agyCommand, agyPayload);
+        assert.equal(agyResult.status, 0);
+        const parsedAgy: unknown = JSON.parse(agyResult.stdout ?? '');
+        assert.ok(isRecord(parsedAgy));
+        assert.equal(parsedAgy.decision, 'deny');
     });
 });

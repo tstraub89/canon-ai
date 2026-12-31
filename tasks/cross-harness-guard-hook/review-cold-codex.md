@@ -1,0 +1,1 @@
+No actionable defects were identified in the diff. The added guard-hook tests observed passing; live Antigravity file-tool payload behavior remains an acknowledged, unverified risk.

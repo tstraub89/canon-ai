@@ -152,3 +152,38 @@ No change expected: `docs/architecture.md`, `docs/product-context.md`, `docs/pat
 - [x] (Bug/flake fixes; N/A for features/refactors) N/A — feature extension
 - [x] (Refactors; N/A for features/bug fixes) N/A — feature extension
 - [x] *Judgment Calls* lists every judgment call the spec makes, each with its strongest alternative and `Author`
+
+---
+
+## Amendment — Resolve Antigravity `run_command` `args.Cwd`
+
+### Diagnosis
+
+Code review Round 3 surfaced **SG-1** (`spec-gap`): `evaluateAntigravity` in `.claude/hooks/canon-guard.mjs:63` passes `payload.cwd` directly to `evaluateShell(toolCall.args.CommandLine, cwd)`, ignoring `toolCall.args.Cwd`. Plan notes recorded `args.Cwd` on 70 of 599 local Antigravity `run_command` calls (`tasks/cross-harness-guard-hook/notes.md`), and the reviewer reproduced that `echo x > status.json` with `args.Cwd` pointing at a task folder and `payload.cwd` at the repo root is allowed instead of denied. A bare `gh pr merge` with `args.Cwd` pointing at a task worktree would likewise look up the wrong checkout's branch.
+
+### Behavior Change
+
+In `evaluateAntigravity`, for `toolCall.name === 'run_command'`, resolve the effective command working directory via a new internal helper `resolveCommandCwd(cwd, toolCall.args.Cwd)`:
+
+- If `typeof argCwd === 'string' && argCwd.trim() !== ''`, expand a leading `~/` via `os.homedir()` (matching `isTaskStatusFile`) and return `path.resolve(cwd, expanded)`.
+- Otherwise, return `cwd` (`payload.cwd`).
+
+Pass that resolved directory to `evaluateShell(toolCall.args.CommandLine, effectiveCwd)`. Keep AC-3 unchanged: a missing, empty, or non-string `payload.cwd` still fails open at the top of `evaluateAntigravity`.
+
+### Judgment Calls
+
+| Call | Chosen | Strongest alternative | Why | Decided by |
+|---|---|---|---|---|
+| `args.Cwd` fallback when `payload.cwd` is missing | Resolve non-empty `args.Cwd` against `payload.cwd` (with `~/` expansion), and keep missing/empty `payload.cwd` failing open (AC-3) | Accept `args.Cwd` alone when `payload.cwd` is absent | Matches AC-3's documented fail-open invariant for Antigravity payloads missing `cwd` and avoids resolving a relative `args.Cwd` against the hook process cwd (`.agents/`) | `Author` |
+
+### Acceptance Criteria
+
+- [ ] AC-15 (red-first): Given an Antigravity `run_command` payload with `payload.cwd` at the repo root and `toolCall.args.Cwd` set to (a) a relative task folder (`"tasks/foo"`), (b) an absolute task folder, or (c) a task worktree on branch `task/foo`: `echo x > status.json` (for (a) and (b)) and bare `gh pr merge` (for (c)) fail on pre-amendment code (allowed, empty stdout) and pass after the fix (denied, exit `0`, JSON with exact keys `decision: "deny"` and `reason`, where `reason` names `tasks/foo/status.json` for (a)/(b) and `canon run foo --ship` for (c)). Also cover a `~/`-prefixed `args.Cwd` when applicable or verify `resolveCommandCwd` matches `isTaskStatusFile`'s `~/` expansion. Verify via `tests/canon-guard.test.ts`.
+- [ ] AC-16: When `toolCall.args.Cwd` is absent, `""`, whitespace-only (`"   "`), or non-string (`123`, `null`), `evaluateAntigravity` falls back to `payload.cwd` (so a relative `> tasks/foo/status.json` with `payload.cwd` at the repo root is still denied, and benign commands exit `0` with empty stdout). Missing or empty `payload.cwd` still exits `0` with empty stdout even when `args.Cwd` is set (AC-3 preserved). `npm run sync-templates:check` exits `0`. Verify via `tests/canon-guard.test.ts`.
+
+### Affected Files
+
+| File | Change |
+|---|---|
+| `.claude/hooks/canon-guard.mjs`, `templates/.claude/hooks/canon-guard.mjs` | Add `resolveCommandCwd(cwd, argCwd)` and use it in `evaluateAntigravity` for `run_command` to resolve non-empty `toolCall.args.Cwd` against `payload.cwd` (with `~/` expansion); sync `templates/` mirror via `npm run sync-templates` |
+| `tests/canon-guard.test.ts` | Add AC-15 and AC-16 tests for `args.Cwd` (relative task folder, absolute task folder, task worktree bare `gh pr merge`, empty/whitespace/non-string fallback, and missing `payload.cwd` fail-open) |
