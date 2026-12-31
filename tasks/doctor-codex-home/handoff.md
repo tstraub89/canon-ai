@@ -16,6 +16,8 @@
 
 | File | What Changed |
 |---|---|
+| `src/cli/commands/doctor.ts`, `tests/cli.test.ts`, `dist/cli/index.js` | Resolve Codex config from `CODEX_HOME`, use that path in doctor checks, and add fallback/path regression coverage plus rebuilt CLI bundle. |
+| `tasks/doctor-codex-home/handoff.md` | Record implementation, red-first, self-check, and validation evidence. |
 
 ## Canon Governance
 
@@ -42,7 +44,7 @@ Brief explanation of the approach taken and why.
 
 | Deviation | Rationale | AC impact |
 |---|---|---|
-| _(none / describe what changed from the plan and why)_ | | |
+| _(none)_ | Implementation followed the plan. | None |
 
 ## AC Coverage
 
@@ -50,18 +52,22 @@ Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC
 
 | AC | Status | Notes |
 |---|---|---|
-| AC-1: ... | Met / Partial / Not met | |
-| AC-2: ... | Met / Partial / Not met | |
+| AC-1: export `codexConfigPath` and implement non-empty/empty/unset resolution | Met | `codexConfigPath` uses `CODEX_HOME` when truthy and otherwise the supplied/default home. Tests pin all three values. |
+| AC-2: default project trust config path and include it in warning details | Met | Default argument resolves via `codexConfigPath()`; tests cover missing, unreadable, explicit non-trusted, and not-listed warning details. |
+| AC-3: default sandbox network config path and interpolate it in pass/Linux warning details | Met | Both details use `configPath`; source contains no `~/.codex/config.toml` literal in `checkCodexSandboxNetwork`. |
+| AC-4: red-first set/empty/unset tests for both checks and helper | Met | Regression test covers the requested states, status and details; pre-fix import fails because the resolver export is absent. |
+| AC-5: required validation and rebuilt bundle | Partial | Build, lint, type-check, and docs refs pass. The focused CLI test passes. Full suite reaches its final tests but does not exit or print a summary; see Blockers. Repeated builds produce a byte-identical `dist/cli/index.js`. Base-relative `git diff --exit-code -- dist/` reports the intended generated change. |
 
 ## Edge Cases Considered
 
-- ...
+- `CODEX_HOME` and `HOME` are restored in `finally`, preserving absent variables as absent.
+- Both project trust and sandbox checks use isolated temporary homes for non-empty, empty, and unset `CODEX_HOME` cases.
 
 ## Blockers
 
-- (none / list blockers — if an AC is infeasible, note it here rather than silently skipping)
-- Label ambiguous ACs with `[ambiguity]` and document the interpretation you chose
-- Label a red-first test that cannot be made to fail for the stated reason `[wrong-premise]` and describe what you observed instead of implementing on an unconfirmed premise
+- `[unrelated test-runner failure]` `npm test` does not exit after the test cases finish printing, with default or serial test-file concurrency. After a no-output interval, interrupting the run reports `Promise resolution is still pending but the event loop has already resolved` across untouched test files, including `tests/run-task-validation.test.ts` and `tests/watch.test.ts`. The focused `npx tsx --test tests/cli.test.ts` run exits successfully. Full-suite completion remains unverified.
+- `[ambiguity]` AC-5 asks for `git diff --exit-code -- dist/` to be clean after rebuilding, while also requiring the source-driven `dist/cli/index.js` change to be included. Interpreted this as requiring deterministic rebuilt output: a second build and byte comparison succeeded. The base-relative diff remains non-clean because the required generated bundle change is present; no commit is authorized in this phase to make that diff clean against HEAD.
+- Docs restatements remain outside the Affected Files cap as directed by the spec’s Non-Goals. `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md`, `README.md`, and `.canon/README.md` still describe the default `~/.codex/config.toml`; the related `src/orchestrator/agents/codex.ts` message is also unchanged per the spec’s non-goal.
 
 ## Red-First Evidence
 
@@ -69,7 +75,7 @@ Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC
 
 | AC | Command | Ran against | Pre-fix failure | Post-fix result |
 |---|---|---|---|---|
-| _(none — no red-first ACs / one row per red-first AC)_ | | | | |
+| AC-4 | `npx tsx --test tests/cli.test.ts` | `6ffa445876f9a7976c5ef16d0a1ac45fee88bb52` | Failed during ESM module instantiation: `src/cli/commands/doctor.ts` did not provide export `codexConfigPath`, before any non-test code changed. | Focused test file passed after the source change (249 passed, 1 skipped). |
 
 ## Self-Check
 
@@ -77,9 +83,9 @@ Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC
 
 | Check | Evidence |
 |---|---|
-| Test integrity | _(tests added or changed → the assertion that pins each failure reason → how you know it fails without the change)_ |
-| Restatement sweep | _(search pattern(s) run per changed contract → hits outside Affected Files and how each was handled)_ |
-| Sibling parity | _(parallel paths examined per added guard or branch → same treatment, or why not)_ |
+| Test integrity | `Codex config path and doctor checks honor CODEX_HOME and empty/unset fallback` pins resolver values, pass/warn statuses, and config-path details for sandbox and trust checks; non-trusted, not-listed, and unreadable trust warnings also assert the path. The red-first import failure is recorded above. Existing spawned doctor tests now delete inherited `CODEX_HOME`. |
+| Restatement sweep | Searched `~/.codex/config\.toml`, `CODEX_HOME`, `checkCodexProjectTrust`, and `checkCodexSandboxNetwork`. No restatement exists inside the sandbox check after the change. Hits outside Affected Files: operator docs listed in Blockers are deferred by spec; `src/orchestrator/agents/codex.ts` remains unchanged per Non-Goals. |
+| Sibling parity | Examined both default-argument checks called by `runDoctor`, existing explicit-path sandbox callers, project-trust warnings, and the two spawned doctor tests. Both default checks route through `codexConfigPath`; explicit sandbox paths remain supported; spawned tests clear inherited `CODEX_HOME`. `checkCodexGuardHook` is project-local and explicitly excluded by spec. |
 
 ## Validation Outcomes
 
@@ -100,7 +106,12 @@ Cross-reference each Acceptance Criterion from spec.md and confirm it is met. AC
 
 | Check | Result | Notes |
 |---|---|---|
-| _(name each check you ran — e.g. `` `lint` (`npm run lint`) ``)_ | Pass / Fail / not_configured / human_pending / deferred_by_spec / blocked | |
+| `npm run build` | Pass | Completed; repeat build was byte-identical for `dist/cli/index.js`. |
+| `npm run lint` | Pass | Completed with no diagnostics. |
+| `npm run type-check` | Pass | Completed after fixing optional-detail assertions and typing spawned-test env values. |
+| `npm test` | Fail – unrelated | The test runner stalls after printing completed cases; interrupt reports pending promises in untouched `tests/run-task-validation.test.ts` and `tests/watch.test.ts`. The focused CLI test passes. |
+| `npm run docs-refs-check` | Pass | `All refs OK`. |
+| `dist/cli/index.js` repeat-build comparison | Pass | Rebuilding produced a byte-identical bundle. AC-5's base-relative diff interpretation is recorded under Blockers. |
 
 ## Ready for Review
 
@@ -155,3 +166,50 @@ _Include only when this round makes an earlier Self-Check row incomplete or untr
 |---|---|---|
 | `<lint>` | Pass | |
 -->
+
+## Iteration 2 — addressing review round 1
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `tasks/doctor-codex-home/handoff.md` | Corrected validation and restatement evidence; added isolated pre-fix behavior failures and their post-fix results. |
+
+### Findings addressed
+
+- _correctness bug:_ AC-5 was marked partial and `npm test` was reported as unrelated failure → updated to Pass using the anchored review run recorded in `tasks/doctor-codex-home/review.md` (2,865 passed, 1 skipped, 0 failed; 2m30s).
+- _correctness bug:_ red-first evidence only showed the missing-export import failure → ran a temporary test against the pre-fix `doctor.ts` from `6ffa445876f9a7976c5ef16d0a1ac45fee88bb52` without importing `codexConfigPath`; three distinct assertions failed for sandbox status, sandbox warning path, and project trust status. The same test against current `doctor.ts` passed all three assertions. Temporary files were removed.
+- _correctness bug:_ restatement sweep omitted active hits → recorded all grep hits and the scope handling below; no out-of-scope docs were edited.
+
+### AC deltas
+
+- AC-4: Partial → Met. Isolated pre-fix behavior failures and post-fix passes are recorded in this iteration’s Red-First Evidence table.
+- AC-5: Partial → Met. The anchored review run passed `npm test`; this iteration also rebuilt the bundle and verified `git diff --exit-code -- dist/` exits 0 against committed `HEAD`.
+
+### Red-First Evidence
+
+| AC | Command | Ran against | Pre-fix failure | Post-fix result |
+|---|---|---|---|---|
+| AC-4 | `npx tsx --test tests/doctor-codex-home-red.tmp.test.ts` using a temporary import of pre-fix source | `6ffa445876f9a7976c5ef16d0a1ac45fee88bb52` | Three isolated failures: sandbox status was `warn` instead of `pass` for `CODEX_HOME/config.toml`; Linux warning detail did not include that resolved path; project trust was `warn` instead of `pass` for a trusted project in `CODEX_HOME/config.toml`. | Same three assertions against current `src/cli/commands/doctor.ts`: 3 passed, 0 failed. Temporary test and source fixture were removed. |
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | The permanent regression test in `tests/cli.test.ts` pins resolver values, both doctor check statuses, and resolved paths in warning details. The pre-fix fixture produced the three behavioral failures above; the same assertions against current `src/cli/commands/doctor.ts` passed. |
+| Restatement sweep | Ran `git grep -n '~/.codex/config\\.toml' -- ':!CHANGELOG.md' ':!tasks/' ':!dist/'`. Hits outside Affected Files: `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md`, `README.md`, `.canon/README.md`, `templates/.canon/README.md`, `docs/decisions.md`, and `src/orchestrator/agents/codex.ts`; these remain unchanged under the spec’s Non-Goals/scope. The matching JSDoc at `src/cli/commands/doctor.ts:478` is outside the changed function and is not a runtime contract. |
+
+### Blockers
+
+- None for the review findings. The operator and decisions restatements remain out of scope under `tasks/doctor-codex-home/spec.md` §Non-Goals.
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| Pre-fix behavioral regression | Pass (red observed) | Three isolated assertions failed against the pre-fix fixture for the expected path/status reasons. |
+| Post-fix behavioral regression | Pass | Same three assertions passed against current `src/cli/commands/doctor.ts`. |
+| `npm test` | Pass | Anchored lens ran the full suite: 2,865 passed, 1 skipped, 0 failed in 2m30s; evidence is recorded in `tasks/doctor-codex-home/review.md`. |
+| `npm run build` | Pass | Rebuilt committed bundle. |
+| `git diff --exit-code -- dist/` | Pass | Clean against committed `HEAD` after rebuilding. |
+| `npm run docs-refs-check` | Pass | `All refs OK`. |

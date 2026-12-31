@@ -69,7 +69,7 @@ If this project registers canon's guard hook for a harness, that harness refuses
 
 ### `canon doctor`
 
-Point-in-time health check. Reports environment and setup checks, config checks (including roles, docs freshness and code review config, plus backend checks based on the effective roles), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. On Linux, when Codex is required, it also warns if `network_access = true` is missing under `[sandbox_workspace_write]` in `~/.codex/config.toml`; without it, headless Codex implement runs can fail with EPERM when validation spawns Node subprocesses. The setting also enables network access for those runs. Does not block.
+Point-in-time health check. Reports environment and setup checks, config checks (including roles, docs freshness and code review config, plus backend checks based on the effective roles), and, when a run is in progress, active orchestrators with stale-heartbeat warnings. On Linux, when Codex is required, it also warns if `network_access = true` is missing under `[sandbox_workspace_write]` in `$CODEX_HOME/config.toml` (or `~/.codex/config.toml` when `CODEX_HOME` is unset or empty); without it, headless Codex implement runs can fail with EPERM when validation spawns Node subprocesses. The setting also enables network access for those runs. Does not block.
 
 Every orchestrator exit writes a final `■ orchestrator exit code=<N> [reason=<reason>] at <timestamp>` line to `.canon-run.log`. A log that ends without this line means the process was killed un-catchably (SIGKILL/OOM) — its absence is itself a diagnostic signal.
 

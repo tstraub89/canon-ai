@@ -1,15 +1,15 @@
 {
   "id": "doctor-codex-home",
   "title": "Honor CODEX_HOME in canon doctor Codex config checks",
-  "status": "implement",
+  "status": "complete",
   "created": "2026-12-31",
   "updated": "2026-12-31",
-  "branch": "",
+  "branch": "task/doctor-codex-home",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "05229fabdfacfcabdfbd3861d9160987b30f06ab",
-    "orchestrator_commit": "05229fabdfacfcabdfbd3861d9160987b30f06ab",
+    "upstream_commit": "6ffa445876f9a7976c5ef16d0a1ac45fee88bb52",
+    "orchestrator_commit": "6ffa445876f9a7976c5ef16d0a1ac45fee88bb52",
     "canon_version": "3.27.0",
     "codex_cli": "codex-cli 0.177.4",
     "claude_code": "2.1.358 (Claude Code)"
@@ -41,37 +41,42 @@
       "agent": "agy"
     },
     "implement": {
-      "status": "pending",
+      "status": "done",
       "agent": "codex"
     },
     "code_review": {
-      "status": "pending",
-      "agent": "claude",
-      "verdict": "",
+      "status": "done",
+      "agent": "agy",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
-      "changes_requested_total": 0,
-      "auto_block_count": 0
+      "iterations_total": 2,
+      "changes_requested_total": 1,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "qa": {
-      "status": "pending",
-      "agent": "claude"
+      "status": "done",
+      "agent": "agy"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
   "escalations": [],
   "sessions": {
-    "spec_reviewer": "01a2cab8-8510-7152-918e-422de339fcaa"
+    "spec_reviewer": "01a2cab8-8510-7152-918e-422de339fcaa",
+    "implementer": "01a2cac1-1dc8-7f93-8a6c-198468f2bc06",
+    "reviewer": "45a7b012-3f7c-4162-9973-ad2efb825b7d"
   },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
   "provider": "agy-codex",
   "session_backends": {
-    "spec_reviewer": "codex"
+    "spec_reviewer": "codex",
+    "implementer": "codex",
+    "reviewer": "agy"
   }
 }

@@ -582,9 +582,18 @@ function findTomlMultilineOpening(line: string): TomlMultilineDelimiter | null {
     return null;
 }
 
+export function codexConfigPath(
+    env: NodeJS.ProcessEnv = process.env,
+    home: string = homedir(),
+): string {
+    return env.CODEX_HOME
+        ? join(env.CODEX_HOME, 'config.toml')
+        : join(home, '.codex', 'config.toml');
+}
+
 export function checkCodexSandboxNetwork(
     platform: string = process.platform,
-    configPath: string = join(homedir(), '.codex', 'config.toml'),
+    configPath: string = codexConfigPath(),
 ): Check | null {
     if (platform !== 'linux') return null;
     const label = 'codex sandbox network (Linux)';
@@ -594,7 +603,7 @@ export function checkCodexSandboxNetwork(
     return {
         label,
         status: 'warn',
-        detail: "In canon's headless Codex runs on Linux, Node subprocesses' piped output and Unix sockets (such as the tsx CLI's IPC pipe) fail with EPERM, so validation that spawns them can fail inside implement. Fix: set network_access = true under [sandbox_workspace_write] in ~/.codex/config.toml. That setting also enables network access for those runs.",
+        detail: `In canon's headless Codex runs on Linux, Node subprocesses' piped output and Unix sockets (such as the tsx CLI's IPC pipe) fail with EPERM, so validation that spawns them can fail inside implement. Fix: set network_access = true under [sandbox_workspace_write] in ${configPath}. That setting also enables network access for those runs.`,
     };
 }
 
@@ -602,9 +611,8 @@ function safeRealpathOrSelf(target: string): string {
     try { return realpathSync(target); } catch { return target; }
 }
 
-export function checkCodexProjectTrust(cwd: string): Check {
+export function checkCodexProjectTrust(cwd: string, configPath: string = codexConfigPath()): Check {
     const label = 'codex project trust';
-    const configPath = join(homedir(), '.codex', 'config.toml');
     if (!existsSync(configPath)) {
         return {
             label,
