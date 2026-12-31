@@ -166,3 +166,50 @@ _Include only when this round makes an earlier Self-Check row incomplete or untr
 |---|---|---|
 | `<lint>` | Pass | |
 -->
+
+## Iteration 2 — addressing review round 1
+
+### Changes
+
+| File | What Changed |
+|---|---|
+| `tasks/doctor-codex-home/handoff.md` | Corrected validation and restatement evidence; added isolated pre-fix behavior failures and their post-fix results. |
+
+### Findings addressed
+
+- _correctness bug:_ AC-5 was marked partial and `npm test` was reported as unrelated failure → updated to Pass using the anchored review run recorded in `tasks/doctor-codex-home/review.md` (2,865 passed, 1 skipped, 0 failed; 2m30s).
+- _correctness bug:_ red-first evidence only showed the missing-export import failure → ran a temporary test against the pre-fix `doctor.ts` from `6ffa445876f9a7976c5ef16d0a1ac45fee88bb52` without importing `codexConfigPath`; three distinct assertions failed for sandbox status, sandbox warning path, and project trust status. The same test against current `doctor.ts` passed all three assertions. Temporary files were removed.
+- _correctness bug:_ restatement sweep omitted active hits → recorded all grep hits and the scope handling below; no out-of-scope docs were edited.
+
+### AC deltas
+
+- AC-4: Partial → Met. Isolated pre-fix behavior failures and post-fix passes are recorded in this iteration’s Red-First Evidence table.
+- AC-5: Partial → Met. The anchored review run passed `npm test`; this iteration also rebuilt the bundle and verified `git diff --exit-code -- dist/` exits 0 against committed `HEAD`.
+
+### Red-First Evidence
+
+| AC | Command | Ran against | Pre-fix failure | Post-fix result |
+|---|---|---|---|---|
+| AC-4 | `npx tsx --test tests/doctor-codex-home-red.tmp.test.ts` using a temporary import of pre-fix source | `6ffa445876f9a7976c5ef16d0a1ac45fee88bb52` | Three isolated failures: sandbox status was `warn` instead of `pass` for `CODEX_HOME/config.toml`; Linux warning detail did not include that resolved path; project trust was `warn` instead of `pass` for a trusted project in `CODEX_HOME/config.toml`. | Same three assertions against current `src/cli/commands/doctor.ts`: 3 passed, 0 failed. Temporary test and source fixture were removed. |
+
+### Self-Check
+
+| Check | Evidence |
+|---|---|
+| Test integrity | The permanent regression test in `tests/cli.test.ts` pins resolver values, both doctor check statuses, and resolved paths in warning details. The pre-fix fixture produced the three behavioral failures above; the same assertions against current `src/cli/commands/doctor.ts` passed. |
+| Restatement sweep | Ran `git grep -n '~/.codex/config\\.toml' -- ':!CHANGELOG.md' ':!tasks/' ':!dist/'`. Hits outside Affected Files: `docs/pipeline-orchestrator.md`, `templates/docs/pipeline-orchestrator.md`, `README.md`, `.canon/README.md`, `templates/.canon/README.md`, `docs/decisions.md`, and `src/orchestrator/agents/codex.ts`; these remain unchanged under the spec’s Non-Goals/scope. The matching JSDoc at `src/cli/commands/doctor.ts:478` is outside the changed function and is not a runtime contract. |
+
+### Blockers
+
+- None for the review findings. The operator and decisions restatements remain out of scope under `tasks/doctor-codex-home/spec.md` §Non-Goals.
+
+### Re-run validation
+
+| Check | Result | Notes |
+|---|---|---|
+| Pre-fix behavioral regression | Pass (red observed) | Three isolated assertions failed against the pre-fix fixture for the expected path/status reasons. |
+| Post-fix behavioral regression | Pass | Same three assertions passed against current `src/cli/commands/doctor.ts`. |
+| `npm test` | Pass | Anchored lens ran the full suite: 2,865 passed, 1 skipped, 0 failed in 2m30s; evidence is recorded in `tasks/doctor-codex-home/review.md`. |
+| `npm run build` | Pass | Rebuilt committed bundle. |
+| `git diff --exit-code -- dist/` | Pass | Clean against committed `HEAD` after rebuilding. |
+| `npm run docs-refs-check` | Pass | `All refs OK`. |
