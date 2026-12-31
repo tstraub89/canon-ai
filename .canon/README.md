@@ -36,7 +36,7 @@ Ordinary headless Codex sessions use the workspace-write sandbox
 type-check, unit tests, build). Other backends follow their own permissions. On Linux, network off also blocks Unix-domain
 sockets, so Node subprocess piped output and tools such as the `tsx` CLI fail
 with `EPERM`. Set `network_access = true` under `[sandbox_workspace_write]` in
-`~/.codex/config.toml` to fix this; that also enables network access. Codex lenses use a read-only sandbox, including the `codex exec review` cold lens.
+`$CODEX_HOME/config.toml` (or `~/.codex/config.toml` when `CODEX_HOME` is unset or empty) to fix this; that also enables network access. Codex lenses use a read-only sandbox, including the `codex exec review` cold lens.
 
 ## Provider presets and review lenses
 
