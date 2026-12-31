@@ -154,7 +154,7 @@ cd your-project
 canon init
 ```
 
-`canon init` installs the canon task templates, agent skills under `.agents/skills/` (mirrored under `.claude/skills/` for Claude Code), the interactive spec-review lens under `.claude/agents/`, the guard hook, and the pipeline-orchestrator doc in your project. Open your coding agent in your project directory and run `/canon-init` to start the interactive setup. The skill explores your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
+`canon init` installs the canon task templates and `.canon/version`, agent skills under `.agents/skills/` (mirrored under `.claude/skills/` for Claude Code), the interactive spec-review lens under `.claude/agents/`, the guard hook, `scripts/docs-refs-check.mjs`, the `.gitignore` runtime block, the pipeline-orchestrator doc, and the `docs/` stubs in your project. Open your coding agent in your project directory and run `/canon-init` to start the interactive setup. The skill explores your codebase — one question at a time, with recommended answers — and generates the `docs/` knowledge corpus tailored to your project. If you want agent files, generate them separately with the built-in `/init` in Claude Code or Codex; those files are adopter-owned and canon does not scaffold, modify, or read them.
 
 ### Generate your agent files with the built-in `/init`
 
@@ -279,7 +279,7 @@ Claude Code creates `settings.json` on first use — check what's already there 
 `canon init` installs `.claude/hooks/canon-guard.mjs`, and `canon upgrade` keeps it current. Canon never writes adopter hook configuration, so registering the hook is optional. When registered, it redirects Claude Code, Codex CLI and Antigravity away from three pipeline bypasses:
 
 - Direct edits to `tasks/<id>/status.json`: use the matching `canon task phase`, `canon task set`, `canon task accept`, or `canon task reset-*` command; if none covers the change, give the human the exact edit.
-- Piping `canon run` or `canon watch`, or polling `.canon-run.log`: run `canon run <id>` bare, then `canon watch <id>` without a pipe.
+- Piping `canon run` (except `--dry-run` / `--help`) or `canon watch`, or polling `.canon-run.log`: run `canon run <id>` bare, then `canon watch <id>` without a pipe (and run synchronous `--pr` / `--push` / `--ship` / `--step` / `-1` / `--expect` commands unpiped).
 - Any `gh pr merge` on a `task/*` PR (squash, rebase, or merge commit): use `canon run <id> --ship`, naming every task of a bundle (the hook lists the tasks whose `status.json` records that branch). `--ship` uses the project's configured method (`ship.merge_method`, squash by default). To merge by rebase or merge commit, edit `.canon/config.json` to set `ship.merge_method` to `rebase` or `merge`; the hook's deny message says so.
 
 To register it, merge this block into the existing `hooks` key in `.claude/settings.json`:
@@ -392,7 +392,7 @@ Run canon on repositories where you would be comfortable running your test suite
 | `canon task new <id> "Title" [--base <branch>]` | Scaffold a new task from templates |
 | `canon task status <id>` | Show full `status.json` detail for a task. |
 | `canon task list` | Show all tasks and their pipeline phase |
-| `canon task phase <id> <phase> <status>` | Advance a task phase manually |
+| `canon task phase <id> <phase> <status> [verdict]` | Advance a task phase manually (`verdict` applies to `spec_review`/`code_review`) |
 | `canon task accept <id...> <phase> [--reason "<text>"] [--force]` | Accept a manually-committed `implement` phase outside the pipeline (e.g. after a manual recovery commit), or sanction a `spec_review` / `code_review` verdict with an audit reason (`--reason` is required for those two). `--force` bypasses the missing-verdict and dirty-tree guards. |
 | `canon task set <id> <field> <value>` | Set task metadata (`title`, `task_size`, `delicate`, `worktree`, `base_branch`, `human_spec_gate`, `provider`). |
 | `canon task reset-spec-review <id>` / `canon task reset-code-review <id>` | Reset an auto-blocked review loop. |

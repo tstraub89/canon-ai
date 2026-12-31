@@ -35,7 +35,7 @@ A task belongs here if **any** of these are true:
 
 | Condition | Meaning |
 |---|---|
-| `spec.status = "done"` AND `spec_review.status = "pending"` AND `human_spec_gate = true` (fast tier, or not yet run) | Spec is ready for review |
+| `spec.status = "done"` AND `spec_review.status = "pending"` AND `human_spec_gate = true` (fast tier, not yet run, or reset by `canon task reset-spec-review`) | Spec is ready for review |
 | `spec_review.status = "done"` AND `plan.status = "pending"` (full tier halted at the spec gate; `human_spec_gate` reads `false` because the halt consumed it) | Spec reviewed, waiting on you: read `spec.md` and `spec-review.md` including the `Author` Judgment Calls rows, then re-run `canon run <id>` |
 | `qa.status = "done"`, `human_review.status = "pending"`, no `.pr-number` file in the task dir | QA done, probably no PR yet; confirm on GitHub that none was opened by hand, then run `canon run <id> --pr` |
 | Same state WITH `.pr-number` | Draft PR probably open; the file is only a lookup hint and keeps its number after the PR closes or merges, so confirm the PR is still open on GitHub, then wait for approval, mark ready and `canon run <id> --ship` |

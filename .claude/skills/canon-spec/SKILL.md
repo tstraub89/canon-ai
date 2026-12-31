@@ -61,7 +61,7 @@ Synthesize the sub-agent's findings before proceeding.
 
 ### Phase 3 — Scope alignment
 
-Before grilling, detect full-send intent from the user's request and arguments: if it contains an explicit `--full-send` flag or the phrase `full send` / `full-send` (case-insensitive), enter full-send mode, print the acknowledgment line below, and carry that mode through the rest of the workflow.
+Before grilling, detect full-send intent from the user's request and arguments: if it contains an explicit `--full-send` flag or the phrase `full send` / `full-send` / `yolo it` (case-insensitive), enter full-send mode, print the acknowledgment line below, and carry that mode through the rest of the workflow.
 
 `Full-send mode detected. I'll grill, write and review the spec, and run the pipeline through to a draft PR without further interrupts unless the review raises a scope question (a delicate task asks once for "go" before launch).`
 

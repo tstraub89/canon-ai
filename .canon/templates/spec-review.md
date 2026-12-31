@@ -11,6 +11,8 @@
 - Is there a materially simpler solution that changes the shape of the work?
 - Is the AC decomposition right? (Compound ACs, missing ACs, ACs solving symptoms not causes?)
 - Does the spec list every judgment call it makes? A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it.
+- For a bug or flake fix: does Problem state the confirmed mechanism and matching confirmation evidence, and do ACs include a red-first regression test (or the environment-bound escape)?
+- For a refactor: does Problem record a correctness audit (correct as-is, fixed deliberately, split, or kept as a named quirk) for each behavior declared preserved?
 
 (no concerns / list items)
 
