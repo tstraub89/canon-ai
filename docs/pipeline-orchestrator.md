@@ -65,7 +65,7 @@ If the resolver detects a live disagreement between `.canon-pid` and the pid rec
 **Requires a live run.** If no orchestrator is running at invocation, `watch` classifies the current state and exits non-zero — it does not block waiting for a run to appear. For point-in-time inspection of a finished task, use `canon task status <id>`.
 
 Do not hand-roll a poll loop (`canon task status` + `grep` + `sleep`) — use `canon watch` instead.
-If this project registers canon's guard hook, Claude Code, Codex CLI and Antigravity refuse a piped `canon run` / `canon watch` or run-log polling and point back to this flow. See the canon-ai README's "Guard hooks" section.
+If this project registers canon's guard hook for a harness, that harness refuses a piped `canon run` / `canon watch` or run-log polling and points back to this flow. See the canon-ai README's "Guard hooks" section.
 
 ### `canon doctor`
 

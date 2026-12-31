@@ -585,6 +585,7 @@ void test('Antigravity shell and file hooks deny with strict protojson and use p
             'canon run foo | cat',
             'canon watch foo | cat',
             'tail -f tasks/foo/.canon-run.log',
+            'while true; do tail -f tasks/foo/.canon-run.log; sleep 1; done',
         ];
         for (const command of blocked) {
             const result = runAgy(agyPayload('run_command', { CommandLine: command }, fixture.repo), agents);
@@ -594,7 +595,7 @@ void test('Antigravity shell and file hooks deny with strict protojson and use p
         }
         const binDir = path.join(fixture.root, 'bin');
         makeGhShim(binDir);
-        const merge = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge 12' }, fixture.repo), agents, { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` });
+        const merge = runAgy(agyPayload('run_command', { CommandLine: 'gh pr merge' }, fixture.internalWorktree), agents, { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` });
         assert.deepEqual(Object.keys(merge.parsed ?? {}).sort(), ['decision', 'reason']);
         assert.equal(merge.parsed?.decision, 'deny');
         assert.match(String(merge.parsed?.reason), /canon run foo --ship/);
@@ -619,9 +620,15 @@ void test('Antigravity malformed and unhandled payloads fail open', () => {
     const cwd = process.cwd();
     for (const payload of [
         { hookEventName: 'PreToolUse', cwd: '', toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
+        { hookEventName: 'PreToolUse', cwd: 7, toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
+        { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } },
         agyPayload('run_command', null, cwd),
         agyPayload('run_command', {}, cwd),
+        agyPayload('run_command', { CommandLine: 7 }, cwd),
         agyPayload('write_file', {}, cwd),
+        agyPayload('write_file', { Path: 7 }, cwd),
+        agyPayload('edit_file', null, cwd),
+        agyPayload('edit_file', { Path: 7 }, cwd),
         agyPayload('read_file', { Path: 'tasks/foo/status.json' }, cwd),
     ]) assert.equal(runAgy(payload, cwd).stdout, '');
 });
@@ -630,6 +637,21 @@ void test('Codex Bash payload preserves Claude deny envelope', () => {
     const result = runGuard({ cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'canon run foo | cat' } });
     assert.equal(result.denied, true);
     assert.match(result.reason, /canon watch/);
+    const parsed: unknown = JSON.parse(result.stdout);
+    assert.ok(isRecord(parsed) && isRecord(parsed.hookSpecificOutput));
+    assert.equal(parsed.hookSpecificOutput.hookEventName, 'PreToolUse');
+    const allowed = runGuard({ cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'echo allowed' } });
+    assert.equal(allowed.stdout, '');
+});
+
+void test('Claude status writes resolve relative task ids against payload cwd', async () => {
+    await withCanonRepo(fixture => {
+        const taskDir = path.join(fixture.repo, 'tasks', 'foo');
+        const result = runGuard(statusPayload('Edit', 'status.json', taskDir), { cwd: fixture.repo });
+        assertStatusDenied(result);
+        assert.match(result.reason, /tasks\/foo\/status\.json/);
+        assert.doesNotMatch(result.reason, /tasks\/\.\/status\.json/);
+    });
 });
 
 void test('recommended Codex and Antigravity commands resolve the installed script from their hook directories', async () => {
@@ -646,6 +668,13 @@ void test('recommended Codex and Antigravity commands resolve the installed scri
             fs.mkdirSync(path.dirname(hook), { recursive: true });
             fs.copyFileSync(SCRIPT_PATH, hook);
         };
+        const agyCommand = RECOMMENDED_AGY_GUARD_HOOKS['canon-guard'].PreToolUse[0].hooks[0].command;
+        const agents = path.join(fixture.repo, '.agents');
+        fs.mkdirSync(agents, { recursive: true });
+        const absentAgy = run(agents, agyCommand, JSON.stringify({ hookEventName: 'PreToolUse', cwd: fixture.repo, toolCall: { name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } }));
+        assert.equal(absentAgy.status, 0);
+        assert.equal(absentAgy.stdout, '');
+
         install(fixture.repo);
         for (const cwd of [fixture.repo, path.join(fixture.repo, 'nested')]) {
             fs.mkdirSync(cwd, { recursive: true });
@@ -662,9 +691,6 @@ void test('recommended Codex and Antigravity commands resolve the installed scri
         assert.ok(isRecord(parsedWorktree) && isRecord(parsedWorktree.hookSpecificOutput));
         assert.equal(parsedWorktree.hookSpecificOutput.permissionDecision, 'deny');
 
-        const agyCommand = RECOMMENDED_AGY_GUARD_HOOKS['canon-guard'].PreToolUse[0].hooks[0].command;
-        const agents = path.join(fixture.repo, '.agents');
-        fs.mkdirSync(agents, { recursive: true });
         const agyPayload = JSON.stringify({ hookEventName: 'PreToolUse', cwd: fixture.repo, toolCall: { id: 'x', name: 'run_command', args: { CommandLine: 'canon run foo | cat' } } });
         const agyResult = run(agents, agyCommand, agyPayload);
         assert.equal(agyResult.status, 0);
