@@ -8,8 +8,8 @@
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "bc2e794fbfabb91a176cfc50324563000dad0cf0",
-    "orchestrator_commit": "bc2e794fbfabb91a176cfc50324563000dad0cf0",
+    "upstream_commit": "687b8887e6d472364a92977a60a117a4d8132a0a",
+    "orchestrator_commit": "687b8887e6d472364a92977a60a117a4d8132a0a",
     "canon_version": "3.28.0",
     "codex_cli": "codex-cli 0.180.0",
     "claude_code": "2.1.358 (Claude Code)"
@@ -37,8 +37,9 @@
       "preflight_rejections_current_loop": 0
     },
     "plan": {
-      "status": "pending",
-      "agent": "claude"
+      "status": "blocked",
+      "agent": "claude",
+      "auto_block_count": 1
     },
     "implement": {
       "status": "pending",
@@ -63,7 +64,15 @@
       "agent": "human"
     }
   },
-  "escalations": [],
+  "escalations": [
+    {
+      "date": "2027-01-01",
+      "phase": "plan",
+      "iteration_count": 0,
+      "reason": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET). Fix the cause (auth, budget — raise `CLAUDE_BUDGET`, network), then re-run `canon run plan-halt-on-spec-contradiction`.",
+      "cause": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET)"
+    }
+  ],
   "sessions": {},
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",

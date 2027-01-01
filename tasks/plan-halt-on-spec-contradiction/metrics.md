@@ -11,3 +11,4 @@
 | Timestamp | Task | Phase | Agent | Model | Iter | Duration | Tokens | Status | Effort | Health |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2027-01-01T16:53:14.021Z | plan-halt-on-spec-contradiction | spec_review | agy | gemini-4-neon-high | 0 | 287.3s | 335333 | ok | high | commands=20; empty=0; reasoning=30860 |
+| 2027-01-01T16:57:31.146Z | plan-halt-on-spec-contradiction | plan | claude | opus | 0 | 3.3s | - | failed | high | commands=0; empty=0; reasoning=0 |
