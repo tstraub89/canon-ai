@@ -104,11 +104,13 @@ export function checkSelfCheckEvidence(handoffContent: string): string[] {
             continue;
         }
         for (const row of matches) {
-            const evidence = (row.cells[1] ?? '').trim();
+            // The label is fixed text, so everything after it is evidence: an extra
+            // cell means an unescaped literal pipe (usually a regex alternation), not
+            // another column. Cells with no letter or digit are dropped so a stray `|`, `—`
+            // or `**` can't hide a placeholder or a bare N/A from the checks below.
+            const evidence = row.cells.slice(1).filter(cell => /[\p{L}\p{N}]/u.test(cell)).join('|');
             const bare = evidence.replace(/[*_`]/g, '').trim();
-            if (row.cells.length !== 2) {
-                issues.push(`Self-Check row "${label}" must have exactly two cells — repair the baseline \`## Self-Check\` table in place and escape literal pipes as \`\\|\`.`);
-            } else if (!/[\p{L}\p{N}]/u.test(evidence)) {
+            if (evidence === '') {
                 issues.push(`Self-Check row "${label}" has an empty Evidence cell — fill it in the baseline \`## Self-Check\` table, or write \`N/A — <reason>\`.`);
             } else if (evidence.includes('<reason>')) {
                 issues.push(`Self-Check row "${label}" still holds the \`<reason>\` placeholder — give the reason in the baseline \`## Self-Check\` table.`);

@@ -84,7 +84,7 @@ This rule applies to mixed mode; see "Claude-provider review independence (2026-
 
 ## Self-Check presence at pre-flight, truth at the anchored lens
 
-**Decision**: The handoff's baseline Self-Check table must contain filled Test integrity, Restatement sweep, and Sibling parity rows. The deterministic pre-flight checks presence and fill only; Self-Check issues are format blockers fixed in the baseline section in place, and consume the existing pre-flight rejection budget. Iteration subsections do not satisfy this gate.
+**Decision**: The handoff's baseline Self-Check table must contain filled Test integrity, Restatement sweep, and Sibling parity rows. The deterministic pre-flight checks presence and fill only; Self-Check issues are format blockers fixed in the baseline section in place, and consume the existing pre-flight rejection budget. An unescaped literal pipe is not an issue: the row label is fixed, so the gate reads everything after it as evidence. Iteration subsections do not satisfy this gate.
 
 **Why**: Evidence makes the implementer's self-check claims falsifiable. Deterministic checks can require a record without trying to judge its truth or matching prose against the spec.
 
