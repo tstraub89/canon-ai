@@ -4833,7 +4833,13 @@ const invalidSelfChecks: Array<[string, string, RegExp]> = [
     ['commented table', '## Self-Check\n<!--\n' + filledSelfCheck + '\n-->', /row "Test integrity" is missing/],
     ['fenced table', '## Self-Check\n```md\n' + filledSelfCheck + '\n```', /row "Test integrity" is missing/],
     ['duplicate empty row', filledSelfCheck + '| Sibling parity | |\n', /row "Sibling parity".*empty Evidence/],
-    ['unescaped pipe', filledSelfCheck.replace('Both handoff entry points checked.', 'pattern a|b'), /row "Sibling parity".*two cells.*escape literal pipes/],
+    ['label with no evidence cell', filledSelfCheck.replace('| Sibling parity | Both handoff entry points checked. |', '| Sibling parity |'), /row "Sibling parity".*empty Evidence/],
+    ['only blank extra cells', filledSelfCheck.replace('Both handoff entry points checked.', ' | | '), /row "Sibling parity".*empty Evidence/],
+    ['placeholder before a blank extra cell', filledSelfCheck.replace('Both handoff entry points checked.', '_(parallel paths examined)_ | '), /row "Sibling parity".*template placeholder/],
+    ['bare N/A before a blank extra cell', filledSelfCheck.replace('Both handoff entry points checked.', 'N/A | '), /row "Sibling parity".*bare N\/A/],
+    ['placeholder before a formatting-only cell', filledSelfCheck.replace('Both handoff entry points checked.', '_(parallel paths examined)_ | **'), /row "Sibling parity".*template placeholder/],
+    ['bare N/A before a dash-only cell', filledSelfCheck.replace('Both handoff entry points checked.', 'N/A | —'), /row "Sibling parity".*bare N\/A/],
+    ['reason placeholder after an unescaped pipe', filledSelfCheck.replace('Both handoff entry points checked.', 'a|b N/A — <reason>'), /row "Sibling parity".*give the reason/],
 ];
 for (const evidence of ['N/A', 'n/a', 'N/A —', 'N/A –', 'N/A -', 'N/A:', '**N/A**']) {
     invalidSelfChecks.push([`bare ${evidence}`, filledSelfCheck.replace('Both handoff entry points checked.', evidence), /row "Sibling parity".*bare N\/A/]);
@@ -4861,6 +4867,8 @@ const validSelfChecks = [
     filledSelfCheck.replace('| Sibling parity |', '| **Sibling parity** |'),
     filledSelfCheck.replace('| Sibling parity |', '| `SIBLING PARITY`: |'),
     filledSelfCheck.replace('Both handoff entry points checked.', 'Searched a\\|b.'),
+    filledSelfCheck.replace('Both handoff entry points checked.', 'Ran `rg "foo|bar|baz" src`; no other hits.'),
+    filledSelfCheck.replace('Both handoff entry points checked.', 'Checked `a || b` in both gates.'),
     filledSelfCheck + '\n## Iteration 2\n### Self-Check\n| Check | Evidence |\n|---|---|\n| Test integrity | _(placeholder)_ |',
     filledSelfCheck.replace('| Check | Evidence |', '### Evidence\n\n| Check | Evidence |'),
 ];

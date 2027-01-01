@@ -4492,11 +4492,9 @@ function checkSelfCheckEvidence(handoffContent) {
       continue;
     }
     for (const row of matches) {
-      const evidence = (row.cells[1] ?? "").trim();
+      const evidence = row.cells.slice(1).filter((cell) => /[\p{L}\p{N}]/u.test(cell)).join("|");
       const bare = evidence.replace(/[*_`]/g, "").trim();
-      if (row.cells.length !== 2) {
-        issues.push(`Self-Check row "${label}" must have exactly two cells \u2014 repair the baseline \`## Self-Check\` table in place and escape literal pipes as \`\\|\`.`);
-      } else if (!/[\p{L}\p{N}]/u.test(evidence)) {
+      if (evidence === "") {
         issues.push(`Self-Check row "${label}" has an empty Evidence cell \u2014 fill it in the baseline \`## Self-Check\` table, or write \`N/A \u2014 <reason>\`.`);
       } else if (evidence.includes("<reason>")) {
         issues.push(`Self-Check row "${label}" still holds the \`<reason>\` placeholder \u2014 give the reason in the baseline \`## Self-Check\` table.`);

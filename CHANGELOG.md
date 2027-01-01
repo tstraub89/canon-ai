@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A literal `|` in a handoff's Self-Check evidence no longer sends the task back.** A search pattern such as `rg "foo|bar"` used to split the table row, so canon rejected the handoff before code review and re-ran the implementer to escape it. Canon now reads everything after the row name as evidence. Missing rows, empty evidence, leftover placeholders and a bare `N/A` are still rejected.
+
 ## [3.28.0] — 2026-12-31
 
 ### Added
