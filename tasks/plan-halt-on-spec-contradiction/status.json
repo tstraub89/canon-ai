@@ -1,22 +1,22 @@
 {
   "id": "plan-halt-on-spec-contradiction",
   "title": "Stop for the human when the plan finds the spec can't work",
-  "status": "spec_review",
+  "status": "plan",
   "created": "2027-01-01",
   "updated": "2027-01-01",
   "branch": "",
   "base_branch": "main",
   "canon": {
     "upstream_repo": "tstraub89/canon-ai",
-    "upstream_commit": "0108e7f3991a31493d9c7125e3557f0f24383d7c",
-    "orchestrator_commit": "0108e7f3991a31493d9c7125e3557f0f24383d7c",
+    "upstream_commit": "bc2e794fbfabb91a176cfc50324563000dad0cf0",
+    "orchestrator_commit": "bc2e794fbfabb91a176cfc50324563000dad0cf0",
     "canon_version": "3.28.0",
     "codex_cli": "codex-cli 0.180.0",
     "claude_code": "2.1.358 (Claude Code)"
   },
   "task_size": "M",
   "delicate": true,
-  "human_spec_gate": true,
+  "human_spec_gate": false,
   "full_send": false,
   "worktree": true,
   "_pr_pinning": "the PR number pinned by --pr lives in the gitignored sidecar tasks/<id>/.pr-number (not in this file); --ship reads it for forge-proof merge verification. Sidecar absence is valid (legacy/pre-PR state).",
@@ -26,14 +26,15 @@
       "agent": "claude"
     },
     "spec_review": {
-      "status": "pending",
-      "agent": "codex",
-      "verdict": "",
+      "status": "done",
+      "agent": "agy",
+      "verdict": "approved_with_nits",
       "iterations": 0,
       "iterations_current_loop": 0,
-      "iterations_total": 0,
+      "iterations_total": 1,
       "changes_requested_total": 0,
-      "auto_block_count": 0
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
     },
     "plan": {
       "status": "pending",
@@ -63,9 +64,14 @@
     }
   },
   "escalations": [],
-  "sessions": {},
+  "sessions": {
+    "spec_reviewer": "f53d46bc-be2b-4a24-801d-06fdd5751d1d"
+  },
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
-  "provider": "gemini"
+  "provider": "gemini",
+  "session_backends": {
+    "spec_reviewer": "agy"
+  }
 }

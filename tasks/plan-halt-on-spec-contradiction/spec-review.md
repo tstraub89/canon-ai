@@ -4,48 +4,35 @@
 
 ## Shape Check
 
-> Strategic read of the spec itself — does it solve the right problem in the right shape? **Silence is the default**; only write here if something is actually off. A concern here is the lead reason for a `changes_requested` verdict.
-
-- Is the problem real? (Would doing nothing be fine? Is this a symptom of something else?)
-- Is the framing right? (Does the spec solve the stated problem, or one adjacent to it?)
-- Is there a materially simpler solution that changes the shape of the work?
-- Is the AC decomposition right? (Compound ACs, missing ACs, ACs solving symptoms not causes?)
-- Does the spec list every judgment call it makes? A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it.
-- For a bug or flake fix: does Problem state the confirmed mechanism and matching confirmation evidence, and do ACs include a red-first regression test (or the environment-bound escape)?
-- For a refactor: does Problem record a correctness audit (correct as-is, fixed deliberately, split, or kept as a named quirk) for each behavior declared preserved?
-
-(no concerns / list items)
+no concerns
 
 ## Feasibility Check
 
 Does the spec's approach work against the actual codebase?
 
-- [ ] Affected files exist and contain what the spec assumes
-- [ ] Proposed patterns are consistent with existing conventions
-- [ ] No conflicts with existing functionality
+- [x] Affected files exist and contain what the spec assumes
+- [x] Proposed patterns are consistent with existing conventions
+- [x] No conflicts with existing functionality
 
 ## Issues Found
 
 ### Correctness Issues
 
-> Things the spec gets wrong about the current codebase.
-
-(none / list items)
+none
 
 ### Missing Edge Cases
 
-> Scenarios the spec doesn't account for.
-
-(none / list items)
+- **[nit]** On a reroute, when slicing the current round's plan (from the current round's heading to the next reroute-plan heading or EOF) in `src/orchestrator/validation.ts`, follow `sliceRerouteRoundSection`'s last-match rule so that if a planner mistakenly appended a second same-round `## Reroute Plan [Round N]` heading instead of replacing it, the latest section is inspected rather than a stale earlier one. Also treat an empty, whitespace-only, or comment-only `Spec Problems` section as having no content.
+- **[nit]** Plan for two existing test pins when implementing:
+  - `tests/run-task-prompts.test.ts` (around lines 394–395 and 1057–1063) asserts on phrases from the current `plan-reroute.md` (`Do **not** rewrite`) and `planFeasibilityCheck` (`Do not change the spec`, `widen scope`); update those assertions alongside the new AC-14/AC-15 tests.
+  - `tests/recovery-hints.test.ts` scans every line under `src/` against `HINT_PATTERN` (`--reroute|reset-code-review|reset-spec-review|canon task accept`), so register every new line in `src/orchestrator/main.ts` that emits `reset-spec-review` (both the escalation/exit reason and any banner line) as well as any comment or negative note mentioning `--reroute`. Leave the existing `TASK_USAGE` / `TASK_SUBCOMMAND_ARGS['reset-spec-review']` snippets in `src/task/index.ts` compatible with their existing `HINT_SITES` entries (or update both together).
 
 ### Type Safety / Interface Gaps
 
-> Type mismatches, missing interfaces, or signature errors.
-
-(none / list items)
+none
 
 ## Verdict
 
 - [ ] **Approved** — spec is implementable as written
-- [ ] **Approved with nits** — implementable, but noting observations for plan phase
+- [x] **Approved with nits** — implementable, but noting observations for plan phase
 - [ ] **Changes requested** — spec must be revised before plan phase (list items above)
