@@ -64,14 +64,10 @@
     }
   },
   "escalations": [],
-  "sessions": {
-    "spec_reviewer": "f53d46bc-be2b-4a24-801d-06fdd5751d1d"
-  },
+  "sessions": {},
   "_status_values": "pending | in_progress | done | changes_requested | blocked",
   "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
   "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
-  "provider": "gemini",
-  "session_backends": {
-    "spec_reviewer": "agy"
-  }
+  "provider": "mixed",
+  "session_backends": {}
 }
