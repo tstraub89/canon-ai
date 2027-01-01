@@ -6,6 +6,14 @@
 
 Brief description of the implementation strategy. Why this approach over alternatives?
 
+## Judgment Calls
+
+List only choices the spec left open. Mark each row `Author`. If there are no choices, write `None.`
+
+| Call | Chosen | Strongest alternative | Why | Decided by |
+|---|---|---|---|---|
+| ... | ... | ... | ... | `Author` |
+
 ## Steps
 
 Ordered implementation steps. Each should be a logical commit or reviewable chunk.

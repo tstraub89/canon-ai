@@ -7,7 +7,7 @@ Tasks:
 
 For each task:
 1. Use the Write tool to create tasks/<id>/done.md, not in your chat reply. Include: what changed, files changed, how to test (product-level steps, not code), test results, human verification required, judgment calls to confirm, decisions made, open questions, and follow-ups.
-   - Add the literal `## Judgment Calls to Confirm` section immediately before `## Decisions Made`. List every `Author` row from the spec's *Judgment Calls* section (the call, chosen option, and strongest alternative), or write `None.` if there are no such rows or no section.
+   - Read `tasks/<id>/spec.md` and `tasks/<id>/plan.md`. Add the literal `## Judgment Calls to Confirm` section immediately before `## Decisions Made`. List every `Author` row from the *Judgment Calls* sections in the spec and the plan, including reroute rounds. Give the call, chosen option, and strongest alternative. Mark each plan row `(from the plan)`. A missing section contributes no rows. Write `None.` if there are no `Author` rows.
    - **Follow-ups**: add `## Follow-ups` immediately after `## Open Questions`, with the `| Category | Follow-up | Tracked |` table or the single line `None.`. Include all four sources:
      1. Every handoff Blocker describing work outside this task's scope and every AC whose final status is Partial, except one that is Partial only because of a carried test gap (below) → `scope`; a Blocker labelled `[spec-gap]` → `spec-gap`.
      2. Every code-review finding not resolved by the final review round, including deferred findings. Map the reviewer's label: Correctness Bugs / `correctness bug` → `correctness`; Risk / Guardrails / `risk/guardrail` → `risk`; Spec Gaps → `spec-gap`; Optional Cleanup / Nit → `nit`. For an unlabelled later-round finding, choose the closest of those four, defaulting to `risk` when unsure. Include every nit; do not filter by worth.
@@ -48,7 +48,7 @@ For each task:
    ## Notes for Reviewer
    Any context, caveats, or follow-up items.
    {{/prTemplate}}
-   For each `Author` row in the spec's *Judgment Calls* section, add a short note phrased in the engineer's voice as a call not explicitly confirmed during spec review. With no PR template, put the rows under "Notes for Reviewer". With a PR template, use its closest notes-like section, or append a short `Judgment calls` heading at the end if it has none. If there are no `Author` rows, add nothing to the PR body.
+   For each `Author` row in the *Judgment Calls* sections of the spec and the plan, including reroute rounds, add a short note in the engineer's voice explaining the call that needs confirmation. For a plan row, say the call was made during planning. Treat a plan with no section as having no rows. With no PR template, put the rows under "Notes for Reviewer". With a PR template, use its closest notes-like section, or append a short `Judgment calls` heading at the end if it has none. If there are no `Author` rows, add nothing to the PR body.
    ⚠️ Write as the human engineer who did the work — not as the AI or tool that produced it ({{toolExamples}}). ✅ e.g. "Fix the pagination off-by-one that dropped the last row." ❌ e.g. "🤖 Generated with Claude Code."
    Skip this step entirely for bundle tasks — per-task bodies are not combined for bundle PRs.
 

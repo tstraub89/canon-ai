@@ -8,6 +8,7 @@ An unavailable cold-Gemini review parks code review before synthesis. Sign in wi
 
 - Codex usage limit (auto-block)
 - Implement changed no Affected Files (auto-block)
+- Plan stopped on a spec problem (auto-block)
 - Auto-block on `spec_review` or `code_review` (loop cap hit)
 - Code review halted on `spec_gap`
 - Code review parked before synthesis (orchestrator lens failure)
@@ -44,6 +45,16 @@ If auto-commit stops on a listed dependency link, remove the link from the Chang
 
 See "Implement change gate" in `docs/pipeline-orchestrator.md`.
 
+## Plan stopped on a spec problem (auto-block)
+
+Canon blocks `plan` for every task in the run and exits `2`, including under full-send. Read the affected tasks' plans and specs at the printed paths. Follow the commands for the entire run.
+
+- **Fix and replan.** Edit the spec, then run `canon run <ids>`. During a reroute, edit the current round's amendment. The run replans that round.
+- **Fix and review first.** On a first pass, a change to scope or behavior can go back through spec review. Edit the spec, run `canon task reset-spec-review <id>` for each task, then run `canon run <ids>`.
+- **Continue as planned.** If the human accepts the complete plan, record the decision as a `Human` row in the spec's Judgment Calls. Run `canon task phase <id> plan done` for each task, then run `canon run <ids>`. If any plan is incomplete, the run needs another planning pass first.
+
+For a delicate full-send task, the printed note explains the startup `--force` requirement.
+
 ## Auto-block on `spec_review` or `code_review` (loop cap hit)
 
 When the loop cap is hit, the pipeline writes an `escalations[]` entry and stops. Four paths for a `code_review` block; a `spec_review` block has A, B and D:
@@ -62,7 +73,7 @@ canon task reset-code-review <task-id>
 MAX_REVIEW_LOOPS=6 canon run <task-id>
 ```
 
-`reset-spec-review` marks `spec` done — accepting the current spec as-is — archives the existing review file as `*-prior-<N>.md` (so the next pass doesn't re-emit the same complaints), resets the review phase to pending, clears verdict and iteration counter, drops the author and any Claude reviewer session IDs, retains Codex and agy reviewer IDs, and re-arms the spec gate unless the task is full-send (the gate disarms itself when it halts, so without this a reset after a halt would run straight through). The next run re-reviews without another spec revision; raise the cap instead when the deferred spec revision should run before review.
+`reset-spec-review` marks `spec` done — accepting the current spec as-is — archives the existing review file as `*-prior-<N>.md` (so the next pass doesn't re-emit the same complaints), resets the review phase and any blocked plan to pending, clears verdict and iteration counter, drops the author and any Claude reviewer session IDs, retains Codex and agy reviewer IDs, and re-arms the spec gate unless the task is full-send (the gate disarms itself when it halts, so without this a reset after a halt would run straight through). The next run re-reviews without another spec revision; raise the cap instead when the deferred spec revision should run before review.
 
 `reset-code-review` similarly marks `implement` done, accepting the current implementation as-is, archives the prior review and re-scaffolds `review.md`, clears the loop-local counters (`iterations`, `iterations_current_loop`, `preflight_rejections_current_loop`) and verdict, drops the reviewer session, and starts a fresh code review without another implementation pass. Raise the cap instead when the deferred implementation pass should run before review.
 

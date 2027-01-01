@@ -63,7 +63,7 @@ Synthesize the sub-agent's findings before proceeding.
 
 Before grilling, detect full-send intent from the user's request and arguments: if it contains an explicit `--full-send` flag or the phrase `full send` / `full-send` / `yolo it` (case-insensitive), enter full-send mode, print the acknowledgment line below, and carry that mode through the rest of the workflow.
 
-`Full-send mode detected. I'll grill, write and review the spec, and run the pipeline through to a draft PR without further interrupts unless the review raises a scope question (a delicate task asks once for "go" before launch).`
+`Full-send mode detected. I'll grill, write and review the spec, and run the pipeline toward a draft PR with approval gates pre-cleared. Canon still stops when planning, review, or another phase blocks (a delicate task asks once for "go" before launch).`
 
 Assess task size from the description and exploration findings:
 - **XS**: more than a trivial one-file inline change (>1 file, or real logic), but little-to-no spec premise worth reviewing. This is the smallest way into the pipeline: choosing it over inline buys the pipeline's cross-review direction (the implementer works against written ACs and a separate reviewer checks the code), a plan, and a real `code_review`.
@@ -169,7 +169,7 @@ Spec quality checklist before presenting:
 ### Phase 6 — After spec approval
 
 **XS tasks:**
-1. Fill in `tasks/TASK-ID/plan.md`, the scaffold `canon task new` created (it uses the project's task-template override for `plan.md` when present, else `.canon/templates/plan.md`). Before writing steps, run the same feasibility check the pipeline's planner runs, and record the results in a few lines in the plan's Approach section. Mark an item that doesn't apply `N/A` in a word:
+1. Fill in `tasks/TASK-ID/plan.md`, the scaffold `canon task new` created (it uses the project's task-template override for `plan.md` when present, else `.canon/templates/plan.md`). Before writing steps, use the separate planner's feasibility checklist below and record the results in a few lines in the plan's Approach section. Mark an item that doesn't apply `N/A` in a word:
    - **Exists:** the functions, files, and patterns the plan relies on exist — found by searching the code, not recalled.
    - **Real path:** the actual runtime call path the change sits on, including any existing code on it that already does part of the work.
    - **Callers:** every caller of each function whose behavior or error contract changes, found and accounted for.
@@ -178,7 +178,7 @@ Spec quality checklist before presenting:
    - **Scope:** every file the steps change is inside the spec's Affected Files.
    - **Async/stateful:** for async or stateful changes — re-entry, cancellation or unmount, stale state, and ownership.
 
-   A finding that changes a step goes in that step. If the check contradicts the spec, don't work around it in the plan — on the fast tier the `spec_review` checkpoint is skipped, so no reviewer will catch the mismatch. Amend the spec, re-present the change to the human, and wait for renewed approval. The earlier Phase 5 approval does not cover a spec changed after it, so don't record approval in step 2 until the human has approved the amended spec.
+   Put a finding that changes a step in that step. A separate planner records a known spec failure and stops the run. In combined fast-tier authoring, fix the spec so the plan can work. Re-present the change to the human and wait for renewed approval. The earlier Phase 5 approval does not cover a spec changed after it, so don't record approval in step 2 until the human has approved the amended spec.
 2. Record the human's approval in `tasks/TASK-ID/spec-review.md`: check the **Approved** box and add a one-line note ("Fast tier — human conversational spec approval; spec review skipped"). In full-send mode no human approved the spec, so the note says that instead ("Fast tier full-send — no human spec approval; `/canon-spec-review` run before launch; spec review skipped"), or "review skipped" when the no-logic exception applied. The phase gate reads this artifact before letting `spec_review` advance.
 3. Advance the phases with the helpers (they rederive the top-level `status` pointer):
    ```bash
@@ -199,7 +199,7 @@ Spec quality checklist before presenting:
    ```
    Without full-send, the run stops at the human spec gate once the spec reviewer approves. Ask the human to read `spec.md` and `spec-review.md`, including the `Author` rows in *Judgment Calls*, and wait for explicit approval. Then run `canon run TASK-ID` again; the stop has already cleared the gate, so that run goes straight to planning.
 
-**Full-send tasks:** if the task was detected as full-send, invoke the pipeline with `--full-send` instead of the plain run. If the task is delicate, canon refuses `--full-send` without `--force`, so stop and ask before launching: "Delicate + full-send needs your confirmation before I launch with `--force`: canon's review chains still run with the upgraded model, but no human checkpoint exists before the PR opens. Reply 'go'." Launch with `--force` only after an explicit "go". A non-delicate full-send launches without this stop. Launch:
+**Full-send tasks:** if the task was detected as full-send, invoke the pipeline with `--full-send` instead of the plain run. If the task is delicate, canon refuses `--full-send` without `--force`, so stop and ask before launching: "Delicate + full-send needs your confirmation before I launch with `--force`: canon's review chains still run with the upgraded model. Approval gates are pre-cleared, and canon still halts on problems it can't resolve. Reply 'go'." Launch with `--force` only after an explicit "go". A non-delicate full-send launches without this stop. Launch:
 ```bash
 canon run --full-send [--force] TASK-ID
 ```

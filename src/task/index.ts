@@ -73,7 +73,7 @@ export const TASK_SUBCOMMAND_ARGS: Readonly<Record<string, ArgDeclaration>> = {
     phase: { command: 'task phase', usage: `Usage: canon task phase <TASK-ID> <phase> <status> [verdict]\n\nPhases: ${PHASE_ORDER.join(' | ')}\nPipeline phases (in order): ${PHASE_ORDER.join(' → ')}\nStatuses: ${[...VALID_STATUSES].join(' | ')}\nVerdicts: ${[...VALID_VERDICTS].join(' | ')}\n(verdict applies to spec_review and code_review only; sanctioned is written via canon task accept --reason)`, ...noTaskFlags, completion: { positionals: [{ kind: 'taskId' }, { kind: 'phase' }, { kind: 'phaseStatus' }, { kind: 'reviewVerdict' }] } },
     accept: { command: 'task accept', usage: 'Usage: canon task accept <TASK-ID...> <phase> [--reason "<text>"] [--force]\n\nAccept implement, or sanction spec_review/code_review with an audit reason. --reason is required for spec_review and code_review. --force bypasses the missing-verdict and dirty-tree guards.', booleanFlags: ['--force'], valueFlags: ['--reason'], completion: { positionals: [{ kind: 'taskId', variadic: true }, { kind: 'acceptPhase' }] } },
     set: { command: 'task set', usage: `Usage: canon task set <TASK-ID> <field> <value>\n\nSettable fields: ${SETTABLE_FIELDS.join(', ')}. Guarded fields redirect to canon task phase/reset/accept; immutable fields are refused.`, ...noTaskFlags, freeTextSlots: [2], completion: { positionals: [{ kind: 'taskId' }, { kind: 'settableField' }, { kind: 'fieldValue' }] } },
-    'reset-spec-review': { command: 'task reset-spec-review', usage: 'Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, archives prior spec-review.md.', ...noTaskFlags, completion: { positionals: [{ kind: 'taskId' }] } },
+    'reset-spec-review': { command: 'task reset-spec-review', usage: 'Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, returns a blocked plan to pending, archives prior spec-review.md.', ...noTaskFlags, completion: { positionals: [{ kind: 'taskId' }] } },
     'reset-code-review': { command: 'task reset-code-review', usage: 'Usage: canon task reset-code-review <TASK-ID>\n\nClear state for a fresh code-review pass after an auto-block. Zeroes loop counters, clears verdict, archives prior review.md.', ...noTaskFlags, completion: { positionals: [{ kind: 'taskId' }] } },
     'post-merge-sync': { command: 'task post-merge-sync', usage: 'Usage: canon task post-merge-sync [<branch>]\n\nAfter a PR merge lands, reconcile the local branch with origin. Hard-reset when only pipeline telemetry diverged; refuse when real unmerged work is present.', ...noTaskFlags },
 };
@@ -1122,6 +1122,8 @@ export function taskResetSpecReview(id: string): void {
     specReview.iterations = 0;
     specReview.iterations_current_loop = 0;
     specReview.verdict = '';
+    const blockedPlan = status.phases.plan?.status === 'blocked' ? status.phases.plan : undefined;
+    if (blockedPlan) blockedPlan.status = 'pending';
     clearSessionPair(status, 'author');
     if (RESET_CLEARS_SPEC_REVIEWER[storedSessionBackend(status, 'spec_reviewer')] === true) clearSessionPair(status, 'spec_reviewer');
     // The spec gate disarms itself when it halts, so a reset after that halt
@@ -1131,6 +1133,7 @@ export function taskResetSpecReview(id: string): void {
     status.updated = today();
     writeStatusAtomic(statusPath, status);
     console.log(`Reset ${id}: spec → done, spec_review → pending (iter=0, verdict cleared, author session dropped)`);
+    if (blockedPlan) console.log(`Reset ${id}: plan blocked → pending`);
     if (rearmGate) {
         console.log(
             `Re-armed the spec gate: the next \`canon run ${id}\` stops after spec_review approves. ` +

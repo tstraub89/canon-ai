@@ -4679,48 +4679,43 @@ function normalizeCheckLabel(value) {
   return value.trim();
 }
 function sliceRerouteRoundSection(content, label, round) {
-  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
-  const headingRe = round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
   const lines = content.split("\n");
-  let inFence = false;
-  let inComment = false;
-  let start = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (headingRe.test(line)) start = i;
-  }
+  const live = liveMarkdownLines(lines);
+  const start = lastLiveHeading(lines, live, rerouteRoundHeadingRe(label, round));
   if (start === -1) return null;
-  inFence = false;
-  inComment = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || i <= start) continue;
-    if (/^#{1,2}[ \t]+\S/.test(line)) return lines.slice(start, i).join("\n");
+  const end = lines.findIndex((line, i) => i > start && live[i] && /^#{1,2}[ \t]+\S/.test(line));
+  return lines.slice(start, end === -1 ? lines.length : end).join("\n");
+}
+function rerouteRoundHeadingRe(label, round) {
+  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
+  return round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
+}
+function lastLiveHeading(lines, live, heading) {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (live[i] && heading.test(lines[i])) return i;
   }
-  return lines.slice(start).join("\n");
+  return -1;
+}
+function liveMarkdownLines(lines) {
+  let fence;
+  let inComment = false;
+  return lines.map((line) => {
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = void 0;
+      return false;
+    }
+    const wasInComment = inComment;
+    for (const delimiter of line.matchAll(/<!--|-->/g)) {
+      inComment = delimiter[0] === "<!--";
+    }
+    if (wasInComment || inComment) return false;
+    if (marker) {
+      fence = marker[1];
+      return false;
+    }
+    return true;
+  });
 }
 function checkRerouteEvidence(phase, artifactContent, status) {
   if (phase !== "spec_review" && phase !== "plan") return { reroute: false };
@@ -5364,7 +5359,7 @@ Verdicts: ${[...VALID_VERDICTS].join(" | ")}
   set: { command: "task set", usage: `Usage: canon task set <TASK-ID> <field> <value>
 
 Settable fields: ${SETTABLE_FIELDS.join(", ")}. Guarded fields redirect to canon task phase/reset/accept; immutable fields are refused.`, ...noTaskFlags, freeTextSlots: [2], completion: { positionals: [{ kind: "taskId" }, { kind: "settableField" }, { kind: "fieldValue" }] } },
-  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
+  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, returns a blocked plan to pending, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "reset-code-review": { command: "task reset-code-review", usage: "Usage: canon task reset-code-review <TASK-ID>\n\nClear state for a fresh code-review pass after an auto-block. Zeroes loop counters, clears verdict, archives prior review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "post-merge-sync": { command: "task post-merge-sync", usage: "Usage: canon task post-merge-sync [<branch>]\n\nAfter a PR merge lands, reconcile the local branch with origin. Hard-reset when only pipeline telemetry diverged; refuse when real unmerged work is present.", ...noTaskFlags }
 };
@@ -6135,6 +6130,8 @@ function taskResetSpecReview(id) {
   specReview.iterations = 0;
   specReview.iterations_current_loop = 0;
   specReview.verdict = "";
+  const blockedPlan = status.phases.plan?.status === "blocked" ? status.phases.plan : void 0;
+  if (blockedPlan) blockedPlan.status = "pending";
   clearSessionPair(status, "author");
   if (RESET_CLEARS_SPEC_REVIEWER[storedSessionBackend(status, "spec_reviewer")] === true) clearSessionPair(status, "spec_reviewer");
   const rearmGate = status.full_send !== true && status.human_spec_gate !== true;
@@ -6142,6 +6139,7 @@ function taskResetSpecReview(id) {
   status.updated = today();
   writeStatusAtomic(statusPath, status);
   console.log(`Reset ${id}: spec \u2192 done, spec_review \u2192 pending (iter=0, verdict cleared, author session dropped)`);
+  if (blockedPlan) console.log(`Reset ${id}: plan blocked \u2192 pending`);
   if (rearmGate) {
     console.log(
       `Re-armed the spec gate: the next \`canon run ${id}\` stops after spec_review approves. To continue past it instead, run \`canon task set ${id} human_spec_gate false\` first.`

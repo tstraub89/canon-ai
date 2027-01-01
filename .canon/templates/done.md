@@ -41,7 +41,7 @@ Apply the project's changelog scope (`docs/decisions.md` §"Versioning and relea
 
 ## Judgment Calls to Confirm
 
-List every row in the spec's *Judgment Calls* section whose Decided by value is `Author`: the call, the chosen option, and the strongest alternative. These are calls the human did not explicitly make. If there are no `Author` rows, or the spec has no such section, write "None."
+List every `Author` row from the *Judgment Calls* sections in the spec and the plan, including reroute rounds. Give the call, chosen option, and strongest alternative. Mark each plan row `(from the plan)`. A missing section contributes no rows. Write `None.` if there are no `Author` rows.
 
 - (call — chosen option; alternative: …)
 

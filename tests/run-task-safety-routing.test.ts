@@ -1958,3 +1958,194 @@ void test('agy-codex foreman retry resumes Gemini and leaves commits to canon', 
         assert.match(calls[0].argv.at(-1) ?? '', /the orchestrator owns commits/);
     });
 });
+
+const PLAN_FIXTURE = '# Plan\n\n1. Implement the fixture.\n';
+const PLAN_PROBLEM = PLAN_FIXTURE + '\n## Spec Problems\n\nThe required change needs a second file.\n';
+const PLAN_TEMPLATE = fs.readFileSync(path.join(WORKTREE_ROOT, '.canon/templates/plan.md'), 'utf8');
+
+function setupFakePlan(
+    dir: string,
+    ids: string[],
+    statuses: Array<'blocked' | 'in_progress' | 'done'>,
+    plans: string[],
+): { fakeBins: string; editScript: string; logPath: string } {
+    const fakeBins = path.join(dir, 'bins');
+    const logPath = path.join(dir, 'agents.log');
+    const editScript = path.join(dir, 'plan.mjs');
+    fs.mkdirSync(fakeBins);
+    setupInvocationLoggingCliTools(fakeBins);
+    fs.writeFileSync(editScript, `
+        import fs from 'node:fs';
+        const specs = ${JSON.stringify(ids.map((id, i) => ({ id, status: statuses[i], plan: plans[i] })))};
+        for (const { id, status, plan } of specs) {
+            const file = 'tasks/' + id + '/status.json';
+            const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+            state.phases.plan.status = status;
+            fs.writeFileSync(file, JSON.stringify(state));
+            fs.writeFileSync('tasks/' + id + '/plan.md', process.env.PLAN_OVERRIDE ?? plan);
+        }
+    `);
+    return { fakeBins, editScript, logPath };
+}
+
+function planFixtureStatus(
+    repo: string, id: string, config: Partial<Pick<StatusJson, 'delicate' | 'full_send' | 'provider' | 'worktree' | 'branch'>> = {},
+): string {
+    const tasksRoot = writeReviewLoopFixture(repo, id, 'code_review', 0);
+    const status = { ...readPlanStatus(tasksRoot, id), delicate: false, ...config };
+    status.phases.plan!.status = 'pending';
+    status.status = 'plan';
+    writeTaskStatus(tasksRoot, id, status);
+    return tasksRoot;
+}
+
+function readPlanStatus(tasks: string, id: string): StatusJson {
+    return JSON.parse(fs.readFileSync(path.join(tasks, id, 'status.json'), 'utf8')) as StatusJson;
+}
+
+for (const scenario of [
+    { name: 'explicit block with populated plan (AC-1)', planner: 'blocked', plan: PLAN_FIXTURE },
+    { name: 'in-progress plan with a problem (AC-2)', planner: 'in_progress', plan: PLAN_PROBLEM },
+    { name: 'done plan with a problem (AC-2)', planner: 'done', plan: PLAN_PROBLEM },
+    { name: 'explicit block with a template (AC-3)', planner: 'blocked', plan: PLAN_TEMPLATE, incomplete: true },
+    { name: 'template with no explicit block (AC-3)', planner: 'in_progress', plan: PLAN_TEMPLATE, pending: true },
+    { name: 'one block parks the whole bundle (AC-6)', planner: 'blocked', plan: PLAN_FIXTURE, bundle: true },
+    { name: 'full-send still stops (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true },
+    { name: 'delicate full-send includes the force note (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true, delicate: true },
+] as const) {
+    void test(`plan routing: ${scenario.name}`, () => {
+        withTempDir('plan-spec-problem-', dir => {
+            const { localDir } = makeGitFixture(dir);
+            const ids = 'bundle' in scenario ? ['plan-problem', 'plan-peer'] : ['plan-problem'];
+            const fullSend = 'fullSend' in scenario;
+            const delicate = 'delicate' in scenario;
+            const config = { ...(fullSend ? { full_send: true } : {}), delicate };
+            const tasksRoot = planFixtureStatus(localDir, ids[0], config);
+            if (ids.length > 1) planFixtureStatus(localDir, ids[1], config);
+            const { fakeBins, editScript, logPath } = setupFakePlan(
+                dir, ids, [scenario.planner, 'done'], [scenario.plan, PLAN_FIXTURE],
+            );
+            const main = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+            const plan = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/phases/plan.ts')).href;
+            const result = runNodeInline(`
+                import { buildPipelineState, checkAndRoute } from ${JSON.stringify(main)};
+                import { runPlanPhase } from ${JSON.stringify(plan)};
+                const ids = ${JSON.stringify(ids)};
+                const result = await runPlanPhase(buildPipelineState(ids), false);
+                if (result.exitCode !== 0) throw new Error('Fake planner failed');
+                await checkAndRoute('plan', ids);
+            `, childEnvWithoutTasksOverride({
+                PATH: fakeBins + path.delimiter + process.env.PATH,
+                FAKE_AGENT_LOG: logPath, FAKE_AGENT_EDIT_SCRIPT: editScript,
+                CANON_PROVIDER: undefined,
+            }), localDir);
+            const pending = 'pending' in scenario;
+            const output = combinedOutput(result);
+            for (const id of ids) {
+                const after = readPlanStatus(tasksRoot, id);
+                assert.equal(after.phases.plan?.status, pending ? 'pending' : 'blocked', output);
+                assert.equal(after.phases.implement?.status, 'pending');
+                assert.deepEqual(after.escalations?.map(entry => entry.phase), pending ? [] : ['plan']);
+                if (fullSend) assert.equal(after.full_send, true);
+            }
+            assert.equal(result.status, 2, output);
+            assert.deepEqual(fs.readFileSync(logPath, 'utf8').trim().split('\n'), ['claude']);
+            if (pending) {
+                assert.match(output, /still the template.*Resetting to pending/);
+                return;
+            }
+            assert.match(result.stdout, /spec for task\(s\): plan-problem\. Read tasks\/plan-problem\/plan\.md and tasks\/plan-problem\/spec\.md/);
+            assert.doesNotMatch(result.stdout, /tasks\/plan-peer\/(plan|spec)\.md/);
+            const runCommands = [...result.stdout.matchAll(/`canon run ([^`]+)`/g)].map(match => match[1]);
+            assert.ok(runCommands.length >= 2);
+            assert.ok(runCommands.every(command => command === ids.join(' ')));
+            for (const id of ids) assert.ok(result.stdout.includes(`canon task reset-spec-review ${id}`));
+            if ('incomplete' in scenario) {
+                assert.match(result.stdout, /missing or incomplete for plan-problem.*plan again first/);
+                assert.doesNotMatch(result.stdout, /canon task phase .* plan done/);
+            } else {
+                for (const id of ids) assert.ok(result.stdout.includes(`canon task phase ${id} plan done`));
+            }
+            assert.equal(result.stdout.includes('startup requires --force'), delicate);
+        });
+    });
+}
+
+for (const planner of ['in_progress', 'blocked', 'done'] as const) {
+    void test(`plan routing: returned agy failure with plan ${planner} (AC-5)`, () => {
+        withTempDir('plan-agy-exit-', dir => {
+            const { localDir } = makeGitFixture(dir);
+            const id = 'plan-problem';
+            const tasksRoot = planFixtureStatus(localDir, id, { provider: 'agy-codex' });
+            const { fakeBins, editScript } = setupFakePlan(dir, [id], [planner], [PLAN_PROBLEM]);
+            const result = runReviewLoopMain(localDir, tasksRoot, fakeBins, id, 3, [], {
+                FAKE_AGENT_EDIT_SCRIPT: editScript, FAKE_AGY_EXIT: '3',
+            });
+            const output = combinedOutput(result);
+            assert.equal(result.status, 2, output);
+            const after = readPlanStatus(tasksRoot, id);
+            assert.equal(after.phases.plan?.status, 'blocked');
+            assert.equal(after.phases.implement?.status, 'pending');
+            assert.equal(after.escalations?.length, 1);
+            if (planner === 'in_progress') {
+                assert.match(output, /Gemini exited with status 3 before completing plan/);
+                assert.doesNotMatch(output, /PLAN STOPPED/);
+            } else {
+                assert.match(output, /PLAN STOPPED/);
+                assert.doesNotMatch(output, /before completing plan/);
+            }
+        });
+    });
+}
+
+void test('plan routing: a plain rerun detects a remaining problem or advances a corrected plan (AC-9)', () => {
+    withTempDir('plan-retry-', dir => {
+        const { localDir } = makeGitFixture(dir);
+        const id = 'plan-problem';
+        const tasksRoot = planFixtureStatus(localDir, id);
+        const { fakeBins, editScript } = setupFakePlan(dir, [id], ['in_progress'], [PLAN_PROBLEM]);
+        for (const attempt of [1, 2]) {
+            const stop = runReviewLoopMain(localDir, tasksRoot, fakeBins, id, 3, [], { FAKE_AGENT_EDIT_SCRIPT: editScript });
+            assert.equal(stop.status, 2, combinedOutput(stop));
+            assert.match(stop.stdout, /Current phase: plan[\s\S]+PLAN STOPPED/);
+            assert.match(stop.stderr, /■ orchestrator exit code=2 .*Planning found a problem in the spec/);
+            assert.equal(readPlanStatus(tasksRoot, id).escalations?.length, attempt);
+        }
+        const resume = runReviewLoopMain(localDir, tasksRoot, fakeBins, id, 3, [], {
+            FAKE_AGENT_EDIT_SCRIPT: editScript, PLAN_OVERRIDE: PLAN_FIXTURE,
+        });
+        assert.equal(resume.status, 0, combinedOutput(resume));
+        assert.match(resume.stdout, /Current phase: plan[\s\S]+Next phase: implement/);
+        const after = readPlanStatus(tasksRoot, id);
+        assert.equal(after.phases.plan?.status, 'done');
+        assert.equal(after.escalations?.length, 2);
+        assert.deepEqual(fs.readFileSync(path.join(localDir, 'agent-invocations.log'), 'utf8').trim().split('\n'), [
+            'claude', 'claude', 'claude',
+        ]);
+    });
+});
+
+void test('plan routing: a reroute stop names the active worktree files (AC-8)', () => {
+    withTempDir('reroute-plan-paths-', dir => {
+        const id = 'plan-problem';
+        const { localDir, worktreeDir } = makeBootstrappedTaskWorktreeFixture(dir, id);
+        const tasksRoot = planFixtureStatus(worktreeDir, id, { worktree: true, branch: `task/${id}` });
+        const status = readPlanStatus(tasksRoot, id);
+        status.phases.plan!.status = 'blocked';
+        Object.assign(status.phases.implement!, { rerouted: true, reroute_count: 1 });
+        writeTaskStatus(tasksRoot, id, status);
+        fs.writeFileSync(path.join(tasksRoot, id, 'plan.md'), PLAN_FIXTURE + '\n## Reroute Plan\n\n1. Plan the amendment.\n');
+        const mainStatus = path.join(localDir, 'tasks', id, 'status.json');
+        const before = fs.readFileSync(mainStatus, 'utf8');
+        const main = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+        const stop = runNodeInline(`
+            import { checkAndRoute } from ${JSON.stringify(main)};
+            await checkAndRoute('plan', ['plan-problem']);
+        `, childEnvWithoutTasksOverride({ CANON_WORKTREES_ROOT: path.dirname(worktreeDir) }), localDir);
+        assert.equal(stop.status, 2, combinedOutput(stop));
+        const taskPath = path.join('.canon', 'worktrees', id, 'tasks', id);
+        assert.ok(stop.stdout.includes(`Read ${taskPath}/plan.md and ${taskPath}/spec.md`), stop.stdout);
+        assert.equal(readPlanStatus(tasksRoot, id).escalations?.[0].phase, 'plan');
+        assert.equal(fs.readFileSync(mainStatus, 'utf8'), before);
+    });
+});

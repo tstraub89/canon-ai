@@ -10,7 +10,16 @@ Write tasks/<id>/plan.md for each task with ordered implementation steps. Refere
 
 {{{feasibilityCheck}}}
 
-If you encounter spec gaps, append to tasks/<id>/notes.md (prefix: [plan]).
+{{{findingRules}}}
 
-When done, run:
+In `## Judgment Calls`, list only choices the spec left open. Use the columns `Call | Chosen | Strongest alternative | Why | Decided by`. Mark every row `Author`, or write `None.` if there are no choices.
+
+On a rerun, revise the plan to match the current spec and remove the `Spec Problems` entries the spec now resolves.
+
+For tasks with no `Spec Problems` entries, run the corresponding command below.
+
 {{{phaseCommands}}}
+
+For each task with a `Spec Problems` entry, use its blocked command instead.
+
+{{{blockedCommands}}}

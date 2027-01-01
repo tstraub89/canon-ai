@@ -61,6 +61,7 @@ import {
     verifyBaseDriftFromData,
     verifyHandoffAgainstDiffFromData,
     sliceRerouteRoundSection,
+    planHasSpecProblems,
     verifyRerouteAmendment,
 } from '../src/orchestrator/validation.js';
 import { PIPELINE_TELEMETRY_FILES } from '../src/orchestrator/worktree.js';
@@ -4904,4 +4905,43 @@ void test('status validation accepts agy session tags and phase agents', () => {
         id: 'gemini-example', provider: 'gemini', sessions: { implementer: 'agy-session' },
         session_backends: { implementer: 'agy' }, phases: { implement: { status: 'in_progress', agent: 'agy' } },
     }));
+});
+
+void test('plan problem detection respects Markdown and the current reroute round', () => {
+    const problem = '## Spec Problems\nThe caller receives the wrong value.';
+    const roundProblem = '### Spec Problems\nThe caller receives the wrong value.';
+    const round1 = '## Reroute Plan\n\n### Round Scope\nSteps.\n\n';
+    const round2 = '## Reroute Plan Round 2\n\n### Round Scope\nSteps.\n\n';
+    const current = { phases: { implement: { rerouted: true, reroute_count: 2 } } };
+    const exempt = { phases: { implement: { ...current.phases.implement, reroute_exempt: true } } };
+    const cases = [
+        { name: 'no section', plan: '# Plan\nSteps.', expected: false },
+        { name: 'entry', plan: problem, expected: true },
+        { name: 'empty', plan: '## Spec Problems\n', expected: false },
+        { name: 'comment only', plan: '## Spec Problems\n<!-- add notes here -->', expected: false },
+        { name: 'None', plan: '## Spec Problems\nNone', expected: false },
+        { name: 'None.', plan: '## Spec Problems\nNone.', expected: false },
+        { name: 'None with a reason', plan: '## Spec Problems\nNone — the spec works.', expected: false },
+        { name: 'None at the start of a finding', plan: '## Spec Problems\nNone of the callers can pass.', expected: true },
+        { name: 'None followed by an entry', plan: '## Spec Problems\nNone.\n- There is a problem.', expected: true },
+        { name: 'content under a subheading', plan: '## Spec Problems\n### Case\nConcrete failure.', expected: true },
+        { name: 'None followed by a sibling section', plan: '## Spec Problems\nNone\n## Steps\nImplement the scope.', expected: false },
+        { name: 'heading inside a fence', plan: '```md\n' + problem + '\n```', expected: false },
+        { name: 'heading inside a comment', plan: '<!--\n' + problem + '\n-->', expected: false },
+        { name: 'short fence inside a longer one', plan: '````md\n```\n' + problem + '\n````', expected: false },
+        { name: 'unclosed comment marker in a fence', plan: '~~~md\n<!--\n~~~\n' + problem, expected: true },
+        { name: 'first-pass problem on a reroute', plan: problem + '\n' + round2, status: current, expected: false },
+        { name: 'current-round problem', plan: round1 + round2 + roundProblem, status: current, expected: true },
+        { name: 'current-round problem one level too high', plan: round2 + problem, status: current, expected: true },
+        { name: 'problem in an earlier round only', plan: round1 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'problem in a later round only', plan: round2 + '## Reroute Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'later round with flexible horizontal spacing', plan: round2 + '## Reroute  Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'last copy of current round has no problem', plan: round2 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'last copy of current round has a problem', plan: round2 + round2 + roundProblem, status: current, expected: true },
+        { name: 'exempt sibling with an old problem', plan: problem, status: exempt, expected: false },
+        { name: 'exempt sibling with current-round text', plan: round2 + roundProblem, status: exempt, expected: false },
+    ];
+    for (const { name, plan, status, expected } of cases) {
+        assert.equal(planHasSpecProblems(plan, status ?? {}), expected, name);
+    }
 });

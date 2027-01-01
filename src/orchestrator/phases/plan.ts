@@ -48,6 +48,7 @@ export async function runPlanPhase(
     }
     if (result.exitCode === 0) {
         for (const t of tasks) {
+            if (readStatus(t.taskId).phases.plan?.status === 'blocked') continue;
             const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
             let planContent: string | null = null;
             try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }

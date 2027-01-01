@@ -9,8 +9,29 @@ import test from 'node:test';
 type HintSite =
   | { file: string; snippet: string; kind: 'actionable'; covers: ReadonlyArray<{ state: string; test: string }> }
   | { file: string; snippet: string; kind: 'exempt'; reason: string };
-const HINT_PATTERN = /--reroute|reset-code-review|reset-spec-review|canon task accept/;
+const HINT_PATTERN = /--reroute|reset-code-review|reset-spec-review|canon task accept|canon task phase .* plan done|const replanCommand =/;
 const HINT_SITES: readonly HintSite[] = [
+  {
+    file: 'src/orchestrator/main.ts',
+    snippet: 'const replanCommand =',
+    kind: 'actionable',
+    covers: [
+      { state: 'first-pass plan block with a changed spec', test: 'plan stop: the printed command replans after a first-pass fix' },
+      { state: 'reroute plan block with a changed amendment', test: 'plan stop: the printed command replans the same round' },
+    ],
+  },
+  {
+    file: 'src/orchestrator/main.ts',
+    snippet: 'canon task reset-spec-review ${id}',
+    kind: 'actionable',
+    covers: [{ state: 'first-pass plan block', test: 'plan stop: the printed reset re-arms the gate and enters spec_review' }],
+  },
+  {
+    file: 'src/orchestrator/main.ts',
+    snippet: 'canon task phase ${id} plan done',
+    kind: 'actionable',
+    covers: [{ state: 'complete first-pass or reroute plan', test: 'plan stop: the printed continue commands enter implement' }],
+  },
   {
     file: 'src/orchestrator/main.ts',
     snippet: "`  Then run \\`canon task accept ${taskIds.join(' ')} implement\\`.`,",
@@ -720,7 +741,17 @@ for (const id of ids) {
   status.phases.plan.status = 'done';
   status.status = 'implement';
   fs.writeFileSync(statusPath, JSON.stringify(status, null, 2) + '\\n');
-  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\\n\\nFixture plan.\\n');
+  const planPath = path.join(taskDir, 'plan.md');
+  const implement = status.phases.implement;
+  if (implement.rerouted && fs.existsSync(planPath)) {
+    const plan = fs.readFileSync(planPath, 'utf8');
+    const round = implement.reroute_count;
+    const heading = round <= 1 ? '## Reroute Plan' : '## Reroute Plan Round ' + round;
+    const start = plan.lastIndexOf('\\n' + heading + '\\n');
+    fs.writeFileSync(planPath, plan.slice(0, start + 1) + heading + '\\n\\nFixture replan.\\n');
+  } else {
+    fs.writeFileSync(planPath, '# Plan\\n\\nFixture plan.\\n');
+  }
 }
 console.log(JSON.stringify({ type: 'result', session_id: 'fixture', usage: {} }));
 `;
@@ -1200,4 +1231,139 @@ void test('code loop cap at implement entry: the printed reroute is accepted', (
   assert.equal(updated.implement.rerouted, true);
   assert.equal(updated.implement.reroute_count, 1);
   assert.equal(updated.code_review.iterations_current_loop, 0);
+}));
+
+function fixturePlanStop(cwd: string, id: string, round: number, complete: boolean): string {
+  const tasks = fixtureTask(cwd, id, round);
+  const status = endStatus(tasks, id);
+  status.status = 'plan';
+  const phases = status.phases as Record<string, Record<string, unknown>>;
+  phases.plan.status = 'in_progress';
+  phases.implement.status = 'pending';
+  phases.code_review = { status: 'pending', agent: 'claude' };
+  if (round > 0) {
+    phases.implement.rerouted = true;
+    const amendment = round === 1 ? '## Amendment' : `## Amendment Round ${round}`;
+    fs.appendFileSync(path.join(tasks, id, 'spec.md'), `\n${amendment}\n\nFixture amendment.\n`);
+  }
+  writeStatus(tasks, id, status);
+  const roundPlan = round <= 1 ? '## Reroute Plan' : `## Reroute Plan Round ${round}`;
+  const plan = round > 0
+    ? `# Plan\n\nOriginal implementation steps.\n${complete ? `\n${roundPlan}\n\nAmendment steps.\n\n### Spec Problems\nNeeds a change.\n` : ''}`
+    : complete
+      ? '# Plan\n\nImplementation steps.\n\n## Spec Problems\nNeeds a change.\n'
+      : fs.readFileSync(path.join(ROOT, '.canon/templates/plan.md'), 'utf8');
+  fs.writeFileSync(path.join(tasks, id, 'plan.md'), plan);
+  return tasks;
+}
+
+function emitPlanStop(cwd: string, tasks: string, ids: string[]): string {
+  const blocked = runPrinted(`canon task phase ${ids[0]} plan blocked`, cwd, tasks, ids[0]);
+  assert.equal(blocked.status, 0, blocked.stderr + blocked.stdout);
+  const result = runInline(cwd, `
+    import { checkAndRoute } from ${JSON.stringify(MAIN_URL)};
+    await checkAndRoute('plan', ${JSON.stringify(ids)});
+  `, { CANON_TASKS_DIR_OVERRIDE: tasks });
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  assert.match(result.stdout, /PLAN STOPPED/);
+  assert.doesNotMatch(result.stdout, /--reroute/);
+  return result.stdout;
+}
+
+function planRunCommand(output: string): string {
+  const command = output.match(/`(canon run [^`]+)`/)?.[1];
+  assert.ok(command, output);
+  return command;
+}
+
+void test('plan stop: the printed reset re-arms the gate and enters spec_review', () => withTempDir(dir => {
+  const cwd = makeRepo(dir);
+  const id = 'plan-problem';
+  const tasks = fixturePlanStop(cwd, id, 0, true);
+  const output = emitPlanStop(cwd, tasks, [id]);
+  fs.appendFileSync(path.join(tasks, id, 'spec.md'), '\nCorrected scope.\n');
+  const resetCommand = output.match(/`(canon task reset-spec-review [^`]+)`/)?.[1];
+  assert.ok(resetCommand, output);
+  const reset = runPrinted(resetCommand, cwd, tasks, id);
+  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
+  assert.match(reset.stdout, /plan blocked → pending/);
+  assert.equal(derive(endStatus(tasks, id)), 'spec_review');
+  assert.equal(endStatus(tasks, id).human_spec_gate, true);
+  const run = runPrinted(planRunCommand(output), cwd, tasks, id);
+  assert.match(run.stdout, /Current phase: spec_review/);
+  assert.match(run.stdout, /SPEC GATE — Human review required before planning/);
+}));
+
+void test('plan stop: the printed continue commands enter implement', () => {
+  for (const round of [0, 1]) withTempDir(dir => {
+    const cwd = makeRepo(dir);
+    const id = 'plan-problem';
+    const tasks = fixturePlanStop(cwd, id, round, true);
+    git(cwd, 'checkout', '-b', `task/${id}`);
+    const output = emitPlanStop(cwd, tasks, [id]);
+    const command = output.match(/`(canon task phase [^`]+ plan done)`/)?.[1];
+    assert.ok(command, output);
+    const proceed = runPrinted(command, cwd, tasks, id);
+    assert.equal(proceed.status, 0, proceed.stderr + proceed.stdout);
+    assert.match(fs.readFileSync(path.join(tasks, id, 'plan.md'), 'utf8'), /Spec Problems/);
+    assert.equal(derive(endStatus(tasks, id)), 'implement');
+    const run = runPrinted(planRunCommand(output), cwd, tasks, id, 'implement');
+    assert.match(run.stdout, /Current phase: implement/, run.stderr + run.stdout);
+  });
+});
+
+void test('plan stop: continue commands are omitted when a plan is incomplete', () => {
+  withTempDir(dir => {
+    const cwd = makeRepo(dir);
+    const id = 'plan-problem';
+    const tasks = fixturePlanStop(cwd, id, 1, false);
+    const output = emitPlanStop(cwd, tasks, [id]);
+    assert.doesNotMatch(output, /canon task phase .* plan done/);
+    assert.match(output, /missing or incomplete for plan-problem.*plan again first/);
+    const refused = runPrinted(`canon task phase ${id} plan done`, cwd, tasks, id);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /no `## Reroute Plan` section/);
+    assert.equal(derive(endStatus(tasks, id)), 'plan');
+  });
+  withTempDir(dir => {
+    const cwd = makeRepo(dir);
+    const tasks = fixturePlanStop(cwd, 'plan-problem', 0, true);
+    fixturePlanStop(cwd, 'plan-peer', 0, false);
+    const output = emitPlanStop(cwd, tasks, ['plan-problem', 'plan-peer']);
+    assert.doesNotMatch(output, /canon task phase .* plan done/);
+    assert.match(output, /missing or incomplete for plan-peer.*plan again first/);
+    assert.equal(planRunCommand(output), 'canon run plan-problem plan-peer');
+  });
+});
+
+void test('plan stop: the printed command replans after a first-pass fix', () => withTempDir(dir => {
+  const cwd = makeRepo(dir);
+  const id = 'plan-problem';
+  const tasks = fixturePlanStop(cwd, id, 0, true);
+  const output = emitPlanStop(cwd, tasks, [id]);
+  assert.match(output, /reset-spec-review/);
+  fs.appendFileSync(path.join(tasks, id, 'spec.md'), '\nCorrected scope.\n');
+  const run = runPrinted(planRunCommand(output), cwd, tasks, id, 'plan');
+  assert.match(run.stdout, /Current phase: plan[\s\S]*Next phase: implement/, run.stderr + run.stdout);
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+}));
+
+void test('plan stop: the printed command replans the same round', () => withTempDir(dir => {
+  const cwd = makeRepo(dir);
+  const id = 'plan-problem';
+  const tasks = fixturePlanStop(cwd, id, 2, true);
+  const output = emitPlanStop(cwd, tasks, [id]);
+  assert.match(output, /editing the current round's amendment/);
+  assert.match(output, /canon task phase plan-problem plan done/);
+  assert.doesNotMatch(output, /reset-spec-review/);
+  fs.appendFileSync(path.join(tasks, id, 'spec.md'), '\nCorrected amendment.\n');
+  const run = runPrinted(planRunCommand(output), cwd, tasks, id, 'plan');
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.match(run.stdout, /Current phase: plan/);
+  const after = endStatus(tasks, id).phases as Record<string, Record<string, unknown>>;
+  assert.equal(after.implement.reroute_count, 2);
+  const plan = fs.readFileSync(path.join(tasks, id, 'plan.md'), 'utf8');
+  assert.match(plan, /Original implementation steps/);
+  assert.match(plan, /## Reroute Plan Round 2\n\nFixture replan/);
+  assert.doesNotMatch(plan, /Spec Problems/);
 }));
