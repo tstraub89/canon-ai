@@ -4875,7 +4875,7 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
       }
-      if (phase === "plan" && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+      if (phase === "plan" && !isPlanCombined(st) && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
         return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);

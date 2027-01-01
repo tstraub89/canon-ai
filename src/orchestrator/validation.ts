@@ -1,5 +1,6 @@
 import { requireDocsFreshnessConfig, resolveDocsFreshness } from './docs-freshness.js';
 import { isPristineTaskArtifact } from '../task/templates.js';
+import { isPlanCombined, type PolicyInput } from '../lib/pipeline-policy.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1111,10 +1112,13 @@ export function checkPhaseGate(
             let statusRaw: string;
             try { statusRaw = fs.readFileSync(path.join(taskDir, 'status.json'), 'utf8'); }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is missing or unreadable` }; }
-            let st: RerouteStatusView & { title?: unknown };
+            let st: RerouteStatusView & PolicyInput & { title?: unknown };
             try { st = JSON.parse(statusRaw) as typeof st; }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` }; }
-            if (phase === 'plan' && isPlanTemplateUnfilled(content, taskId, typeof st?.title === 'string' ? st.title : undefined)) {
+            // Preserve the gate for combined XS planning. An XS member of a
+            // separate plan session is checked alongside the bundle at the plan stop.
+            if (phase === 'plan' && !isPlanCombined(st) &&
+                isPlanTemplateUnfilled(content, taskId, typeof st?.title === 'string' ? st.title : undefined)) {
                 return { ok: false, reason: templateReason };
             }
             rerouteEv = checkRerouteEvidence(phase, content, st);

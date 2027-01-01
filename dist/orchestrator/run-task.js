@@ -5082,7 +5082,7 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
       }
-      if (phase === "plan" && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+      if (phase === "plan" && !isPlanCombined(st) && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
         return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);
@@ -14845,9 +14845,11 @@ function stopIfPlanFoundSpecProblems(taskIds, statuses) {
   if (affected.length === 0) return;
   const isReroute = statuses.some((status) => status.phases.implement?.rerouted === true);
   const incomplete = taskIds.filter((id, index) => {
-    const planStatus = getPhaseStatus(statuses[index], "plan");
+    const status = statuses[index];
+    const planStatus = getPhaseStatus(status, "plan");
     if (lastAgentExit && planStatus !== "done" && planStatus !== "blocked") return true;
-    return !checkPhaseGate(id, "plan").ok;
+    if (!checkPhaseGate(id, "plan").ok) return true;
+    return isPlanCombined2(status) && isPlanTemplateUnfilled(readArtifact(id, "plan.md"), id, status.title);
   });
   const files = affected.map((id) => `${taskFileLabel(id, "plan.md")} and ${taskFileLabel(id, "spec.md")}`).join(", ");
   const cause = `Planning found a problem in the spec for task(s): ${affected.join(", ")}. Read ${files}.`;

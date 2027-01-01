@@ -4697,10 +4697,15 @@ function stopIfPlanFoundSpecProblems(taskIds: string[], statuses: readonly Statu
 
     const isReroute = statuses.some(status => status.phases.implement?.rerouted === true);
     const incomplete = taskIds.filter((id, index) => {
-        const planStatus = getPhaseStatus(statuses[index], 'plan');
+        const status = statuses[index];
+        const planStatus = getPhaseStatus(status, 'plan');
         // After a failed session, a populated file can still be a partial draft.
         if (lastAgentExit && planStatus !== 'done' && planStatus !== 'blocked') return true;
-        return !splitValidation.checkPhaseGate(id, 'plan').ok;
+        if (!splitValidation.checkPhaseGate(id, 'plan').ok) return true;
+        // The standalone gate preserves combined XS planning, but this XS task
+        // ran through a separate plan session as part of a full-tier bundle.
+        return splitPolicy.isPlanCombined(status) &&
+            splitValidation.isPlanTemplateUnfilled(readArtifact(id, 'plan.md'), id, status.title);
     });
     const files = affected.map(id => `${taskFileLabel(id, 'plan.md')} and ${taskFileLabel(id, 'spec.md')}`).join(', ');
     const cause = `Planning found a problem in the spec for task(s): ${affected.join(', ')}. Read ${files}.`;

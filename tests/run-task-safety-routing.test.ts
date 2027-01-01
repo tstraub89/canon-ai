@@ -1997,7 +1997,7 @@ function setupFakePlan(
 }
 
 function planFixtureStatus(
-    repo: string, id: string, config: Partial<Pick<StatusJson, 'delicate' | 'full_send' | 'provider' | 'worktree' | 'branch'>> = {},
+    repo: string, id: string, config: Partial<Pick<StatusJson, 'delicate' | 'full_send' | 'provider' | 'worktree' | 'branch' | 'task_size'>> = {},
 ): string {
     const tasksRoot = writeReviewLoopFixture(repo, id, 'code_review', 0);
     const status = { ...readPlanStatus(tasksRoot, id), delicate: false, ...config };
@@ -2010,6 +2010,66 @@ function planFixtureStatus(
 function readPlanStatus(tasks: string, id: string): StatusJson {
     return JSON.parse(fs.readFileSync(path.join(tasks, id, 'status.json'), 'utf8')) as StatusJson;
 }
+
+void test('fast-tier bundle advances through spec review with an untouched rendered plan', () => {
+    withTempDir('fast-plan-scaffold-', dir => {
+        const { localDir } = makeGitFixture(dir);
+        const tasksRoot = path.join(localDir, 'tasks');
+        const ids = ['fast-written', 'fast-scaffold'];
+        for (const id of ids) {
+            writeReviewLoopFixture(localDir, id, 'spec_review', 0, 0, true);
+            writeTaskStatus(tasksRoot, id, { ...readPlanStatus(tasksRoot, id), task_size: 'XS', delicate: false });
+            fs.writeFileSync(path.join(tasksRoot, id, 'spec-review.md'), '# Spec Review\n\n- [ ] **Approved**\n');
+        }
+        fs.writeFileSync(path.join(tasksRoot, ids[0], 'plan.md'), PLAN_FIXTURE);
+        fs.writeFileSync(path.join(tasksRoot, ids[1], 'plan.md'), renderedPlanScaffold(localDir, ids[1], ids[1]));
+
+        const main = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/main.ts')).href;
+        const specReview = pathToFileURL(path.join(WORKTREE_ROOT, 'src/orchestrator/phases/spec-review.ts')).href;
+        const result = runNodeInline(`
+            import { buildPipelineState } from ${JSON.stringify(main)};
+            import { runSpecReviewPhase } from ${JSON.stringify(specReview)};
+            await runSpecReviewPhase(buildPipelineState(${JSON.stringify(ids)}), false, null);
+        `, childEnvWithoutTasksOverride({ CANON_PROVIDER: undefined }), localDir);
+
+        assert.equal(result.status, 0, combinedOutput(result));
+        assert.match(result.stdout, /Fast tier: auto-advancing spec_review and plan/);
+        for (const id of ids) {
+            const status = readPlanStatus(tasksRoot, id);
+            assert.equal(status.status, 'implement');
+            assert.equal(status.phases.spec_review?.verdict, 'approved');
+            assert.equal(status.phases.plan?.status, 'done');
+            assert.deepEqual(status.escalations, []);
+        }
+    });
+});
+
+void test('plan routing: a full-tier bundle with an untouched XS plan omits continue commands', () => {
+    withTempDir('mixed-plan-scaffold-', dir => {
+        const { localDir } = makeGitFixture(dir);
+        const ids = ['plan-problem', 'plan-peer-xs'];
+        const tasksRoot = planFixtureStatus(localDir, ids[0]);
+        planFixtureStatus(localDir, ids[1], { task_size: 'XS' });
+        fs.writeFileSync(path.join(tasksRoot, ids[1], 'plan.md'), renderedPlanScaffold(localDir, ids[1], ids[1]));
+        const { fakeBins, editScript } = setupFakePlan(dir, ids, ['blocked', 'in_progress'], [PLAN_FIXTURE, null]);
+        const result = runReviewLoopMain(localDir, tasksRoot, fakeBins, ids[0], 3, [ids[1]], {
+            FAKE_AGENT_EDIT_SCRIPT: editScript,
+        });
+
+        assert.equal(result.status, 2, combinedOutput(result));
+        assert.match(result.stdout, /Pipeline \(bundle, full tier\)/);
+        assert.match(result.stdout, /spec for task\(s\): plan-problem\./);
+        assert.match(result.stdout, /missing or incomplete for plan-peer-xs.*plan again first/);
+        assert.doesNotMatch(result.stdout, /canon task phase .* plan done/);
+        assert.match(result.stdout, /`canon run plan-problem plan-peer-xs`/);
+        for (const id of ids) {
+            const status = readPlanStatus(tasksRoot, id);
+            assert.equal(status.phases.plan?.status, 'blocked');
+            assert.equal(status.phases.implement?.status, 'pending');
+            assert.deepEqual(status.escalations?.map(entry => entry.phase), ['plan']);
+        }
+    });
+});
 
 for (const scenario of [
     { name: 'explicit block with populated plan (AC-1)', planner: 'blocked', plan: PLAN_FIXTURE },
