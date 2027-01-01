@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { renderTaskTemplate } from '../src/task/templates.js';
 
 type HintSite =
   | { file: string; snippet: string; kind: 'actionable'; covers: ReadonlyArray<{ state: string; test: string }> }
@@ -1246,13 +1247,24 @@ function fixturePlanStop(cwd: string, id: string, round: number, complete: boole
     const amendment = round === 1 ? '## Amendment' : `## Amendment Round ${round}`;
     fs.appendFileSync(path.join(tasks, id, 'spec.md'), `\n${amendment}\n\nFixture amendment.\n`);
   }
-  writeStatus(tasks, id, status);
   const roundPlan = round <= 1 ? '## Reroute Plan' : `## Reroute Plan Round ${round}`;
+  // Install both templates so the override wins by the same rule as task new.
+  const managed = path.join(cwd, '.canon/templates/plan.md');
+  const override = path.join(tasks, '_templates/plan.md');
+  const title = 'Fixture task title';
+  if (round === 0 && !complete) {
+    fs.mkdirSync(path.dirname(managed), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, '.canon/templates/plan.md'), managed);
+    fs.mkdirSync(path.dirname(override), { recursive: true });
+    fs.writeFileSync(override, '# Plan for [Title] ([TASK-ID])\n\n## Steps\nReplace with the planned work.\n');
+    status.title = title;
+  }
+  writeStatus(tasks, id, status);
   const plan = round > 0
     ? `# Plan\n\nOriginal implementation steps.\n${complete ? `\n${roundPlan}\n\nAmendment steps.\n\n### Spec Problems\nNeeds a change.\n` : ''}`
     : complete
       ? '# Plan\n\nImplementation steps.\n\n## Spec Problems\nNeeds a change.\n'
-      : fs.readFileSync(path.join(ROOT, '.canon/templates/plan.md'), 'utf8');
+      : renderTaskTemplate(override, id, title);
   fs.writeFileSync(path.join(tasks, id, 'plan.md'), plan);
   return tasks;
 }
@@ -1329,7 +1341,12 @@ void test('plan stop: continue commands are omitted when a plan is incomplete', 
     const cwd = makeRepo(dir);
     const tasks = fixturePlanStop(cwd, 'plan-problem', 0, true);
     fixturePlanStop(cwd, 'plan-peer', 0, false);
+    assert.match(fs.readFileSync(path.join(tasks, 'plan-peer/plan.md'), 'utf8'), /Plan for Fixture task title \(plan-peer\)/);
     const output = emitPlanStop(cwd, tasks, ['plan-problem', 'plan-peer']);
+    const done = runPrinted('canon task phase plan-peer plan done', cwd, tasks, 'plan-peer');
+    assert.notEqual(done.status, 0, done.stdout + done.stderr);
+    assert.match(done.stderr, /plan\.md is still the unfilled template/);
+    assert.equal(derive(endStatus(tasks, 'plan-peer')), 'plan');
     assert.doesNotMatch(output, /canon task phase .* plan done/);
     assert.match(output, /missing or incomplete for plan-peer.*plan again first/);
     assert.equal(planRunCommand(output), 'canon run plan-problem plan-peer');

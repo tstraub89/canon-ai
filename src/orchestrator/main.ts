@@ -4304,11 +4304,13 @@ export function tryEvidenceAdvance(taskId: string, phase: Phase): EvidenceResult
         }
         case 'plan': {
             const content = readArtifact(taskId, 'plan.md');
-            if (splitValidation.isTemplateUnfilled(content)) return { advanced: false, note: 'plan.md is missing or still the template' };
             // Guard the status read (recoverPhaseForTask does not catch throws).
             let sPlan: ReturnType<typeof splitState.readStatus>;
             try { sPlan = splitState.readStatus(taskId); }
             catch { return { advanced: false, note: 'plan: status.json unreadable — cannot evaluate reroute evidence' }; }
+            if (splitValidation.isPlanTemplateUnfilled(content, taskId, sPlan.title)) {
+                return { advanced: false, note: 'plan.md is missing or still the template' };
+            }
             // On a reroute, require the current round's `## Reroute Plan` delta so
             // implement-reroute doesn't fall back to the stale plan as if fast-tier
             // (checkRerouteEvidence is the shared invariant, also in checkPhaseGate).
@@ -4694,7 +4696,12 @@ function stopIfPlanFoundSpecProblems(taskIds: string[], statuses: readonly Statu
     if (affected.length === 0) return;
 
     const isReroute = statuses.some(status => status.phases.implement?.rerouted === true);
-    const incomplete = taskIds.filter(id => !splitValidation.checkPhaseGate(id, 'plan').ok);
+    const incomplete = taskIds.filter((id, index) => {
+        const planStatus = getPhaseStatus(statuses[index], 'plan');
+        // After a failed session, a populated file can still be a partial draft.
+        if (lastAgentExit && planStatus !== 'done' && planStatus !== 'blocked') return true;
+        return !splitValidation.checkPhaseGate(id, 'plan').ok;
+    });
     const files = affected.map(id => `${taskFileLabel(id, 'plan.md')} and ${taskFileLabel(id, 'spec.md')}`).join(', ');
     const cause = `Planning found a problem in the spec for task(s): ${affected.join(', ')}. Read ${files}.`;
     const lines = [cause, ...planStopRecovery(taskIds, isReroute, incomplete)];

@@ -1,5 +1,5 @@
 import { usageLimitError } from '../agents/errors.js';
-import { lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
+import { isPlanTemplateUnfilled, lintSpecManifestForTasks, manifestPreflightMessage } from '../validation.js';
 import { rolesOf } from '../policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,6 @@ import { readStatus, autoBlockPhase, taskDirFor } from '../state.js';
 import { getActiveCwd } from '../worktree.js';
 import type { PipelineState, PhaseRunResult } from '../types.js';
 import { promptPlan } from '../prompts/index.js';
-import { isTemplateUnfilled } from '../validation.js';
 import { taskPhase } from '../../task/index.js';
 
 export async function runPlanPhase(
@@ -48,11 +47,12 @@ export async function runPlanPhase(
     }
     if (result.exitCode === 0) {
         for (const t of tasks) {
-            if (readStatus(t.taskId).phases.plan?.status === 'blocked') continue;
+            const status = readStatus(t.taskId);
+            if (status.phases.plan?.status === 'blocked') continue;
             const planPath = path.join(taskDirFor(t.taskId), 'plan.md');
             let planContent: string | null = null;
             try { planContent = fs.readFileSync(planPath, 'utf8'); } catch { /* missing */ }
-            if (isTemplateUnfilled(planContent)) {
+            if (isPlanTemplateUnfilled(planContent, t.taskId, status.title)) {
                 warn(`[${t.taskId}] plan.md is still the template after plan phase — sub-agent did not write it. Resetting to pending for retry.`);
                 taskPhase(t.taskId, 'plan', 'pending');
             }

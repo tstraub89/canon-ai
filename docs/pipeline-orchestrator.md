@@ -561,7 +561,7 @@ After an agent session, canon checks the phase state and any review verdict.
 
 - Fix the spec and run `canon run <ids>` to replan without another spec review. On a reroute, edit the current round's amendment and run the same command to replan that round.
 - For a first-pass change to behavior or scope, edit the spec, run `canon task reset-spec-review <id>` for each task, then run `canon run <ids>`. During a reroute, use the same-round replan path.
-- To accept the plan as written, record the human's decision as a `Human` row in the spec's Judgment Calls, run `canon task phase <id> plan done` for each task, then run `canon run <ids>`. Canon offers this when every plan passes its phase gate. An incomplete plan requires another planning pass.
+- To accept the plan as written, record the human's decision as a `Human` row in the spec's Judgment Calls, run `canon task phase <id> plan done` for each task, then run `canon run <ids>`. Canon offers this when every plan passes its phase gate. After a non-zero session exit, each plan must also have been marked `done` or `blocked`. An incomplete plan requires another planning pass.
 
 Full-send stays enabled through the stop. For delicate full-send tasks, startup requires `--force`.
 

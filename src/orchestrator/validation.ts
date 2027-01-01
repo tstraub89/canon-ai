@@ -1,4 +1,5 @@
 import { requireDocsFreshnessConfig, resolveDocsFreshness } from './docs-freshness.js';
+import { isPristineTaskArtifact } from '../task/templates.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -938,10 +939,8 @@ const PR_BODY_TEMPLATE_SENTINELS = [
 
 // Generic template-detector for the most common task-artifact templates
 // (spec.md, plan.md, spec-review.md, review.md). The `[TASK-ID]` sentinel
-// is present in every template's header and survives into rendered tasks
-// until an agent rewrites the file substantively. A `null` content (file
-// missing on disk) is also treated as "unfilled" so callers can do a
-// single check rather than guarding for null first.
+// identifies raw templates. A `null` content (file missing on disk) is
+// also treated as "unfilled".
 //
 // Centralized here in validation.ts (rather than the duplicated copies
 // previously in main.ts, code-review.ts, spec-review.ts, plan.ts) so that
@@ -954,6 +953,12 @@ const PR_BODY_TEMPLATE_SENTINELS = [
 export function isTemplateUnfilled(content: string | null): boolean {
     if (content === null) return true;
     return content.includes('[TASK-ID]');
+}
+
+// Task creation substitutes the sentinels. Compare with the rendered plan
+// scaffold as well, using the same override and managed-template resolution.
+export function isPlanTemplateUnfilled(content: string | null, taskId: string, title = ''): boolean {
+    return content === null || isPristineTaskArtifact(content, 'plan.md', taskId, title);
 }
 
 export function isDoneMdTemplate(donePath: string): boolean {
@@ -1076,8 +1081,9 @@ export function checkPhaseGate(
         const isTemplate = config.customTemplateCheck
             ? config.customTemplateCheck(artifactPath)
             : isTemplateUnfilled(content);
+        const templateReason = `${config.artifactName} is still the unfilled template for phase '${phase}'`;
         if (isTemplate) {
-            return { ok: false, reason: `${config.artifactName} is still the unfilled template for phase '${phase}'` };
+            return { ok: false, reason: templateReason };
         }
 
         if (phase === 'qa') {
@@ -1105,9 +1111,12 @@ export function checkPhaseGate(
             let statusRaw: string;
             try { statusRaw = fs.readFileSync(path.join(taskDir, 'status.json'), 'utf8'); }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is missing or unreadable` }; }
-            let st: RerouteStatusView;
-            try { st = JSON.parse(statusRaw) as RerouteStatusView; }
+            let st: RerouteStatusView & { title?: unknown };
+            try { st = JSON.parse(statusRaw) as typeof st; }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` }; }
+            if (phase === 'plan' && isPlanTemplateUnfilled(content, taskId, typeof st?.title === 'string' ? st.title : undefined)) {
+                return { ok: false, reason: templateReason };
+            }
             rerouteEv = checkRerouteEvidence(phase, content, st);
             if (rerouteEv.reroute && !rerouteEv.ok) {
                 return { ok: false, reason: `${config.artifactName}: ${rerouteEv.reason}` };

@@ -3998,17 +3998,55 @@ import path15 from "path";
 
 // src/orchestrator/blast-radius.ts
 import { spawnSync as spawnSync5 } from "child_process";
+import fs14 from "fs";
+import path12 from "path";
+
+// src/orchestrator/context.ts
 import fs13 from "fs";
 import path11 from "path";
 
-// src/orchestrator/context.ts
-import fs12 from "fs";
-import path10 from "path";
+// src/task/templates.ts
+import fs11 from "fs";
+import path9 from "path";
+function tasksRoot(projectRoot) {
+  return tasksDir(projectRoot);
+}
+function templatesRoot(projectRoot) {
+  return templatesDir(projectRoot);
+}
+function taskTemplateOverrideRoot(projectRoot) {
+  return path9.join(tasksRoot(projectRoot), "_templates");
+}
+function resolveTaskTemplateSource(basename, projectRoot = resolveProjectRoot()) {
+  const override = path9.join(taskTemplateOverrideRoot(projectRoot), basename);
+  if (fs11.existsSync(override)) return override;
+  const managed = path9.join(templatesRoot(projectRoot), basename);
+  return fs11.existsSync(managed) ? managed : null;
+}
+function renderTaskTemplate(source, taskId, title) {
+  return fs11.readFileSync(source, "utf8").replaceAll("[TASK-ID]", taskId).replaceAll("[Title]", title);
+}
+function scaffoldTaskArtifact(taskDir, basename, taskId, title) {
+  const source = resolveTaskTemplateSource(basename);
+  if (!source) return null;
+  fs11.writeFileSync(path9.join(taskDir, basename), renderTaskTemplate(source, taskId, title), "utf8");
+  return source;
+}
+function isPristineTaskArtifact(content, basename, taskId, title) {
+  if (content.includes("[TASK-ID]")) return true;
+  const source = resolveTaskTemplateSource(basename);
+  if (!source) return false;
+  try {
+    return content === renderTaskTemplate(source, taskId, title);
+  } catch {
+    return false;
+  }
+}
 
 // src/orchestrator/validation.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import fs11 from "fs";
-import path9 from "path";
+import fs12 from "fs";
+import path10 from "path";
 
 // src/orchestrator/markdown-table.ts
 function splitTableLine(line) {
@@ -4445,7 +4483,7 @@ function filterArtifactFindings(findings, artifactPaths) {
   return findings.filter((finding) => artifactSet.has(finding.file));
 }
 function runDocsRefsCheck(cwd, scriptPath) {
-  if (!fs11.existsSync(scriptPath)) return { kind: "absent" };
+  if (!fs12.existsSync(scriptPath)) return { kind: "absent" };
   const result = spawnSync4("node", [scriptPath], {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
@@ -4539,7 +4577,7 @@ function normalizeCheckLabel(value) {
 }
 function parseValidationRequiredChecks(specPath) {
   try {
-    const content = fs11.readFileSync(specPath, "utf8");
+    const content = fs12.readFileSync(specPath, "utf8");
     const section = content.match(/## Validation Required\n\n([\s\S]*?)(?:\n## |\n# |$)/);
     if (!section) return null;
     const checks = [];
@@ -4682,10 +4720,10 @@ function checkRerouteEvidence(phase, artifactContent, status) {
 var FULL_SEND_SCOPE_AMENDMENT_HEADING = "## Amendment (full-send scope)";
 var HUMAN_AMENDMENT_HEADING_RE = /^#{2,6}[ \t]+Amendment\b(?![ \t]*\(full-send scope\))/im;
 function verifyRerouteAmendment(taskId, requiredRound) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   let content;
   try {
-    content = fs11.readFileSync(specPath, "utf8");
+    content = fs12.readFileSync(specPath, "utf8");
   } catch {
     return { amended: false, reason: `spec.md missing at ${specPath}` };
   }
@@ -4858,10 +4896,10 @@ function classifyPreflightBlockersFromData(data) {
   ];
 }
 function classifyPreflightBlockers(taskId, changedFiles, bundleDiffIssues = []) {
-  const handoffPath = path9.join(taskDirFor(taskId), "handoff.md");
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const handoffPath = path10.join(taskDirFor(taskId), "handoff.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs11.readFileSync(handoffPath, "utf8");
+    const content = fs12.readFileSync(handoffPath, "utf8");
     const latestResults = computeLatestValidationResults(content);
     const requiredChecks = parseValidationRequiredChecks(specPath);
     const { malformed } = parseHandoffChangesRows(taskId);
@@ -4895,7 +4933,7 @@ function validateHandoffAgainstSpec(specPath, handoffPath, latestResults, change
     rowMap = latestResults;
   } else {
     try {
-      const content = fs11.readFileSync(handoffPath, "utf8");
+      const content = fs12.readFileSync(handoffPath, "utf8");
       rowMap = computeLatestValidationResults(content);
     } catch {
       rowMap = /* @__PURE__ */ new Map();
@@ -4946,10 +4984,13 @@ function isTemplateUnfilled(content) {
   if (content === null) return true;
   return content.includes("[TASK-ID]");
 }
+function isPlanTemplateUnfilled(content, taskId, title = "") {
+  return content === null || isPristineTaskArtifact(content, "plan.md", taskId, title);
+}
 function isDoneMdTemplate(donePath) {
   let content;
   try {
-    content = fs11.readFileSync(donePath, "utf8");
+    content = fs12.readFileSync(donePath, "utf8");
   } catch {
     return true;
   }
@@ -4958,7 +4999,7 @@ function isDoneMdTemplate(donePath) {
 function isPrBodyTemplate(prBodyPath) {
   let content;
   try {
-    content = fs11.readFileSync(prBodyPath, "utf8");
+    content = fs12.readFileSync(prBodyPath, "utf8");
   } catch {
     return true;
   }
@@ -4995,22 +5036,23 @@ var PHASE_GATE_CONFIG = {
   human_review: {}
 };
 function resolveTaskDirForValidation(taskId, taskDirOverride) {
-  return taskDirOverride ? path9.join(taskDirOverride, taskId) : taskDirFor(taskId);
+  return taskDirOverride ? path10.join(taskDirOverride, taskId) : taskDirFor(taskId);
 }
 function checkPhaseGate(taskId, phase, verdict, taskDirOverride) {
   const config3 = PHASE_GATE_CONFIG[phase];
   const taskDir = resolveTaskDirForValidation(taskId, taskDirOverride);
   if (config3.artifactName) {
-    const artifactPath = path9.join(taskDir, config3.artifactName);
+    const artifactPath = path10.join(taskDir, config3.artifactName);
     let content;
     try {
-      content = fs11.readFileSync(artifactPath, "utf8");
+      content = fs12.readFileSync(artifactPath, "utf8");
     } catch {
       return { ok: false, reason: `${config3.artifactName} is missing for phase '${phase}'` };
     }
     const isTemplate = config3.customTemplateCheck ? config3.customTemplateCheck(artifactPath) : isTemplateUnfilled(content);
+    const templateReason = `${config3.artifactName} is still the unfilled template for phase '${phase}'`;
     if (isTemplate) {
-      return { ok: false, reason: `${config3.artifactName} is still the unfilled template for phase '${phase}'` };
+      return { ok: false, reason: templateReason };
     }
     if (phase === "qa") {
       const problem = followupsProblem(content);
@@ -5030,7 +5072,7 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
     if (phase === "spec_review" || phase === "plan") {
       let statusRaw;
       try {
-        statusRaw = fs11.readFileSync(path9.join(taskDir, "status.json"), "utf8");
+        statusRaw = fs12.readFileSync(path10.join(taskDir, "status.json"), "utf8");
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is missing or unreadable` };
       }
@@ -5039,6 +5081,9 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
         st = JSON.parse(statusRaw);
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
+      }
+      if (phase === "plan" && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+        return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);
       if (rerouteEv.reroute && !rerouteEv.ok) {
@@ -5065,19 +5110,19 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
     }
   }
   if (phase === "human_review") {
-    const handoffPath = path9.join(taskDir, "handoff.md");
+    const handoffPath = path10.join(taskDir, "handoff.md");
     let handoffContent;
     try {
-      handoffContent = fs11.readFileSync(handoffPath, "utf8");
+      handoffContent = fs12.readFileSync(handoffPath, "utf8");
     } catch {
       return { ok: false, reason: `closing human_review requires a handoff.md \u2014 none found in ${taskDir}` };
     }
     const pending = countHumanPendingChecks(handoffContent);
     if (pending.length === 0) return { ok: true };
-    const donePath = path9.join(taskDir, "done.md");
+    const donePath = path10.join(taskDir, "done.md");
     let doneContent = "";
     try {
-      doneContent = fs11.readFileSync(donePath, "utf8");
+      doneContent = fs12.readFileSync(donePath, "utf8");
     } catch {
     }
     if (hasHumanPendingWaiver(doneContent)) return { ok: true };
@@ -5095,10 +5140,10 @@ function parseHandoffFiles(taskId) {
   return parseHandoffChangesRows(taskId).files;
 }
 function parseHandoffChangesRows(taskId) {
-  const handoffPath = path9.join(taskDirFor(taskId), "handoff.md");
+  const handoffPath = path10.join(taskDirFor(taskId), "handoff.md");
   let content;
   try {
-    content = fs11.readFileSync(handoffPath, "utf8");
+    content = fs12.readFileSync(handoffPath, "utf8");
   } catch {
     return { files: [], malformed: [] };
   }
@@ -5122,10 +5167,10 @@ function parseHandoffChangesRows(taskId) {
   return { files: [...files], malformed };
 }
 function parseAffectedFilesFromSpec(taskId) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   let content;
   try {
-    content = fs11.readFileSync(specPath, "utf8");
+    content = fs12.readFileSync(specPath, "utf8");
   } catch {
     return { files: [], malformed: [] };
   }
@@ -5534,7 +5579,7 @@ function verifyHandoffAgainstDiff(taskIds, baseRef) {
   for (const taskId of taskIds) {
     let content;
     try {
-      content = fs11.readFileSync(path9.join(taskDirFor(taskId), "handoff.md"), "utf8");
+      content = fs12.readFileSync(path10.join(taskDirFor(taskId), "handoff.md"), "utf8");
     } catch {
       continue;
     }
@@ -5605,7 +5650,7 @@ function buildMissingRemoteBaseBlock(baseBranch, entries, modePrefix) {
 function verifyBaseDivergence(baseBranch, cwd, options = {}) {
   const fetchResult = gitSafeAt(cwd, "fetch", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`);
   if (!fetchResult.ok) {
-    if (!fs11.existsSync(cwd)) {
+    if (!fs12.existsSync(cwd)) {
       return { commits: [], ok: false, stderr: fetchResult.stderr, fetchFailed: false };
     }
     if (options.classifyMissingRemote && probeOriginBranch(baseBranch, cwd).kind === "missing") {
@@ -5756,11 +5801,11 @@ function formatManifestLintIssues(issues) {
   ).join("\n");
 }
 function readTaskSpecManifest(taskId) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
-  if (!fs11.existsSync(specPath)) {
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  if (!fs12.existsSync(specPath)) {
     return { markdown: "", issues: [{ section: "(no spec.md)", kind: "missing-manifest", message: "spec.md is missing from the active checkout, so no scope can be checked. Restore it before rerunning." }] };
   }
-  const markdown = fs11.readFileSync(specPath, "utf8");
+  const markdown = fs12.readFileSync(specPath, "utf8");
   return { markdown, issues: lintSpecManifest(markdown) };
 }
 function lintSpecManifestForTasks(taskIds) {
@@ -5792,12 +5837,12 @@ function extractAffectedFiles(taskId) {
   }
 }
 function isSafeRepoPath(file) {
-  if (path10.isAbsolute(file) || file.includes("..")) return false;
-  const resolved = path10.resolve(REPO_ROOT, file);
-  if (!resolved.startsWith(REPO_ROOT + path10.sep)) return false;
+  if (path11.isAbsolute(file) || file.includes("..")) return false;
+  const resolved = path11.resolve(REPO_ROOT, file);
+  if (!resolved.startsWith(REPO_ROOT + path11.sep)) return false;
   try {
-    const real = fs12.realpathSync(resolved);
-    if (!real.startsWith(REPO_ROOT + path10.sep)) return false;
+    const real = fs13.realpathSync(resolved);
+    if (!real.startsWith(REPO_ROOT + path11.sep)) return false;
   } catch {
   }
   return true;
@@ -5808,9 +5853,9 @@ function buildContextBlock(taskIds) {
     for (const file of extractAffectedFiles(taskId)) {
       if (allFiles.has(file)) continue;
       if (!isSafeRepoPath(file)) continue;
-      const filePath = path10.join(REPO_ROOT, file);
+      const filePath = path11.join(REPO_ROOT, file);
       try {
-        allFiles.set(file, fs12.readFileSync(filePath, "utf8"));
+        allFiles.set(file, fs13.readFileSync(filePath, "utf8"));
       } catch {
       }
     }
@@ -5828,7 +5873,7 @@ ${list}
   }
   let block = "\n## Relevant Files (pre-loaded from spec Affected Files)\n\n";
   for (const [file, content] of allFiles.entries()) {
-    const ext = path10.extname(file).slice(1) || "text";
+    const ext = path11.extname(file).slice(1) || "text";
     block += `### \`${file}\`
 \`\`\`${ext}
 ${content}
@@ -5840,9 +5885,9 @@ ${content}
 }
 function buildKnownRisks(taskIds) {
   const riskBlocks = taskIds.map((taskId) => {
-    const specPath = path10.join(taskDirFor(taskId), "spec.md");
+    const specPath = path11.join(taskDirFor(taskId), "spec.md");
     try {
-      const content = fs12.readFileSync(specPath, "utf8");
+      const content = fs13.readFileSync(specPath, "utf8");
       const match = content.match(/## Known Risks\n\n([\s\S]*?)(?:\n## |\n# |$)/);
       if (!match) return "";
       const risks = match[1].trim();
@@ -5867,9 +5912,9 @@ function summarizePreloadStatus(taskIds) {
     for (const file of extractAffectedFiles(taskId)) {
       if (files.has(file)) continue;
       if (!isSafeRepoPath(file)) continue;
-      const filePath = path10.join(REPO_ROOT, file);
+      const filePath = path11.join(REPO_ROOT, file);
       try {
-        files.set(file, fs12.statSync(filePath).size);
+        files.set(file, fs13.statSync(filePath).size);
       } catch {
         files.set(file, 0);
       }
@@ -5884,9 +5929,9 @@ function summarizePreloadStatus(taskIds) {
   return `${files.size} file(s) pre-loaded inline (${kb} KB)`;
 }
 function extractValidationChecks(taskId) {
-  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  const specPath = path11.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs12.readFileSync(specPath, "utf8");
+    const content = fs13.readFileSync(specPath, "utf8");
     const section = content.match(/## Validation Required\n\n([\s\S]*?)(?:\n## |\n# |$)/);
     if (!section) return [];
     const checks = [];
@@ -5900,9 +5945,9 @@ function extractValidationChecks(taskId) {
   }
 }
 function extractAcSummary(taskId) {
-  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  const specPath = path11.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs12.readFileSync(specPath, "utf8");
+    const content = fs13.readFileSync(specPath, "utf8");
     const lines = [];
     for (const line of content.split("\n")) {
       const match = line.match(/^-\s+\[[ x]\]\s+(AC-[\w.-]+):\s+(.+)$/);
@@ -6037,7 +6082,7 @@ function extractSpecTokens(specMarkdown) {
   };
 }
 function toRepoRelative(file) {
-  const normalized = path11.posix.normalize(file.replace(/\\/g, "/"));
+  const normalized = path12.posix.normalize(file.replace(/\\/g, "/"));
   return file.endsWith("/") && !normalized.endsWith("/") ? `${normalized}/` : normalized;
 }
 function excludedPath(file, affectedFiles, directoryEntries) {
@@ -6065,9 +6110,9 @@ function escapeEre(value) {
   return value.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&");
 }
 function trackedReferenceFiles(root, affectedFile) {
-  const basename = path11.basename(affectedFile);
+  const basename = path12.basename(affectedFile);
   const matches = new Set(gitGrep(root, ["-F", "-w"], basename));
-  const stem = path11.basename(affectedFile, path11.extname(affectedFile));
+  const stem = path12.basename(affectedFile, path12.extname(affectedFile));
   if (stem && !GENERIC_STEMS.has(stem)) {
     const quoteClass = "[" + String.fromCharCode(39, 34, 96) + "]";
     const moduleSpecifier = "/" + escapeEre(stem) + "(\\.[A-Za-z0-9]+)?" + quoteClass;
@@ -6079,7 +6124,7 @@ function specTokens(taskIds) {
   const byTier = { amendment: [], design: [], ac: [] };
   for (const taskId of taskIds) {
     try {
-      const markdown = fs13.readFileSync(path11.join(taskDirFor(taskId), "spec.md"), "utf8");
+      const markdown = fs14.readFileSync(path12.join(taskDirFor(taskId), "spec.md"), "utf8");
       const extracted = extractSpecTokens(markdown);
       byTier.amendment.push(...extracted.amendment);
       byTier.design.push(...extracted.design);
@@ -6148,11 +6193,11 @@ function buildBlastRadiusBlock(taskIds, root) {
     const affectedFiles = [...new Set(taskIds.flatMap((taskId) => extractAffectedFiles(taskId)).map(toRepoRelative))];
     const directoryEntries = affectedFiles.filter((file) => file.endsWith("/"));
     const entries = [];
-    const rootPrefix = path11.resolve(root) + path11.sep;
+    const rootPrefix = path12.resolve(root) + path12.sep;
     const scannable = affectedFiles.filter((file) => {
       if (file.endsWith("/")) return false;
-      const absolute = path11.resolve(root, file);
-      return absolute.startsWith(rootPrefix) && Boolean(fs13.statSync(absolute, { throwIfNoEntry: false })?.isFile());
+      const absolute = path12.resolve(root, file);
+      return absolute.startsWith(rootPrefix) && Boolean(fs14.statSync(absolute, { throwIfNoEntry: false })?.isFile());
     });
     const skipped = Math.max(0, scannable.length - REFERENCE_FILE_CAP);
     for (const file of scannable.slice(0, REFERENCE_FILE_CAP)) {
@@ -6174,8 +6219,8 @@ function resolveBlastRadiusRoot(taskIds) {
 }
 
 // src/orchestrator/pitfalls.ts
-import fs14 from "fs";
-import path12 from "path";
+import fs15 from "fs";
+import path13 from "path";
 var PITFALLS_DOCS_ROOT_ENV = "CANON_PITFALLS_DOCS_ROOT";
 var PITFALLS_BYTE_CAP = 24 * 1024;
 var PITFALLS_HEADING = "## Relevant Pitfalls and Lessons (selected by spec Affected Files)";
@@ -6312,13 +6357,13 @@ function normalizeRepoToken(value, fromDoc, markdownLink = false) {
   if (markdownLink) {
     token = token.replace(/^<|>$/g, "").split("#", 1)[0];
     if (isUrl(token)) return null;
-    if (path12.posix.isAbsolute(token)) return null;
-    token = path12.posix.join(path12.posix.dirname(fromDoc ?? PATTERNS_PATH), token);
+    if (path13.posix.isAbsolute(token)) return null;
+    token = path13.posix.join(path13.posix.dirname(fromDoc ?? PATTERNS_PATH), token);
   }
   token = stripLineSuffix(token.replaceAll("\\", "/"));
-  if (!token || /\s/.test(token) || isUrl(token) || path12.posix.isAbsolute(token)) return null;
+  if (!token || /\s/.test(token) || isUrl(token) || path13.posix.isAbsolute(token)) return null;
   const trailingSlash = token.endsWith("/");
-  const normalized = path12.posix.normalize(token.replace(/^\.\//, ""));
+  const normalized = path13.posix.normalize(token.replace(/^\.\//, ""));
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return null;
   const result = trailingSlash && !normalized.endsWith("/") ? `${normalized}/` : normalized;
   return result.includes("/") || result.includes("*") ? result : null;
@@ -6349,9 +6394,9 @@ function pathTokens(markdown, docPath) {
 }
 function normalizeAffectedFile(value) {
   const token = value.replaceAll("\\", "/").trim();
-  if (!token || path12.posix.isAbsolute(token) || /\s/.test(token)) return null;
+  if (!token || path13.posix.isAbsolute(token) || /\s/.test(token)) return null;
   const trailingSlash = token.endsWith("/");
-  const normalized = path12.posix.normalize(token.replace(/^\.\//, ""));
+  const normalized = path13.posix.normalize(token.replace(/^\.\//, ""));
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return null;
   return trailingSlash && !normalized.endsWith("/") ? `${normalized}/` : normalized;
 }
@@ -6487,8 +6532,8 @@ function stripParenthetical(value) {
 }
 function resolveLinkPath(target) {
   const link = target.trim().replace(/^<|>$/g, "").split("#", 1)[0];
-  if (!link || isUrl(link) || path12.posix.isAbsolute(link)) return null;
-  const resolved = path12.posix.normalize(path12.posix.join(path12.posix.dirname(PATTERNS_PATH), link));
+  if (!link || isUrl(link) || path13.posix.isAbsolute(link)) return null;
+  const resolved = path13.posix.normalize(path13.posix.join(path13.posix.dirname(PATTERNS_PATH), link));
   if (resolved === ".." || resolved.startsWith("../")) return null;
   return resolved;
 }
@@ -6666,14 +6711,14 @@ function entryIsCovered(entry, active) {
   return active.some((candidate) => candidate.doc.path === entry.doc.path && candidate.start <= entry.heading.start && candidate.end >= entry.heading.end);
 }
 function isPathInsideRoot(root, repoPath) {
-  if (path12.isAbsolute(repoPath) || repoPath.split(/[\\/]/).includes("..")) return false;
-  const resolvedRoot = path12.resolve(root);
-  const resolved = path12.resolve(resolvedRoot, ...repoPath.split("/"));
-  if (!resolved.startsWith(`${resolvedRoot}${path12.sep}`)) return false;
+  if (path13.isAbsolute(repoPath) || repoPath.split(/[\\/]/).includes("..")) return false;
+  const resolvedRoot = path13.resolve(root);
+  const resolved = path13.resolve(resolvedRoot, ...repoPath.split("/"));
+  if (!resolved.startsWith(`${resolvedRoot}${path13.sep}`)) return false;
   try {
-    const realRoot = fs14.realpathSync(resolvedRoot);
-    const realPath = fs14.realpathSync(resolved);
-    return realPath.startsWith(`${realRoot}${path12.sep}`);
+    const realRoot = fs15.realpathSync(resolvedRoot);
+    const realPath = fs15.realpathSync(resolved);
+    return realPath.startsWith(`${realRoot}${path13.sep}`);
   } catch {
     return false;
   }
@@ -6898,7 +6943,7 @@ function selectPitfalls(input) {
 }
 function readOrNull(filePath) {
   try {
-    return fs14.readFileSync(filePath, "utf8");
+    return fs15.readFileSync(filePath, "utf8");
   } catch {
     return null;
   }
@@ -6908,12 +6953,12 @@ function resolvePitfallsDocsRoot(taskIds) {
 }
 function buildRelevantPitfalls(taskIds) {
   const root = resolvePitfallsDocsRoot(taskIds);
-  const patternsPath = process.env.CANON_PATTERNS_MD_PATH || path12.join(root, PATTERNS_PATH);
+  const patternsPath = process.env.CANON_PATTERNS_MD_PATH || path13.join(root, PATTERNS_PATH);
   const affectedFiles = [...new Set(taskIds.flatMap((taskId) => extractAffectedFiles(taskId)).map(normalizeAffectedFile).filter((value) => value !== null))];
   return selectPitfalls({
     patterns: readOrNull(patternsPath),
-    lessons: readOrNull(path12.join(root, LESSONS_PATH)),
-    readDoc: (repoPath) => isPathInsideRoot(root, repoPath) ? readOrNull(path12.join(root, repoPath)) : null,
+    lessons: readOrNull(path13.join(root, LESSONS_PATH)),
+    readDoc: (repoPath) => isPathInsideRoot(root, repoPath) ? readOrNull(path13.join(root, repoPath)) : null,
     affectedFiles
   });
 }
@@ -6921,46 +6966,6 @@ function buildRelevantPitfalls(taskIds) {
 // src/orchestrator/review-archive.ts
 import fs16 from "fs";
 import path14 from "path";
-
-// src/task/templates.ts
-import fs15 from "fs";
-import path13 from "path";
-function tasksRoot(projectRoot) {
-  return tasksDir(projectRoot);
-}
-function templatesRoot(projectRoot) {
-  return templatesDir(projectRoot);
-}
-function taskTemplateOverrideRoot(projectRoot) {
-  return path13.join(tasksRoot(projectRoot), "_templates");
-}
-function resolveTaskTemplateSource(basename, projectRoot = resolveProjectRoot()) {
-  const override = path13.join(taskTemplateOverrideRoot(projectRoot), basename);
-  if (fs15.existsSync(override)) return override;
-  const managed = path13.join(templatesRoot(projectRoot), basename);
-  return fs15.existsSync(managed) ? managed : null;
-}
-function renderTaskTemplate(source, taskId, title) {
-  return fs15.readFileSync(source, "utf8").replaceAll("[TASK-ID]", taskId).replaceAll("[Title]", title);
-}
-function scaffoldTaskArtifact(taskDir, basename, taskId, title) {
-  const source = resolveTaskTemplateSource(basename);
-  if (!source) return null;
-  fs15.writeFileSync(path13.join(taskDir, basename), renderTaskTemplate(source, taskId, title), "utf8");
-  return source;
-}
-function isPristineTaskArtifact(content, basename, taskId, title) {
-  if (content.includes("[TASK-ID]")) return true;
-  const source = resolveTaskTemplateSource(basename);
-  if (!source) return false;
-  try {
-    return content === renderTaskTemplate(source, taskId, title);
-  } catch {
-    return false;
-  }
-}
-
-// src/orchestrator/review-archive.ts
 var REVIEW_ARCHIVE_PREFIX = "review-prior-";
 var COLD_CODEX_ARCHIVE_PREFIX = "review-cold-codex-run-";
 var COLD_CODEX_ARCHIVE_RE = /^review-cold-codex-run-(\d+)\.md$/;
@@ -10313,14 +10318,15 @@ async function runPlanPhase(state, interactive, force = false) {
   }
   if (result.exitCode === 0) {
     for (const t of tasks) {
-      if (readStatus(t.taskId).phases.plan?.status === "blocked") continue;
+      const status = readStatus(t.taskId);
+      if (status.phases.plan?.status === "blocked") continue;
       const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
       let planContent = null;
       try {
         planContent = fs23.readFileSync(planPath, "utf8");
       } catch {
       }
-      if (isTemplateUnfilled(planContent)) {
+      if (isPlanTemplateUnfilled(planContent, t.taskId, status.title)) {
         warn(`[${t.taskId}] plan.md is still the template after plan phase \u2014 sub-agent did not write it. Resetting to pending for retry.`);
         taskPhase(t.taskId, "plan", "pending");
       }
@@ -14516,12 +14522,14 @@ function tryEvidenceAdvance(taskId, phase) {
     }
     case "plan": {
       const content = readArtifact(taskId, "plan.md");
-      if (isTemplateUnfilled(content)) return { advanced: false, note: "plan.md is missing or still the template" };
       let sPlan;
       try {
         sPlan = readStatus(taskId);
       } catch {
         return { advanced: false, note: "plan: status.json unreadable \u2014 cannot evaluate reroute evidence" };
+      }
+      if (isPlanTemplateUnfilled(content, taskId, sPlan.title)) {
+        return { advanced: false, note: "plan.md is missing or still the template" };
       }
       const ev = checkRerouteEvidence("plan", content, sPlan);
       if (ev.reroute && !ev.ok) return { advanced: false, note: `reroute plan: ${ev.reason}` };
@@ -14836,7 +14844,11 @@ function stopIfPlanFoundSpecProblems(taskIds, statuses) {
   });
   if (affected.length === 0) return;
   const isReroute = statuses.some((status) => status.phases.implement?.rerouted === true);
-  const incomplete = taskIds.filter((id) => !checkPhaseGate(id, "plan").ok);
+  const incomplete = taskIds.filter((id, index) => {
+    const planStatus = getPhaseStatus(statuses[index], "plan");
+    if (lastAgentExit && planStatus !== "done" && planStatus !== "blocked") return true;
+    return !checkPhaseGate(id, "plan").ok;
+  });
   const files = affected.map((id) => `${taskFileLabel(id, "plan.md")} and ${taskFileLabel(id, "spec.md")}`).join(", ");
   const cause = `Planning found a problem in the spec for task(s): ${affected.join(", ")}. Read ${files}.`;
   const lines = [cause, ...planStopRecovery(taskIds, isReroute, incomplete)];

@@ -8,6 +8,7 @@ import { REPO_ROOT, WORKTREES_ROOT } from '../src/orchestrator/env.js';
 import { guardConcurrentRun } from '../src/orchestrator/main.js';
 import { classifyInvocationRoot, effectiveWorktreesRoot } from '../src/orchestrator/state.js';
 import { worktreePath } from '../src/orchestrator/worktree.js';
+import { renderTaskTemplate } from '../src/task/templates.js';
 import type { StatusJson } from '../src/orchestrator/types.js';
 import {
     WORKTREE_ROOT,
@@ -1961,13 +1962,19 @@ void test('agy-codex foreman retry resumes Gemini and leaves commits to canon', 
 
 const PLAN_FIXTURE = '# Plan\n\n1. Implement the fixture.\n';
 const PLAN_PROBLEM = PLAN_FIXTURE + '\n## Spec Problems\n\nThe required change needs a second file.\n';
-const PLAN_TEMPLATE = fs.readFileSync(path.join(WORKTREE_ROOT, '.canon/templates/plan.md'), 'utf8');
+function renderedPlanScaffold(repo: string, id: string, title: string): string {
+    const relativePath = '.canon/templates/plan.md';
+    const template = path.join(repo, relativePath);
+    fs.mkdirSync(path.dirname(template), { recursive: true });
+    fs.copyFileSync(path.join(WORKTREE_ROOT, relativePath), template);
+    return renderTaskTemplate(template, id, title);
+}
 
 function setupFakePlan(
     dir: string,
     ids: string[],
     statuses: Array<'blocked' | 'in_progress' | 'done'>,
-    plans: string[],
+    plans: Array<string | null>,
 ): { fakeBins: string; editScript: string; logPath: string } {
     const fakeBins = path.join(dir, 'bins');
     const logPath = path.join(dir, 'agents.log');
@@ -1982,7 +1989,8 @@ function setupFakePlan(
             const state = JSON.parse(fs.readFileSync(file, 'utf8'));
             state.phases.plan.status = status;
             fs.writeFileSync(file, JSON.stringify(state));
-            fs.writeFileSync('tasks/' + id + '/plan.md', process.env.PLAN_OVERRIDE ?? plan);
+            const content = process.env.PLAN_OVERRIDE ?? plan;
+            if (content !== null) fs.writeFileSync('tasks/' + id + '/plan.md', content);
         }
     `);
     return { fakeBins, editScript, logPath };
@@ -2007,8 +2015,8 @@ for (const scenario of [
     { name: 'explicit block with populated plan (AC-1)', planner: 'blocked', plan: PLAN_FIXTURE },
     { name: 'in-progress plan with a problem (AC-2)', planner: 'in_progress', plan: PLAN_PROBLEM },
     { name: 'done plan with a problem (AC-2)', planner: 'done', plan: PLAN_PROBLEM },
-    { name: 'explicit block with a template (AC-3)', planner: 'blocked', plan: PLAN_TEMPLATE, incomplete: true },
-    { name: 'template with no explicit block (AC-3)', planner: 'in_progress', plan: PLAN_TEMPLATE, pending: true },
+    { name: 'explicit block with a rendered scaffold (AC-3)', planner: 'blocked', plan: null, incomplete: true },
+    { name: 'rendered scaffold with no explicit block (AC-3)', planner: 'in_progress', plan: null, pending: true },
     { name: 'one block parks the whole bundle (AC-6)', planner: 'blocked', plan: PLAN_FIXTURE, bundle: true },
     { name: 'full-send still stops (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true },
     { name: 'delicate full-send includes the force note (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true, delicate: true },
@@ -2022,6 +2030,9 @@ for (const scenario of [
             const config = { ...(fullSend ? { full_send: true } : {}), delicate };
             const tasksRoot = planFixtureStatus(localDir, ids[0], config);
             if (ids.length > 1) planFixtureStatus(localDir, ids[1], config);
+            if (scenario.plan === null) {
+                fs.writeFileSync(path.join(tasksRoot, ids[0], 'plan.md'), renderedPlanScaffold(localDir, ids[0], ids[0]));
+            }
             const { fakeBins, editScript, logPath } = setupFakePlan(
                 dir, ids, [scenario.planner, 'done'], [scenario.plan, PLAN_FIXTURE],
             );
@@ -2052,6 +2063,7 @@ for (const scenario of [
             assert.deepEqual(fs.readFileSync(logPath, 'utf8').trim().split('\n'), ['claude']);
             if (pending) {
                 assert.match(output, /still the template.*Resetting to pending/);
+                assert.match(output, /Evidence insufficient for 'plan-problem' plan: plan.md is missing or still the template/);
                 return;
             }
             assert.match(result.stdout, /spec for task\(s\): plan-problem\. Read tasks\/plan-problem\/plan\.md and tasks\/plan-problem\/spec\.md/);
@@ -2093,6 +2105,37 @@ for (const planner of ['in_progress', 'blocked', 'done'] as const) {
             } else {
                 assert.match(output, /PLAN STOPPED/);
                 assert.doesNotMatch(output, /before completing plan/);
+            }
+        });
+    });
+}
+
+for (const exit of [0, 3]) {
+    void test(`plan routing: bundle with an in-progress sibling after an agy exit of ${exit}`, () => {
+        withTempDir('plan-bundle-exit-', dir => {
+            const { localDir } = makeGitFixture(dir);
+            const ids = ['plan-problem', 'plan-peer'];
+            const tasksRoot = planFixtureStatus(localDir, ids[0], { provider: 'agy-codex' });
+            planFixtureStatus(localDir, ids[1], { provider: 'agy-codex' });
+            const { fakeBins, editScript } = setupFakePlan(dir, ids,
+                ['blocked', 'in_progress'], [PLAN_FIXTURE, '# Plan\n\n1. Start tracing the code.\n']);
+            const result = runReviewLoopMain(localDir, tasksRoot, fakeBins, ids[0], 3, [ids[1]], {
+                FAKE_AGENT_EDIT_SCRIPT: editScript, FAKE_AGY_EXIT: String(exit),
+            });
+            assert.equal(result.status, 2, combinedOutput(result));
+            assert.match(result.stdout, /spec for task\(s\): plan-problem\./);
+            assert.match(result.stdout, /`canon run plan-problem plan-peer`/);
+            if (exit !== 0) {
+                assert.match(result.stdout, /missing or incomplete for plan-peer.*plan again first/);
+                assert.doesNotMatch(result.stdout, /canon task phase .* plan done/);
+            } else {
+                for (const id of ids) assert.ok(result.stdout.includes(`canon task phase ${id} plan done`));
+            }
+            for (const id of ids) {
+                const after = readPlanStatus(tasksRoot, id);
+                assert.equal(after.phases.plan?.status, 'blocked');
+                assert.equal(after.phases.implement?.status, 'pending');
+                assert.deepEqual(after.escalations?.map(entry => entry.phase), ['plan']);
             }
         });
     });

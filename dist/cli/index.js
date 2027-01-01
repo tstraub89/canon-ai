@@ -4793,6 +4793,9 @@ function isTemplateUnfilled(content) {
   if (content === null) return true;
   return content.includes("[TASK-ID]");
 }
+function isPlanTemplateUnfilled(content, taskId, title = "") {
+  return content === null || isPristineTaskArtifact(content, "plan.md", taskId, title);
+}
 function isDoneMdTemplate(donePath) {
   let content;
   try {
@@ -4840,8 +4843,9 @@ function checkPhaseGate(taskId, phase, verdict, taskDirOverride) {
       return { ok: false, reason: `${config3.artifactName} is missing for phase '${phase}'` };
     }
     const isTemplate = config3.customTemplateCheck ? config3.customTemplateCheck(artifactPath) : isTemplateUnfilled(content);
+    const templateReason = `${config3.artifactName} is still the unfilled template for phase '${phase}'`;
     if (isTemplate) {
-      return { ok: false, reason: `${config3.artifactName} is still the unfilled template for phase '${phase}'` };
+      return { ok: false, reason: templateReason };
     }
     if (phase === "qa") {
       const problem = followupsProblem(content);
@@ -4870,6 +4874,9 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
         st = JSON.parse(statusRaw);
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
+      }
+      if (phase === "plan" && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+        return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);
       if (rerouteEv.reroute && !rerouteEv.ok) {
