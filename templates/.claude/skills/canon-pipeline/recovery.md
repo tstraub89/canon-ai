@@ -47,7 +47,7 @@ See "Implement change gate" in `docs/pipeline-orchestrator.md`.
 
 ## Plan stopped on a spec problem (auto-block)
 
-Canon blocks `plan` for every task in the run and exits `2`, including under full-send. Read the affected tasks' plans and specs at the printed paths. Follow the commands for the entire run.
+Canon blocks `plan` for every task in the run and exits `2`, including under full-send. Read the affected tasks' plans and specs at the paths in the stop message. If you only saw an auto-block summary from `canon watch`, the latest `escalations[]` entry in the task's `status.json` lists the paths and recovery commands. Follow the commands for the entire run.
 
 - **Fix and replan.** Edit the spec, then run `canon run <ids>`. During a reroute, edit the current round's amendment. The run replans that round.
 - **Fix and review first.** On a first pass, a change to scope or behavior can go back through spec review. Edit the spec, run `canon task reset-spec-review <id>` for each task, then run `canon run <ids>`.

@@ -143,10 +143,10 @@ function planFindingRules(heading: string): string {
 
 A *known failure* is any of these:
 - **Can't be followed:** the spec contradicts itself or the code, so a criterion can't be met as written. A newer amendment can override older text.
-- **Needs an unlisted file:** a criterion or required check can't pass without editing a file outside Affected Files, including an existing test the change will break. Files canon admits without a row don't count.
+- **Needs an unlisted file:** a criterion or required check can't pass without editing a file outside Affected Files, including an existing test the change will break. Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings. These files do not count as unlisted.
 - **Knowingly wrong result:** following the spec would produce a wrong result for an input or state you can name.
 
-Name the evidence from the code. A stop requires a concrete failing case.
+Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.
 
 Still write the full plan, following the spec as written, for every task in the run. Do not change the spec or widen scope to resolve a problem. In each affected task's plan, add a \`${heading}\` section with one entry per problem. Include these fields:
 - **Problem** — what can't work.

@@ -239,9 +239,10 @@ export function parseValidationRequiredChecks(specPath: string): string[] | null
 }
 
 // Reroute re-runs spec_review and plan against artifacts that already carry the
-// original pass's content (the approved `spec-review.md` / `plan.md`). The
+// original pass's content (the approved `spec-review.md` / `plan.md`).
 // Some artifacts contain multiple sections for the same reroute round. The
-// latest matching heading is authoritative. Heading convention mirrors the amendment convention:
+// latest matching heading is authoritative. Heading convention mirrors the
+// amendment convention:
 // round 1 is the bare label (`## Amendment Review`, `## Reroute Plan`); round
 // N >= 2 is `<label> Round N`. Horizontal-whitespace classes ([ \t]) keep each
 // match on a single line (same gotcha as verifyRerouteAmendment). The round-1
@@ -257,11 +258,11 @@ export function parseValidationRequiredChecks(specPath: string): string[] | null
 // was actually marked `Changes requested` or left blank.
 export function sliceRerouteRoundSection(content: string, label: string, round: number): string | null {
     const lines = content.split('\n');
-    const live = liveMarkdownLines(lines);
-    const start = lastLiveHeading(lines, live, rerouteRoundHeadingRe(label, round));
+    const scanned = scanMarkdownLines(lines);
+    const start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe(label, round));
     if (start === -1) return null;
 
-    const end = lines.findIndex((line, i) => i > start && live[i] && /^#{1,2}[ \t]+\S/.test(line));
+    const end = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && /^#{1,2}[ \t]+\S/.test(line));
     return lines.slice(start, end === -1 ? lines.length : end).join('\n');
 }
 
@@ -272,34 +273,63 @@ function rerouteRoundHeadingRe(label: string, round: number): RegExp {
         : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, 'i');
 }
 
-function lastLiveHeading(lines: string[], live: boolean[], heading: RegExp): number {
+function lastLiveHeading(lines: string[], scanned: MarkdownLine[], heading: RegExp): number {
     for (let i = lines.length - 1; i >= 0; i -= 1) {
-        if (live[i] && heading.test(lines[i])) return i;
+        if (scanned[i].headingVisible && heading.test(lines[i])) return i;
     }
     return -1;
 }
 
-// Track fence delimiters and comments independently. Comment markers in a fence
-// and fence markers in a comment have no effect on subsequent headings.
-function liveMarkdownLines(lines: string[]): boolean[] {
-    let fence: string | undefined;
+type MarkdownLine = { headingVisible: boolean; text: string };
+
+// Keep the original slice for the reroute gate. The plan scanner also needs the
+// section's text with only actual HTML comments removed.
+function scanMarkdownLines(lines: string[]): MarkdownLine[] {
+    let fence: { marker: string; depth: number } | undefined;
     let inComment = false;
     return lines.map(line => {
-        const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+        const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ''));
+        const validMarker = marker && (!marker[1].startsWith('`') || !marker[2].includes('`'));
         if (fence) {
-            if (marker && marker[1].startsWith(fence) && marker[2].trim() === '') fence = undefined;
-            return false;
+            if (validMarker && marker[1].startsWith(fence.marker)) {
+                if (marker[2].trim() === '') {
+                    fence.depth -= 1;
+                    if (fence.depth === 0) fence = undefined;
+                } else if (marker[1] === fence.marker) {
+                    // Preserve support for agent-written nested examples that
+                    // use the same delimiter and supply an info string.
+                    fence.depth += 1;
+                }
+            }
+            return { headingVisible: false, text: line };
         }
+        if (!inComment && validMarker) {
+            fence = { marker: marker[1], depth: 1 };
+            return { headingVisible: false, text: line };
+        }
+
         const wasInComment = inComment;
-        for (const delimiter of line.matchAll(/<!--|-->/g)) {
-            inComment = delimiter[0] === '<!--';
+        const tokens = [...line.matchAll(/`+|<!--|-->/g)];
+        let text = '';
+        let visibleFrom = 0;
+        for (let i = 0; i < tokens.length; i += 1) {
+            const token = tokens[i];
+            if (inComment) {
+                if (token[0] === '-->') {
+                    inComment = false;
+                    visibleFrom = token.index + token[0].length;
+                }
+            } else if (token[0] === '<!--') {
+                text += line.slice(visibleFrom, token.index);
+                inComment = true;
+            } else if (token[0].startsWith('`')) {
+                // A matching backtick run protects the entire inline code span.
+                const close = tokens.findIndex((candidate, j) => j > i && candidate[0] === token[0]);
+                if (close !== -1) i = close;
+            }
         }
-        if (wasInComment || inComment) return false;
-        if (marker) {
-            fence = marker[1];
-            return false;
-        }
-        return true;
+        if (!inComment) text += line.slice(visibleFrom);
+        return { headingVisible: !wasInComment && !inComment, text };
     });
 }
 
@@ -309,8 +339,9 @@ function liveMarkdownLines(lines: string[]): boolean[] {
 export type RerouteStatusView = { phases?: { implement?: unknown } };
 
 const REROUTE_PLAN_HEADING = /^#{2,6}[ \t]+Reroute[ \t]+Plan(?:[ \t]+Round[ \t]+\d+)?[ \t]*$/i;
-const SPEC_PROBLEMS_HEADING = /^(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*$/i;
-const NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
+const SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*$/i;
+const NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none(?:[ \t]+(?:found|identified|at this time))?[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
+const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const NEW_BLOCK = /\n[ \t]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#|\||```|~~~)/;
 
 export function planHasSpecProblems(content: string, status: RerouteStatusView): boolean {
@@ -319,30 +350,31 @@ export function planHasSpecProblems(content: string, status: RerouteStatusView):
     const rerouted = impl?.rerouted;
     if (rerouted !== undefined && typeof rerouted !== 'boolean') return false;
     const lines = content.split(/\r?\n/);
-    const live = liveMarkdownLines(lines);
+    const scanned = scanMarkdownLines(lines);
     let start = 0;
     let end = lines.length;
     if (rerouted) {
         const round = impl?.reroute_count;
         if (impl?.reroute_exempt === true || typeof round !== 'number' || !Number.isInteger(round) || round < 1) return false;
-        start = lastLiveHeading(lines, live, rerouteRoundHeadingRe('Reroute Plan', round));
+        start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe('Reroute Plan', round));
         if (start === -1) return false;
         // A misplaced h2 Spec Problems still belongs to the current round.
-        const nextRound = lines.findIndex((line, i) => i > start && live[i] && REROUTE_PLAN_HEADING.test(line));
+        const nextRound = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && REROUTE_PLAN_HEADING.test(line));
         if (nextRound !== -1) end = nextRound;
     }
 
     for (let i = start; i < end; i += 1) {
-        if (!live[i]) continue;
+        if (!scanned[i].headingVisible) continue;
         const heading = SPEC_PROBLEMS_HEADING.exec(lines[i]);
         if (!heading) continue;
         const nextHeading = lines.findIndex((line, j) => {
-            if (j <= i || j >= end || !live[j]) return false;
-            const next = /^(#{1,6})(?:[ \t]|$)/.exec(line);
+            if (j <= i || j >= end || !scanned[j].headingVisible) return false;
+            const next = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(line);
             return next !== null && next[1].length <= heading[1].length;
         });
-        const rawBody = lines.slice(i + 1, nextHeading === -1 ? end : nextHeading).join('\n');
-        const body = rawBody.replace(/<!--[\s\S]*?(?:-->|$)/g, '').trim();
+        const body = scanned.slice(i + 1, nextHeading === -1 ? end : nextHeading)
+            .map(line => line.headingVisible && THEMATIC_BREAK.test(line.text) ? '' : line.text)
+            .join('\n').trim();
         if (body !== '' && !(NONE_ONLY.test(body) && !NEW_BLOCK.test(body))) return true;
     }
     return false;

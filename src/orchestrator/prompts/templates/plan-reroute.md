@@ -27,7 +27,7 @@ Within this round's section, add `### Judgment Calls` for choices the spec left 
 | Call | Chosen | Strongest alternative | Why | Decided by |
 |---|---|---|---|---|
 
-Remove `Spec Problems` entries that the amendment now resolves. Do **not** rewrite or remove any sections outside this round's section. The implementer uses this round's section as its guide.
+Remove `Spec Problems` entries that the current amendment now resolves or that a `Human` row in the spec's Judgment Calls now accepts. Do **not** rewrite or remove any sections outside this round's section. The implementer uses this round's section as its guide.
 
 For tasks with no current `Spec Problems` entries, including EXEMPT tasks, run the corresponding command below.
 

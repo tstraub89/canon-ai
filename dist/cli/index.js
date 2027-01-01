@@ -4680,41 +4680,64 @@ function normalizeCheckLabel(value) {
 }
 function sliceRerouteRoundSection(content, label, round) {
   const lines = content.split("\n");
-  const live = liveMarkdownLines(lines);
-  const start = lastLiveHeading(lines, live, rerouteRoundHeadingRe(label, round));
+  const scanned = scanMarkdownLines(lines);
+  const start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe(label, round));
   if (start === -1) return null;
-  const end = lines.findIndex((line, i) => i > start && live[i] && /^#{1,2}[ \t]+\S/.test(line));
+  const end = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && /^#{1,2}[ \t]+\S/.test(line));
   return lines.slice(start, end === -1 ? lines.length : end).join("\n");
 }
 function rerouteRoundHeadingRe(label, round) {
   const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
   return round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
 }
-function lastLiveHeading(lines, live, heading) {
+function lastLiveHeading(lines, scanned, heading) {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (live[i] && heading.test(lines[i])) return i;
+    if (scanned[i].headingVisible && heading.test(lines[i])) return i;
   }
   return -1;
 }
-function liveMarkdownLines(lines) {
+function scanMarkdownLines(lines) {
   let fence;
   let inComment = false;
   return lines.map((line) => {
-    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+    const validMarker = marker && (!marker[1].startsWith("`") || !marker[2].includes("`"));
     if (fence) {
-      if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = void 0;
-      return false;
+      if (validMarker && marker[1].startsWith(fence.marker)) {
+        if (marker[2].trim() === "") {
+          fence.depth -= 1;
+          if (fence.depth === 0) fence = void 0;
+        } else if (marker[1] === fence.marker) {
+          fence.depth += 1;
+        }
+      }
+      return { headingVisible: false, text: line };
+    }
+    if (!inComment && validMarker) {
+      fence = { marker: marker[1], depth: 1 };
+      return { headingVisible: false, text: line };
     }
     const wasInComment = inComment;
-    for (const delimiter of line.matchAll(/<!--|-->/g)) {
-      inComment = delimiter[0] === "<!--";
+    const tokens = [...line.matchAll(/`+|<!--|-->/g)];
+    let text = "";
+    let visibleFrom = 0;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (inComment) {
+        if (token[0] === "-->") {
+          inComment = false;
+          visibleFrom = token.index + token[0].length;
+        }
+      } else if (token[0] === "<!--") {
+        text += line.slice(visibleFrom, token.index);
+        inComment = true;
+      } else if (token[0].startsWith("`")) {
+        const close = tokens.findIndex((candidate, j) => j > i && candidate[0] === token[0]);
+        if (close !== -1) i = close;
+      }
     }
-    if (wasInComment || inComment) return false;
-    if (marker) {
-      fence = marker[1];
-      return false;
-    }
-    return true;
+    if (!inComment) text += line.slice(visibleFrom);
+    return { headingVisible: !wasInComment && !inComment, text };
   });
 }
 function checkRerouteEvidence(phase, artifactContent, status) {

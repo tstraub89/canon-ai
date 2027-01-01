@@ -14,7 +14,7 @@ Write tasks/<id>/plan.md for each task with ordered implementation steps. Refere
 
 In `## Judgment Calls`, list only choices the spec left open. Use the columns `Call | Chosen | Strongest alternative | Why | Decided by`. Mark every row `Author`, or write `None.` if there are no choices.
 
-On a rerun, revise the plan to match the current spec and remove the `Spec Problems` entries the spec now resolves.
+On a rerun, revise the plan to match the current spec and remove the `Spec Problems` entries the spec now resolves or that a `Human` row in the spec's Judgment Calls now accepts.
 
 For tasks with no `Spec Problems` entries, run the corresponding command below.
 
