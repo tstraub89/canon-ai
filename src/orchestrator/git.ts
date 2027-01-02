@@ -136,7 +136,6 @@ export function filterStageablePaths(paths: readonly string[], cwd: string): str
 }
 
 export function commitTaskArtifactsToBase(taskIds: string[], _artifactFiles: ReadonlySet<string>): void {
-    void _artifactFiles;
     for (const taskId of taskIds) {
         const taskDir = path.relative(REPO_ROOT, taskDirForRepoRoot(taskId));
         const status = gitSafe('status', '--porcelain', '--', taskDir);

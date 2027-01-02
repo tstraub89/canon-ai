@@ -604,7 +604,8 @@ var RUN_USAGE = [
   "                      --full-send on delicate tasks, reroute amendment gate,",
   "                      base-drift gate, docs-refs check at --pr/--push,",
   "                      dirty REPO_ROOT worktree-start gate,",
-  "                      and spec manifest pre-flight before plan/implement).",
+  "                      and spec manifest pre-flight at --reroute and",
+  "                      before plan/implement).",
   "  --allow-divergent-base",
   "                      At --push, --pr, and --ship: bypass only the commit-divergence",
   "                      block when local <base> has commits not yet on origin/<base>.",
@@ -1614,7 +1615,6 @@ function filterStageablePaths(paths, cwd) {
   });
 }
 function commitTaskArtifactsToBase(taskIds, _artifactFiles) {
-  void _artifactFiles;
   for (const taskId of taskIds) {
     const taskDir = path5.relative(REPO_ROOT, taskDirForRepoRoot(taskId));
     const status = gitSafe("status", "--porcelain", "--", taskDir);
@@ -3998,17 +3998,55 @@ import path15 from "path";
 
 // src/orchestrator/blast-radius.ts
 import { spawnSync as spawnSync5 } from "child_process";
+import fs14 from "fs";
+import path12 from "path";
+
+// src/orchestrator/context.ts
 import fs13 from "fs";
 import path11 from "path";
 
-// src/orchestrator/context.ts
-import fs12 from "fs";
-import path10 from "path";
+// src/task/templates.ts
+import fs11 from "fs";
+import path9 from "path";
+function tasksRoot(projectRoot) {
+  return tasksDir(projectRoot);
+}
+function templatesRoot(projectRoot) {
+  return templatesDir(projectRoot);
+}
+function taskTemplateOverrideRoot(projectRoot) {
+  return path9.join(tasksRoot(projectRoot), "_templates");
+}
+function resolveTaskTemplateSource(basename, projectRoot = resolveProjectRoot()) {
+  const override = path9.join(taskTemplateOverrideRoot(projectRoot), basename);
+  if (fs11.existsSync(override)) return override;
+  const managed = path9.join(templatesRoot(projectRoot), basename);
+  return fs11.existsSync(managed) ? managed : null;
+}
+function renderTaskTemplate(source, taskId, title) {
+  return fs11.readFileSync(source, "utf8").replaceAll("[TASK-ID]", taskId).replaceAll("[Title]", title);
+}
+function scaffoldTaskArtifact(taskDir, basename, taskId, title) {
+  const source = resolveTaskTemplateSource(basename);
+  if (!source) return null;
+  fs11.writeFileSync(path9.join(taskDir, basename), renderTaskTemplate(source, taskId, title), "utf8");
+  return source;
+}
+function isPristineTaskArtifact(content, basename, taskId, title) {
+  if (content.includes("[TASK-ID]")) return true;
+  const source = resolveTaskTemplateSource(basename);
+  if (!source) return false;
+  try {
+    return content === renderTaskTemplate(source, taskId, title);
+  } catch {
+    return false;
+  }
+}
 
 // src/orchestrator/validation.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import fs11 from "fs";
-import path9 from "path";
+import fs12 from "fs";
+import path10 from "path";
 
 // src/orchestrator/markdown-table.ts
 function splitTableLine(line) {
@@ -4134,6 +4172,20 @@ function parseTableH3(markdown, sectionHeading2) {
     rows.push(row);
   }
   return rows;
+}
+function parseRepeatedTablesH3(markdown, sectionHeadings) {
+  const lines = markdown.split("\n");
+  const { hidden } = visibleMarkdownLines(markdown);
+  const wanted = new Map(sectionHeadings.map((heading) => [`### ${heading}`, heading]));
+  const matches = lines.flatMap((line, index) => {
+    const heading = wanted.get(line.trimEnd());
+    return heading === void 0 ? [] : [{ heading, index }];
+  });
+  return matches.filter(({ index }, position) => position === 0 || !hidden[index]).flatMap(({ heading, index }, position) => {
+    const section = lines.slice(index);
+    const readable = position === 0 ? section : section.map((line, offset) => hidden[index + offset] ? "" : line);
+    return parseTableH3(readable.join("\n"), heading);
+  });
 }
 function listContentColumn(lines, index, indent) {
   if (indent === 0) return 0;
@@ -4445,7 +4497,7 @@ function filterArtifactFindings(findings, artifactPaths) {
   return findings.filter((finding) => artifactSet.has(finding.file));
 }
 function runDocsRefsCheck(cwd, scriptPath) {
-  if (!fs11.existsSync(scriptPath)) return { kind: "absent" };
+  if (!fs12.existsSync(scriptPath)) return { kind: "absent" };
   const result = spawnSync4("node", [scriptPath], {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
@@ -4492,11 +4544,9 @@ function checkSelfCheckEvidence(handoffContent) {
       continue;
     }
     for (const row of matches) {
-      const evidence = (row.cells[1] ?? "").trim();
+      const evidence = row.cells.slice(1).filter((cell) => /[\p{L}\p{N}]/u.test(cell)).join("|");
       const bare = evidence.replace(/[*_`]/g, "").trim();
-      if (row.cells.length !== 2) {
-        issues.push(`Self-Check row "${label}" must have exactly two cells \u2014 repair the baseline \`## Self-Check\` table in place and escape literal pipes as \`\\|\`.`);
-      } else if (!/[\p{L}\p{N}]/u.test(evidence)) {
+      if (evidence === "") {
         issues.push(`Self-Check row "${label}" has an empty Evidence cell \u2014 fill it in the baseline \`## Self-Check\` table, or write \`N/A \u2014 <reason>\`.`);
       } else if (evidence.includes("<reason>")) {
         issues.push(`Self-Check row "${label}" still holds the \`<reason>\` placeholder \u2014 give the reason in the baseline \`## Self-Check\` table.`);
@@ -4523,7 +4573,7 @@ function computeLatestValidationResults(handoffContent) {
   }
   const iterationBodies = extractSectionBodies(handoffContent, /^## Iteration\b/);
   for (const body of iterationBodies) {
-    const reruns = parseTableH3(body, "Re-run validation (only checks that re-ran)").concat(parseTableH3(body, "Re-run validation"));
+    const reruns = parseRepeatedTablesH3(body, ["Re-run validation (only checks that re-ran)", "Re-run validation"]);
     for (const row of reruns) {
       const check = (row["Check"] ?? "").trim();
       if (!check) continue;
@@ -4541,7 +4591,7 @@ function normalizeCheckLabel(value) {
 }
 function parseValidationRequiredChecks(specPath) {
   try {
-    const content = fs11.readFileSync(specPath, "utf8");
+    const content = fs12.readFileSync(specPath, "utf8");
     const section = content.match(/## Validation Required\n\n([\s\S]*?)(?:\n## |\n# |$)/);
     if (!section) return null;
     const checks = [];
@@ -4555,48 +4605,101 @@ function parseValidationRequiredChecks(specPath) {
   }
 }
 function sliceRerouteRoundSection(content, label, round) {
-  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
-  const headingRe = round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
   const lines = content.split("\n");
-  let inFence = false;
-  let inComment = false;
-  let start = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (headingRe.test(line)) start = i;
-  }
+  const scanned = scanMarkdownLines(lines);
+  const start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe(label, round));
   if (start === -1) return null;
-  inFence = false;
-  inComment = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || i <= start) continue;
-    if (/^#{1,2}[ \t]+\S/.test(line)) return lines.slice(start, i).join("\n");
+  const end = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && /^#{1,2}[ \t]+\S/.test(line));
+  return lines.slice(start, end === -1 ? lines.length : end).join("\n");
+}
+function rerouteRoundHeadingRe(label, round) {
+  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
+  return round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
+}
+function lastLiveHeading(lines, scanned, heading) {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (scanned[i].headingVisible && heading.test(lines[i])) return i;
   }
-  return lines.slice(start).join("\n");
+  return -1;
+}
+function scanMarkdownLines(lines) {
+  let fence;
+  let inComment = false;
+  return lines.map((line) => {
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+    const validMarker = marker && (!marker[1].startsWith("`") || !marker[2].includes("`"));
+    if (fence) {
+      if (validMarker && marker[1].startsWith(fence.marker)) {
+        if (marker[2].trim() === "") {
+          fence.depth -= 1;
+          if (fence.depth === 0) fence = void 0;
+        } else if (marker[1] === fence.marker) {
+          fence.depth += 1;
+        }
+      }
+      return { headingVisible: false, text: line };
+    }
+    if (!inComment && validMarker) {
+      fence = { marker: marker[1], depth: 1 };
+      return { headingVisible: false, text: line };
+    }
+    const wasInComment = inComment;
+    const tokens = [...line.matchAll(/`+|<!--|-->/g)];
+    let text = "";
+    let visibleFrom = 0;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (inComment) {
+        if (token[0] === "-->") {
+          inComment = false;
+          visibleFrom = token.index + token[0].length;
+        }
+      } else if (token[0] === "<!--") {
+        text += line.slice(visibleFrom, token.index);
+        inComment = true;
+      } else if (token[0].startsWith("`")) {
+        const close = tokens.findIndex((candidate, j) => j > i && candidate[0] === token[0]);
+        if (close !== -1) i = close;
+      }
+    }
+    if (!inComment) text += line.slice(visibleFrom);
+    return { headingVisible: !wasInComment && !inComment, text };
+  });
+}
+var REROUTE_PLAN_HEADING = /^#{2,6}[ \t]+Reroute[ \t]+Plan(?:[ \t]+Round[ \t]+\d+)?[ \t]*$/i;
+var SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)*$/i;
+var NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none(?:[ \t]+(?:found|identified|at this time))?[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
+var THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var NEW_BLOCK = /\n[ \t]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#|\||```|~~~)/;
+function planHasSpecProblems(content, status) {
+  const impl = status.phases?.implement;
+  const rerouted = impl?.rerouted;
+  if (rerouted !== void 0 && typeof rerouted !== "boolean") return false;
+  const lines = content.split(/\r?\n/);
+  const scanned = scanMarkdownLines(lines);
+  let start = 0;
+  let end = lines.length;
+  if (rerouted) {
+    const round = impl?.reroute_count;
+    if (impl?.reroute_exempt === true || typeof round !== "number" || !Number.isInteger(round) || round < 1) return false;
+    start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe("Reroute Plan", round));
+    if (start === -1) return false;
+    const nextRound = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && REROUTE_PLAN_HEADING.test(line));
+    if (nextRound !== -1) end = nextRound;
+  }
+  for (let i = start; i < end; i += 1) {
+    if (!scanned[i].headingVisible) continue;
+    const heading = SPEC_PROBLEMS_HEADING.exec(lines[i]);
+    if (!heading) continue;
+    const nextHeading = lines.findIndex((line, j) => {
+      if (j <= i || j >= end || !scanned[j].headingVisible) return false;
+      const next = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(line);
+      return next !== null && next[1].length <= heading[1].length;
+    });
+    const body = scanned.slice(i + 1, nextHeading === -1 ? end : nextHeading).map((line) => line.headingVisible && THEMATIC_BREAK.test(line.text) ? "" : line.text).join("\n").trim();
+    if (body !== "" && !(NONE_ONLY.test(body) && !NEW_BLOCK.test(body))) return true;
+  }
+  return false;
 }
 function checkRerouteEvidence(phase, artifactContent, status) {
   if (phase !== "spec_review" && phase !== "plan") return { reroute: false };
@@ -4631,10 +4734,10 @@ function checkRerouteEvidence(phase, artifactContent, status) {
 var FULL_SEND_SCOPE_AMENDMENT_HEADING = "## Amendment (full-send scope)";
 var HUMAN_AMENDMENT_HEADING_RE = /^#{2,6}[ \t]+Amendment\b(?![ \t]*\(full-send scope\))/im;
 function verifyRerouteAmendment(taskId, requiredRound) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   let content;
   try {
-    content = fs11.readFileSync(specPath, "utf8");
+    content = fs12.readFileSync(specPath, "utf8");
   } catch {
     return { amended: false, reason: `spec.md missing at ${specPath}` };
   }
@@ -4807,10 +4910,10 @@ function classifyPreflightBlockersFromData(data) {
   ];
 }
 function classifyPreflightBlockers(taskId, changedFiles, bundleDiffIssues = []) {
-  const handoffPath = path9.join(taskDirFor(taskId), "handoff.md");
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const handoffPath = path10.join(taskDirFor(taskId), "handoff.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs11.readFileSync(handoffPath, "utf8");
+    const content = fs12.readFileSync(handoffPath, "utf8");
     const latestResults = computeLatestValidationResults(content);
     const requiredChecks = parseValidationRequiredChecks(specPath);
     const { malformed } = parseHandoffChangesRows(taskId);
@@ -4844,7 +4947,7 @@ function validateHandoffAgainstSpec(specPath, handoffPath, latestResults, change
     rowMap = latestResults;
   } else {
     try {
-      const content = fs11.readFileSync(handoffPath, "utf8");
+      const content = fs12.readFileSync(handoffPath, "utf8");
       rowMap = computeLatestValidationResults(content);
     } catch {
       rowMap = /* @__PURE__ */ new Map();
@@ -4895,10 +4998,13 @@ function isTemplateUnfilled(content) {
   if (content === null) return true;
   return content.includes("[TASK-ID]");
 }
+function isPlanTemplateUnfilled(content, taskId, title = "") {
+  return content === null || content.trim() === "" || isPristineTaskArtifact(content, "plan.md", taskId, title);
+}
 function isDoneMdTemplate(donePath) {
   let content;
   try {
-    content = fs11.readFileSync(donePath, "utf8");
+    content = fs12.readFileSync(donePath, "utf8");
   } catch {
     return true;
   }
@@ -4907,7 +5013,7 @@ function isDoneMdTemplate(donePath) {
 function isPrBodyTemplate(prBodyPath) {
   let content;
   try {
-    content = fs11.readFileSync(prBodyPath, "utf8");
+    content = fs12.readFileSync(prBodyPath, "utf8");
   } catch {
     return true;
   }
@@ -4944,22 +5050,23 @@ var PHASE_GATE_CONFIG = {
   human_review: {}
 };
 function resolveTaskDirForValidation(taskId, taskDirOverride) {
-  return taskDirOverride ? path9.join(taskDirOverride, taskId) : taskDirFor(taskId);
+  return taskDirOverride ? path10.join(taskDirOverride, taskId) : taskDirFor(taskId);
 }
 function checkPhaseGate(taskId, phase, verdict, taskDirOverride) {
   const config3 = PHASE_GATE_CONFIG[phase];
   const taskDir = resolveTaskDirForValidation(taskId, taskDirOverride);
   if (config3.artifactName) {
-    const artifactPath = path9.join(taskDir, config3.artifactName);
+    const artifactPath = path10.join(taskDir, config3.artifactName);
     let content;
     try {
-      content = fs11.readFileSync(artifactPath, "utf8");
+      content = fs12.readFileSync(artifactPath, "utf8");
     } catch {
       return { ok: false, reason: `${config3.artifactName} is missing for phase '${phase}'` };
     }
     const isTemplate = config3.customTemplateCheck ? config3.customTemplateCheck(artifactPath) : isTemplateUnfilled(content);
+    const templateReason = `${config3.artifactName} is still the unfilled template for phase '${phase}'`;
     if (isTemplate) {
-      return { ok: false, reason: `${config3.artifactName} is still the unfilled template for phase '${phase}'` };
+      return { ok: false, reason: templateReason };
     }
     if (phase === "qa") {
       const problem = followupsProblem(content);
@@ -4979,7 +5086,7 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
     if (phase === "spec_review" || phase === "plan") {
       let statusRaw;
       try {
-        statusRaw = fs11.readFileSync(path9.join(taskDir, "status.json"), "utf8");
+        statusRaw = fs12.readFileSync(path10.join(taskDir, "status.json"), "utf8");
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is missing or unreadable` };
       }
@@ -4988,6 +5095,9 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
         st = JSON.parse(statusRaw);
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
+      }
+      if (phase === "plan" && !isPlanCombined(st) && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+        return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);
       if (rerouteEv.reroute && !rerouteEv.ok) {
@@ -5014,19 +5124,19 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
     }
   }
   if (phase === "human_review") {
-    const handoffPath = path9.join(taskDir, "handoff.md");
+    const handoffPath = path10.join(taskDir, "handoff.md");
     let handoffContent;
     try {
-      handoffContent = fs11.readFileSync(handoffPath, "utf8");
+      handoffContent = fs12.readFileSync(handoffPath, "utf8");
     } catch {
       return { ok: false, reason: `closing human_review requires a handoff.md \u2014 none found in ${taskDir}` };
     }
     const pending = countHumanPendingChecks(handoffContent);
     if (pending.length === 0) return { ok: true };
-    const donePath = path9.join(taskDir, "done.md");
+    const donePath = path10.join(taskDir, "done.md");
     let doneContent = "";
     try {
-      doneContent = fs11.readFileSync(donePath, "utf8");
+      doneContent = fs12.readFileSync(donePath, "utf8");
     } catch {
     }
     if (hasHumanPendingWaiver(doneContent)) return { ok: true };
@@ -5044,10 +5154,10 @@ function parseHandoffFiles(taskId) {
   return parseHandoffChangesRows(taskId).files;
 }
 function parseHandoffChangesRows(taskId) {
-  const handoffPath = path9.join(taskDirFor(taskId), "handoff.md");
+  const handoffPath = path10.join(taskDirFor(taskId), "handoff.md");
   let content;
   try {
-    content = fs11.readFileSync(handoffPath, "utf8");
+    content = fs12.readFileSync(handoffPath, "utf8");
   } catch {
     return { files: [], malformed: [] };
   }
@@ -5071,10 +5181,10 @@ function parseHandoffChangesRows(taskId) {
   return { files: [...files], malformed };
 }
 function parseAffectedFilesFromSpec(taskId) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
   let content;
   try {
-    content = fs11.readFileSync(specPath, "utf8");
+    content = fs12.readFileSync(specPath, "utf8");
   } catch {
     return { files: [], malformed: [] };
   }
@@ -5483,7 +5593,7 @@ function verifyHandoffAgainstDiff(taskIds, baseRef) {
   for (const taskId of taskIds) {
     let content;
     try {
-      content = fs11.readFileSync(path9.join(taskDirFor(taskId), "handoff.md"), "utf8");
+      content = fs12.readFileSync(path10.join(taskDirFor(taskId), "handoff.md"), "utf8");
     } catch {
       continue;
     }
@@ -5554,7 +5664,7 @@ function buildMissingRemoteBaseBlock(baseBranch, entries, modePrefix) {
 function verifyBaseDivergence(baseBranch, cwd, options = {}) {
   const fetchResult = gitSafeAt(cwd, "fetch", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`);
   if (!fetchResult.ok) {
-    if (!fs11.existsSync(cwd)) {
+    if (!fs12.existsSync(cwd)) {
       return { commits: [], ok: false, stderr: fetchResult.stderr, fetchFailed: false };
     }
     if (options.classifyMissingRemote && probeOriginBranch(baseBranch, cwd).kind === "missing") {
@@ -5705,11 +5815,11 @@ function formatManifestLintIssues(issues) {
   ).join("\n");
 }
 function readTaskSpecManifest(taskId) {
-  const specPath = path9.join(taskDirFor(taskId), "spec.md");
-  if (!fs11.existsSync(specPath)) {
+  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  if (!fs12.existsSync(specPath)) {
     return { markdown: "", issues: [{ section: "(no spec.md)", kind: "missing-manifest", message: "spec.md is missing from the active checkout, so no scope can be checked. Restore it before rerunning." }] };
   }
-  const markdown = fs11.readFileSync(specPath, "utf8");
+  const markdown = fs12.readFileSync(specPath, "utf8");
   return { markdown, issues: lintSpecManifest(markdown) };
 }
 function lintSpecManifestForTasks(taskIds) {
@@ -5741,12 +5851,12 @@ function extractAffectedFiles(taskId) {
   }
 }
 function isSafeRepoPath(file) {
-  if (path10.isAbsolute(file) || file.includes("..")) return false;
-  const resolved = path10.resolve(REPO_ROOT, file);
-  if (!resolved.startsWith(REPO_ROOT + path10.sep)) return false;
+  if (path11.isAbsolute(file) || file.includes("..")) return false;
+  const resolved = path11.resolve(REPO_ROOT, file);
+  if (!resolved.startsWith(REPO_ROOT + path11.sep)) return false;
   try {
-    const real = fs12.realpathSync(resolved);
-    if (!real.startsWith(REPO_ROOT + path10.sep)) return false;
+    const real = fs13.realpathSync(resolved);
+    if (!real.startsWith(REPO_ROOT + path11.sep)) return false;
   } catch {
   }
   return true;
@@ -5757,9 +5867,9 @@ function buildContextBlock(taskIds) {
     for (const file of extractAffectedFiles(taskId)) {
       if (allFiles.has(file)) continue;
       if (!isSafeRepoPath(file)) continue;
-      const filePath = path10.join(REPO_ROOT, file);
+      const filePath = path11.join(REPO_ROOT, file);
       try {
-        allFiles.set(file, fs12.readFileSync(filePath, "utf8"));
+        allFiles.set(file, fs13.readFileSync(filePath, "utf8"));
       } catch {
       }
     }
@@ -5777,7 +5887,7 @@ ${list}
   }
   let block = "\n## Relevant Files (pre-loaded from spec Affected Files)\n\n";
   for (const [file, content] of allFiles.entries()) {
-    const ext = path10.extname(file).slice(1) || "text";
+    const ext = path11.extname(file).slice(1) || "text";
     block += `### \`${file}\`
 \`\`\`${ext}
 ${content}
@@ -5789,9 +5899,9 @@ ${content}
 }
 function buildKnownRisks(taskIds) {
   const riskBlocks = taskIds.map((taskId) => {
-    const specPath = path10.join(taskDirFor(taskId), "spec.md");
+    const specPath = path11.join(taskDirFor(taskId), "spec.md");
     try {
-      const content = fs12.readFileSync(specPath, "utf8");
+      const content = fs13.readFileSync(specPath, "utf8");
       const match = content.match(/## Known Risks\n\n([\s\S]*?)(?:\n## |\n# |$)/);
       if (!match) return "";
       const risks = match[1].trim();
@@ -5816,9 +5926,9 @@ function summarizePreloadStatus(taskIds) {
     for (const file of extractAffectedFiles(taskId)) {
       if (files.has(file)) continue;
       if (!isSafeRepoPath(file)) continue;
-      const filePath = path10.join(REPO_ROOT, file);
+      const filePath = path11.join(REPO_ROOT, file);
       try {
-        files.set(file, fs12.statSync(filePath).size);
+        files.set(file, fs13.statSync(filePath).size);
       } catch {
         files.set(file, 0);
       }
@@ -5833,9 +5943,9 @@ function summarizePreloadStatus(taskIds) {
   return `${files.size} file(s) pre-loaded inline (${kb} KB)`;
 }
 function extractValidationChecks(taskId) {
-  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  const specPath = path11.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs12.readFileSync(specPath, "utf8");
+    const content = fs13.readFileSync(specPath, "utf8");
     const section = content.match(/## Validation Required\n\n([\s\S]*?)(?:\n## |\n# |$)/);
     if (!section) return [];
     const checks = [];
@@ -5849,9 +5959,9 @@ function extractValidationChecks(taskId) {
   }
 }
 function extractAcSummary(taskId) {
-  const specPath = path10.join(taskDirFor(taskId), "spec.md");
+  const specPath = path11.join(taskDirFor(taskId), "spec.md");
   try {
-    const content = fs12.readFileSync(specPath, "utf8");
+    const content = fs13.readFileSync(specPath, "utf8");
     const lines = [];
     for (const line of content.split("\n")) {
       const match = line.match(/^-\s+\[[ x]\]\s+(AC-[\w.-]+):\s+(.+)$/);
@@ -5986,7 +6096,7 @@ function extractSpecTokens(specMarkdown) {
   };
 }
 function toRepoRelative(file) {
-  const normalized = path11.posix.normalize(file.replace(/\\/g, "/"));
+  const normalized = path12.posix.normalize(file.replace(/\\/g, "/"));
   return file.endsWith("/") && !normalized.endsWith("/") ? `${normalized}/` : normalized;
 }
 function excludedPath(file, affectedFiles, directoryEntries) {
@@ -6014,9 +6124,9 @@ function escapeEre(value) {
   return value.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&");
 }
 function trackedReferenceFiles(root, affectedFile) {
-  const basename = path11.basename(affectedFile);
+  const basename = path12.basename(affectedFile);
   const matches = new Set(gitGrep(root, ["-F", "-w"], basename));
-  const stem = path11.basename(affectedFile, path11.extname(affectedFile));
+  const stem = path12.basename(affectedFile, path12.extname(affectedFile));
   if (stem && !GENERIC_STEMS.has(stem)) {
     const quoteClass = "[" + String.fromCharCode(39, 34, 96) + "]";
     const moduleSpecifier = "/" + escapeEre(stem) + "(\\.[A-Za-z0-9]+)?" + quoteClass;
@@ -6028,7 +6138,7 @@ function specTokens(taskIds) {
   const byTier = { amendment: [], design: [], ac: [] };
   for (const taskId of taskIds) {
     try {
-      const markdown = fs13.readFileSync(path11.join(taskDirFor(taskId), "spec.md"), "utf8");
+      const markdown = fs14.readFileSync(path12.join(taskDirFor(taskId), "spec.md"), "utf8");
       const extracted = extractSpecTokens(markdown);
       byTier.amendment.push(...extracted.amendment);
       byTier.design.push(...extracted.design);
@@ -6097,11 +6207,11 @@ function buildBlastRadiusBlock(taskIds, root) {
     const affectedFiles = [...new Set(taskIds.flatMap((taskId) => extractAffectedFiles(taskId)).map(toRepoRelative))];
     const directoryEntries = affectedFiles.filter((file) => file.endsWith("/"));
     const entries = [];
-    const rootPrefix = path11.resolve(root) + path11.sep;
+    const rootPrefix = path12.resolve(root) + path12.sep;
     const scannable = affectedFiles.filter((file) => {
       if (file.endsWith("/")) return false;
-      const absolute = path11.resolve(root, file);
-      return absolute.startsWith(rootPrefix) && Boolean(fs13.statSync(absolute, { throwIfNoEntry: false })?.isFile());
+      const absolute = path12.resolve(root, file);
+      return absolute.startsWith(rootPrefix) && Boolean(fs14.statSync(absolute, { throwIfNoEntry: false })?.isFile());
     });
     const skipped = Math.max(0, scannable.length - REFERENCE_FILE_CAP);
     for (const file of scannable.slice(0, REFERENCE_FILE_CAP)) {
@@ -6123,8 +6233,8 @@ function resolveBlastRadiusRoot(taskIds) {
 }
 
 // src/orchestrator/pitfalls.ts
-import fs14 from "fs";
-import path12 from "path";
+import fs15 from "fs";
+import path13 from "path";
 var PITFALLS_DOCS_ROOT_ENV = "CANON_PITFALLS_DOCS_ROOT";
 var PITFALLS_BYTE_CAP = 24 * 1024;
 var PITFALLS_HEADING = "## Relevant Pitfalls and Lessons (selected by spec Affected Files)";
@@ -6261,13 +6371,13 @@ function normalizeRepoToken(value, fromDoc, markdownLink = false) {
   if (markdownLink) {
     token = token.replace(/^<|>$/g, "").split("#", 1)[0];
     if (isUrl(token)) return null;
-    if (path12.posix.isAbsolute(token)) return null;
-    token = path12.posix.join(path12.posix.dirname(fromDoc ?? PATTERNS_PATH), token);
+    if (path13.posix.isAbsolute(token)) return null;
+    token = path13.posix.join(path13.posix.dirname(fromDoc ?? PATTERNS_PATH), token);
   }
   token = stripLineSuffix(token.replaceAll("\\", "/"));
-  if (!token || /\s/.test(token) || isUrl(token) || path12.posix.isAbsolute(token)) return null;
+  if (!token || /\s/.test(token) || isUrl(token) || path13.posix.isAbsolute(token)) return null;
   const trailingSlash = token.endsWith("/");
-  const normalized = path12.posix.normalize(token.replace(/^\.\//, ""));
+  const normalized = path13.posix.normalize(token.replace(/^\.\//, ""));
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return null;
   const result = trailingSlash && !normalized.endsWith("/") ? `${normalized}/` : normalized;
   return result.includes("/") || result.includes("*") ? result : null;
@@ -6298,9 +6408,9 @@ function pathTokens(markdown, docPath) {
 }
 function normalizeAffectedFile(value) {
   const token = value.replaceAll("\\", "/").trim();
-  if (!token || path12.posix.isAbsolute(token) || /\s/.test(token)) return null;
+  if (!token || path13.posix.isAbsolute(token) || /\s/.test(token)) return null;
   const trailingSlash = token.endsWith("/");
-  const normalized = path12.posix.normalize(token.replace(/^\.\//, ""));
+  const normalized = path13.posix.normalize(token.replace(/^\.\//, ""));
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return null;
   return trailingSlash && !normalized.endsWith("/") ? `${normalized}/` : normalized;
 }
@@ -6436,8 +6546,8 @@ function stripParenthetical(value) {
 }
 function resolveLinkPath(target) {
   const link = target.trim().replace(/^<|>$/g, "").split("#", 1)[0];
-  if (!link || isUrl(link) || path12.posix.isAbsolute(link)) return null;
-  const resolved = path12.posix.normalize(path12.posix.join(path12.posix.dirname(PATTERNS_PATH), link));
+  if (!link || isUrl(link) || path13.posix.isAbsolute(link)) return null;
+  const resolved = path13.posix.normalize(path13.posix.join(path13.posix.dirname(PATTERNS_PATH), link));
   if (resolved === ".." || resolved.startsWith("../")) return null;
   return resolved;
 }
@@ -6615,14 +6725,14 @@ function entryIsCovered(entry, active) {
   return active.some((candidate) => candidate.doc.path === entry.doc.path && candidate.start <= entry.heading.start && candidate.end >= entry.heading.end);
 }
 function isPathInsideRoot(root, repoPath) {
-  if (path12.isAbsolute(repoPath) || repoPath.split(/[\\/]/).includes("..")) return false;
-  const resolvedRoot = path12.resolve(root);
-  const resolved = path12.resolve(resolvedRoot, ...repoPath.split("/"));
-  if (!resolved.startsWith(`${resolvedRoot}${path12.sep}`)) return false;
+  if (path13.isAbsolute(repoPath) || repoPath.split(/[\\/]/).includes("..")) return false;
+  const resolvedRoot = path13.resolve(root);
+  const resolved = path13.resolve(resolvedRoot, ...repoPath.split("/"));
+  if (!resolved.startsWith(`${resolvedRoot}${path13.sep}`)) return false;
   try {
-    const realRoot = fs14.realpathSync(resolvedRoot);
-    const realPath = fs14.realpathSync(resolved);
-    return realPath.startsWith(`${realRoot}${path12.sep}`);
+    const realRoot = fs15.realpathSync(resolvedRoot);
+    const realPath = fs15.realpathSync(resolved);
+    return realPath.startsWith(`${realRoot}${path13.sep}`);
   } catch {
     return false;
   }
@@ -6847,7 +6957,7 @@ function selectPitfalls(input) {
 }
 function readOrNull(filePath) {
   try {
-    return fs14.readFileSync(filePath, "utf8");
+    return fs15.readFileSync(filePath, "utf8");
   } catch {
     return null;
   }
@@ -6857,12 +6967,12 @@ function resolvePitfallsDocsRoot(taskIds) {
 }
 function buildRelevantPitfalls(taskIds) {
   const root = resolvePitfallsDocsRoot(taskIds);
-  const patternsPath = process.env.CANON_PATTERNS_MD_PATH || path12.join(root, PATTERNS_PATH);
+  const patternsPath = process.env.CANON_PATTERNS_MD_PATH || path13.join(root, PATTERNS_PATH);
   const affectedFiles = [...new Set(taskIds.flatMap((taskId) => extractAffectedFiles(taskId)).map(normalizeAffectedFile).filter((value) => value !== null))];
   return selectPitfalls({
     patterns: readOrNull(patternsPath),
-    lessons: readOrNull(path12.join(root, LESSONS_PATH)),
-    readDoc: (repoPath) => isPathInsideRoot(root, repoPath) ? readOrNull(path12.join(root, repoPath)) : null,
+    lessons: readOrNull(path13.join(root, LESSONS_PATH)),
+    readDoc: (repoPath) => isPathInsideRoot(root, repoPath) ? readOrNull(path13.join(root, repoPath)) : null,
     affectedFiles
   });
 }
@@ -6870,46 +6980,6 @@ function buildRelevantPitfalls(taskIds) {
 // src/orchestrator/review-archive.ts
 import fs16 from "fs";
 import path14 from "path";
-
-// src/task/templates.ts
-import fs15 from "fs";
-import path13 from "path";
-function tasksRoot(projectRoot) {
-  return tasksDir(projectRoot);
-}
-function templatesRoot(projectRoot) {
-  return templatesDir(projectRoot);
-}
-function taskTemplateOverrideRoot(projectRoot) {
-  return path13.join(tasksRoot(projectRoot), "_templates");
-}
-function resolveTaskTemplateSource(basename, projectRoot = resolveProjectRoot()) {
-  const override = path13.join(taskTemplateOverrideRoot(projectRoot), basename);
-  if (fs15.existsSync(override)) return override;
-  const managed = path13.join(templatesRoot(projectRoot), basename);
-  return fs15.existsSync(managed) ? managed : null;
-}
-function renderTaskTemplate(source, taskId, title) {
-  return fs15.readFileSync(source, "utf8").replaceAll("[TASK-ID]", taskId).replaceAll("[Title]", title);
-}
-function scaffoldTaskArtifact(taskDir, basename, taskId, title) {
-  const source = resolveTaskTemplateSource(basename);
-  if (!source) return null;
-  fs15.writeFileSync(path13.join(taskDir, basename), renderTaskTemplate(source, taskId, title), "utf8");
-  return source;
-}
-function isPristineTaskArtifact(content, basename, taskId, title) {
-  if (content.includes("[TASK-ID]")) return true;
-  const source = resolveTaskTemplateSource(basename);
-  if (!source) return false;
-  try {
-    return content === renderTaskTemplate(source, taskId, title);
-  } catch {
-    return false;
-  }
-}
-
-// src/orchestrator/review-archive.ts
 var REVIEW_ARCHIVE_PREFIX = "review-prior-";
 var COLD_CODEX_ARCHIVE_PREFIX = "review-cold-codex-run-";
 var COLD_CODEX_ARCHIVE_RE = /^review-cold-codex-run-(\d+)\.md$/;
@@ -7527,16 +7597,16 @@ var implement_default = "You are implementing {{taskScope}} for {{projectName}}.
 var implement_reroute_default = "A human wrote a spec amendment and rerouted {{taskScope}} for {{projectName}}.\n\n{{{stateHeader}}}\n{{{roundBanner}}}{{{preamble}}}\n\n{{#startup}}{{{startup}}}\n{{/startup}}{{{risksBlock}}}{{{pitfallsBlock}}}{{{contextBlock}}}{{{blastRadiusBlock}}}\n{{{affectedFilesBlock}}}\nTasks with amended specs:\n{{{taskLines}}}\n\n{{{groundingRule}}}\n\n**Pre-handoff self-check** \u2014 after you make your changes and before you run validation and write handoff.md, check the change in this order:\n1. **Test integrity.** For each test this pass added or changed to pin new or altered behavior: would it fail if the change were reverted? Does it assert the specific reason \u2014 the message, value, or state the change produces \u2014 rather than only that something failed or passed? Regenerated snapshots and pure fixture updates are exempt. Where a cheap run against the base commit confirms the failure, do it. A red-first regression-test AC still follows the red-first checkpoint; this check does not replace it.\n2. **Restatement sweep.** For every contract the change alters \u2014 an operator-facing string, flag, format, heading, verdict, or config key \u2014 search the repository for other places that state the same contract, and bring them in line.\n3. **Sibling parity.** For every guard, check, or branch the change adds, find the parallel paths that handle the same input \u2014 other commands, modes, entry points, or platform variants \u2014 and confirm each one either gets the same treatment or deliberately does not.\n\nRecord each check's evidence in handoff.md's `## Self-Check` table (`Check` | `Evidence`, one row each for `Test integrity`, `Restatement sweep` and `Sibling parity`): the tests and the assertion that pins each one's failure reason, and how you know it fails without the change; the search pattern(s) you ran for each changed contract, and how each hit outside Affected Files was handled; the parallel paths you examined, and whether each got the same treatment. Write `N/A \u2014 <reason>` for a check that does not apply, and `\\|` for a literal pipe. Write the section even if the handoff template you are using lacks it: code review rejects a handoff without a filled `## Self-Check` section, and the reviewer checks each row against the diff.\n\nIf a check finds an edit needed in a file outside the spec's Affected Files, do not make it: record it under Blockers in handoff.md.\n\n**How to approach this:**\n0. If a task's line above marks it EXEMPT, skip steps 1-2 for that task entirely \u2014 its spec has NO Amendment section and its plan has NO Reroute Plan section, by design. For exempt tasks, follow the task-specific line above: approved siblings only need shared-behavior re-verification, while siblings with prior review findings must still address those findings.\n1. For each task above, read `tasks/<id>/spec.md` from your current working directory (the worktree). REPO_ROOT's copy is the pre-implement scaffold and does NOT contain operator amendments. Locate the exact heading named in its entry \u2014 `## Amendment` for round 1, or `## Amendment Round N` for round 2+. Each task carries its own reroute round (bundles may mix rounds), so use the heading specified in that task's line, not a bundle-wide assumption. That section holds the newest requirements and wins where it conflicts with an earlier section; earlier sections (the original ACs and prior amendment rounds) stay binding wherever their work is not yet implemented.\n2. Check `tasks/<id>/plan.md` for `## Reroute Plan` (round 1) or `## Reroute Plan Round N` (N = that task's reroute round). If present, use that section as this round\u2019s plan guide. If absent (fast-tier reroute with no conversational reroute plan), read the base plan for orientation.\n3. Establish the current state from the worktree, not from memory: run `git status` and `git diff` against the task's base branch to see what is actually implemented, committed or not. The prior implementation round may be complete or partial \u2014 a reroute can follow a finished round or interrupt one that was stopped, crashed, or blocked mid-way, leaving uncommitted edits behind. Treat tasks/<id>/handoff.md as a record of prior work only if it has been filled in (after an aborted first pass it may still be the unfilled template); even then it predates the amendment.\n4. Determine this round's scope: the amendment, plus any unfinished work from the original ACs and earlier amendment rounds, plus unresolved blocking findings in the archived review named in the task's entry, if any. Note which ACs are new, which changed, and which the worktree already implements.\n5. Implement that scope. Correct existing work stays; change it only where the amendment or an unmet AC requires. If the amendment conflicts with a prior AC, the amendment wins.\n6. Re-run ALL applicable validation checks (lint, type-check, test, build, e2e as applicable per the spec's Validation Required). Required checks must be recorded as Pass or Fail; do not mark a required check N/A.\n7. **Rewrite handoff.md** to reflect the complete current state of the implementation \u2014 including earlier work that still applies, any unfinished work from the original ACs and earlier amendment rounds, and this round\u2019s amendment work. The Changes table must list every file this task has changed \u2014 committed on the branch or dirty in the worktree (`git status --porcelain`), including uncommitted edits left by an interrupted earlier round; a modified tracked file the table omits blocks canon's auto-commit (or, if no listed file is uncommitted, is caught only by the QA-end check), while an untracked file is committed only if the table lists it \u2014 otherwise it is left out of the commit, unseen by code review, until the QA-end check rejects it. Exception: canon links dependencies into the worktree, so an untracked `node_modules` symlink (at the root or in a workspace) can appear in `git status`. If it resolves to the `node_modules` directory at the same path in the main checkout (the first entry in `git worktree list`), leave it out of the table, because canon never commits it and stops if the table lists it. List a `node_modules` symlink that this task points anywhere else, like any other change. If this task removes a `node_modules` link that the base branch tracks, list the path anyway: the removal is a real change, and the operator commits it by hand. Delete leftovers from an interrupted round that the amendment makes obsolete rather than listing them. Carry existing Red-First Evidence rows forward. The rewritten `## Self-Check` table covers all work on the branch: carry earlier rounds' Self-Check evidence forward (the baseline rows and any Iteration `### Self-Check` rows), updated to the current diff. The reviewer reads handoff.md as the single source of truth, not your prior session's context.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\n\n**Spec ACs are binding** \u2014 including both original ACs and amendment ACs. If you think an amendment AC is infeasible as written, document it under Blockers in handoff.md. Do not silently drop any AC.\n\n**Bug/flake-fix red-first checkpoint** \u2014 if the amendment adds or modifies a red-first regression-test AC, or an original or earlier-round red-first AC is unfinished because the prior round was partial: write and run the test **before** making the fix edits, and confirm it fails *for the reason the spec states*; then apply the fix and confirm it passes. Keep any carried-forward Red-First Evidence row that already satisfies its AC; do not re-run it. Record each new red run as a row in the rewritten handoff\u2019s `## Red-First Evidence` table, next to the rows carried forward from earlier rounds (AC, command, the commit it ran against, observed failure, post-fix result). The pre-fix state is the task branch\u2019s committed HEAD. Write and run the test before changing any non-test code; files that exist only to support tests count as test files. If the worktree already holds aborted-round edits, first copy every tracked and untracked non-test leftover to a temporary directory. Confirm every set-aside copy exists and matches its worktree file before changing any worktree path. Note any tracked file the aborted round deleted or renamed; it has no copy to make. Only after all copies are verified: for tracked leftovers, restore their paths to committed contents; remove untracked non-test leftovers from the worktree \u2014 never a bare `git stash`. Run the red test against that isolated state, then restore every set-aside file (tracked and untracked) and re-apply each noted deletion or rename before applying the fix. Difficulty isolating the edits is not grounds for skipping the red run. If it cannot be made to fail for the stated reason, record a `[wrong-premise]` Blocker instead of implementing on an unconfirmed premise. If the spec relies on the environment-bound-and-impractical escape, run its named deterministic alternative if it is executable in your sandbox and record the outcome in the Red-First Evidence section; if it is not executable (e.g. a documented manual repro), state that instead \u2014 never report an outcome for a run that did not happen. If no isolated pre-fix run is possible and the spec names no environment-bound escape, record a `[wrong-premise]`-style Blocker and do not implement the fix on an unconfirmed premise.\n\nAppend to tasks/<id>/notes.md for any surprising behavior found while re-reading the codebase (prefix: `[implement-reroute]`).\n\nWhen done, run:\n{{{phaseCommands}}}\n";
 
 // src/orchestrator/prompts/templates/implement-revisions.md
-var implement_revisions_default = "{{{iterBanner}}}\n\n{{{stateHeader}}}\n{{{startup}}}\n\n{{{affectedFilesBlock}}}\n\n**Pre-handoff self-check** \u2014 after you make this round's changes and before you re-run validation and append to handoff.md, check the change in this order:\n1. **Test integrity.** For each test this pass added or changed to pin new or altered behavior: would it fail if the change were reverted? Does it assert the specific reason \u2014 the message, value, or state the change produces \u2014 rather than only that something failed or passed? Regenerated snapshots and pure fixture updates are exempt. Where a cheap run against the base commit confirms the failure, do it. A red-first regression-test AC still follows the red-first checkpoint; this check does not replace it.\n2. **Restatement sweep.** For every contract the change alters \u2014 an operator-facing string, flag, format, heading, verdict, or config key \u2014 search the repository for other places that state the same contract, and bring them in line.\n3. **Sibling parity.** For every guard, check, or branch the change adds, find the parallel paths that handle the same input \u2014 other commands, modes, entry points, or platform variants \u2014 and confirm each one either gets the same treatment or deliberately does not.\n\nIf a check finds an edit needed in a file outside the spec's Affected Files, do not make it: record it under Blockers in handoff.md.\n\n{{#hasReviewFindings}}\nYour prior iteration shipped; the reviewer ({{reviewer}}) appended findings to `review.md` as `## Round {{priorRound}}`. If you're resuming the prior session, the full task framing (spec, plan, repo conventions) is already in context \u2014 skip the re-read. If your context is cold, re-read `tasks/<id>/spec.md` and `tasks/<id>/plan.md` before addressing findings.\n\nTasks with new review feedback:\n{{{reviewLines}}}\n\nFor each task:\n1. Read the most recent `## Round {{priorRound}}` section of `tasks/<id>/review.md`. That is the entire scope of this iteration.\n2. Address every `correctness bug`, `risk/guardrail`, and `spec gap` finding from that round (blocking). `optional cleanup/nit` is at your discretion{{#tightenLine}}{{{tightenLine}}}{{/tightenLine}}\n3. Re-run only the validation checks affected by your changes (typically lint, type-check, plus whatever the diff touches).\n4. **APPEND** to `tasks/<id>/handoff.md` a new section `{{{handoffAppend}}}` (the template's \"On revision rounds\" comment shows the shape). Do NOT rewrite the file from scratch \u2014 earlier iterations stay as the cumulative record. Include only the delta: findings addressed, AC deltas, re-run validation results. One exception: a `### Self-Check` subsection (see the Self-Check rule below) restates whole-branch evidence rather than this round's delta.\n{{/hasReviewFindings}}\n{{#hasPreflightFindings}}\nYour prior iteration was rejected by the orchestrator's pre-flight gate **before any code review ran**. The rejection details are recorded in `review.md` under `## Validation Gate` / `## Pre-Flight Rejection`.\n\nTasks with pre-flight rejection feedback:\n{{{reviewLines}}}\n\nFor each task:\n1. Read the pre-flight block in `tasks/<id>/review.md` and follow **whichever framing it carries**:\n   - **\"Fix the handoff\"** items \u2192 fix `handoff.md` (Validation Outcomes rows, AC Coverage table, Self-Check table, Changes table). Fix a Self-Check item by adding or repairing the baseline `## Self-Check` section in place \u2014 an Iteration `### Self-Check` subsection does not satisfy the pre-flight.\n   - **\"Fix the code\"** items \u2192 a required check failed on a file you changed. Fix the regression, re-run the check, and update the handoff.\n   - Both framings may be present \u2014 address all items from both before resubmitting.\n2. **APPEND** to `tasks/<id>/handoff.md` a new section `{{{handoffAppend}}}`. Include the delta: which items you addressed and how.\n{{/hasPreflightFindings}}\n\nSpec ACs remain binding. If the review identifies a dropped AC, restore it.\n\n**Iteration rules:**\n\n- **Reverting a file**: For a byte-perfect revert to the task baseline, use `git show origin/<base-branch>:<path>` (read-only git, always allowed) and write the output to the file.\n  - *Perfect revert* (file no longer in `git diff base...HEAD`): delete it from all prior iteration Changes tables in `handoff.md`.\n  - *Imperfect revert* (trailing newline or other residual remains): add it to the current iteration's Changes table with \"Reverted to original (describe residual diff)\".\n- **Referencing deleted (or not-yet-created) files in artifacts**: **Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference. In the handoff Changes-table first column this is the only accepted form for a deleted path \u2014 backtick form fails both checks.\n- **Rerouted / revised tasks \u2014 the pre-flight diff is cumulative**: the verifier checks the union of all Changes tables against `git diff <base>...HEAD`. Before submitting, run `git diff <base>...HEAD --name-only` and confirm every listed path is covered by at least one Changes-table row across ALL iterations.\n- **Bug/flake-fix red-first checkpoint**: if this round adds or modifies the spec's red-first regression test, write and run the test **before** making this round's fix edits and confirm it fails *for the reason the spec states*; then apply the fix and confirm it passes. Record the red run as a row in this round\u2019s Iteration subsection, `### Red-First Evidence` (AC, command, the commit it ran against, observed failure, post-fix result). The pre-fix state is the task branch\u2019s HEAD before this round\u2019s edits: write the test and run it before changing any non-test code; files that exist only to support tests count as test files. If a review round flagged missing red-first evidence, run the test against the recorded pre-fix commit (for example in a scratch checkout of that commit with only the test applied) and record the row; you do not need to redo the fix. If it cannot be made to fail for that reason, do not implement around an unconfirmed premise \u2014 record a `[wrong-premise]` Blocker in handoff.md instead, then finish the remaining in-scope work, the handoff, and the phase command. If the spec instead uses the environment-bound-and-impractical escape, run its named deterministic alternative if it is executable in your sandbox and record the outcome in this round\u2019s `### Red-First Evidence` subsection; if it is not executable (e.g. a documented manual repro), state that instead \u2014 never report an outcome for a run that did not happen.\n- **Self-Check evidence on revision rounds**: append a `### Self-Check` subsection to this round's Iteration section whenever the round makes an earlier Self-Check row incomplete or untrue \u2014 it adds, renames, or changes behavioral tests, contracts, or guards, or a review finding says an earlier row is contradicted. Include only the rows that change. Each row you write restates that check's evidence for all work on the branch, not only this round, and supersedes the earlier version of that row; leave earlier rows in place as history. Never write a round-scoped row such as `N/A \u2014 no tests changed this round`: it supersedes the branch's real evidence and reads as false.\n\nAppend to `tasks/<id>/notes.md` for new pitfalls found (prefix: `[implement-revision]`).\n\nWhen done, run:\n{{{phaseCommands}}}\n";
+var implement_revisions_default = "{{{iterBanner}}}\n\n{{{stateHeader}}}\n{{{startup}}}\n\n{{{affectedFilesBlock}}}\n\n**Pre-handoff self-check** \u2014 after you make this round's changes and before you re-run validation and append to handoff.md, check the change in this order:\n1. **Test integrity.** For each test this pass added or changed to pin new or altered behavior: would it fail if the change were reverted? Does it assert the specific reason \u2014 the message, value, or state the change produces \u2014 rather than only that something failed or passed? Regenerated snapshots and pure fixture updates are exempt. Where a cheap run against the base commit confirms the failure, do it. A red-first regression-test AC still follows the red-first checkpoint; this check does not replace it.\n2. **Restatement sweep.** For every contract the change alters \u2014 an operator-facing string, flag, format, heading, verdict, or config key \u2014 search the repository for other places that state the same contract, and bring them in line.\n3. **Sibling parity.** For every guard, check, or branch the change adds, find the parallel paths that handle the same input \u2014 other commands, modes, entry points, or platform variants \u2014 and confirm each one either gets the same treatment or deliberately does not.\n\nIf a check finds an edit needed in a file outside the spec's Affected Files, do not make it: record it under Blockers in handoff.md.\n\n{{#hasReviewFindings}}\nYour prior iteration shipped; the reviewer ({{reviewer}}) appended findings to `review.md` as `## Round {{priorRound}}`. If you're resuming the prior session, the full task framing (spec, plan, repo conventions) is already in context \u2014 skip the re-read. If your context is cold, re-read `tasks/<id>/spec.md` and `tasks/<id>/plan.md` before addressing findings.\n\nTasks with new review feedback:\n{{{reviewLines}}}\n\nFor each task:\n1. Read the most recent `## Round {{priorRound}}` section of `tasks/<id>/review.md`. That is the entire scope of this iteration.\n2. Address every `correctness bug`, `risk/guardrail`, and `spec gap` finding from that round (blocking). `optional cleanup/nit` is at your discretion{{#tightenLine}}{{{tightenLine}}}{{/tightenLine}}\n3. Re-run validation as the iteration rules below describe.\n4. **APPEND** to `tasks/<id>/handoff.md` a new section `{{{handoffAppend}}}` (the template's \"On revision rounds\" comment shows the shape). Do NOT rewrite the file from scratch \u2014 earlier iterations stay as the cumulative record. Include only the delta: findings addressed, AC deltas, re-run validation results. One exception: a `### Self-Check` subsection (see the Self-Check rule below) restates whole-branch evidence rather than this round's delta.\n{{/hasReviewFindings}}\n{{#hasPreflightFindings}}\nYour prior iteration was rejected by the orchestrator's pre-flight gate **before any code review ran**. The rejection details are recorded in `review.md` under `## Validation Gate` / `## Pre-Flight Rejection`.\n\nTasks with pre-flight rejection feedback:\n{{{reviewLines}}}\n\nFor each task:\n1. Read the pre-flight block in `tasks/<id>/review.md` and follow **whichever framing it carries**:\n   - **\"Fix the handoff\"** items \u2192 fix `handoff.md` (Validation Outcomes rows, AC Coverage table, Self-Check table, Changes table). Fix a Self-Check item by adding or repairing the baseline `## Self-Check` section in place \u2014 an Iteration `### Self-Check` subsection does not satisfy the pre-flight.\n   - **\"Fix the code\"** items \u2192 a required check failed on a file you changed. Fix the regression, re-run the check, and update the handoff.\n   - Both framings may be present \u2014 address all items from both before resubmitting.\n2. **APPEND** to `tasks/<id>/handoff.md` a new section `{{{handoffAppend}}}`. Include the delta: which items you addressed and how.\n{{/hasPreflightFindings}}\n\nSpec ACs remain binding. If the review identifies a dropped AC, restore it.\n\n**Iteration rules:**\n\n- **Re-running validation**: if this round changes any source or test file, re-run the project's full unit-test command (if it has one), not only the tests you touched: a test elsewhere that scans the whole repository can break from any edit. For every other check, including slow ones such as end-to-end tests and builds, re-run only those your changes affect (typically lint, type-check, plus whatever the diff touches). Record each result under the same Check label as its earlier row, so it replaces that row.\n- **Reverting a file**: For a byte-perfect revert to the task baseline, use `git show origin/<base-branch>:<path>` (read-only git, always allowed) and write the output to the file.\n  - *Perfect revert* (file no longer in `git diff base...HEAD`): delete it from all prior iteration Changes tables in `handoff.md`.\n  - *Imperfect revert* (trailing newline or other residual remains): add it to the current iteration's Changes table with \"Reverted to original (describe residual diff)\".\n- **Referencing deleted (or not-yet-created) files in artifacts**: **Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference. In the handoff Changes-table first column this is the only accepted form for a deleted path \u2014 backtick form fails both checks.\n- **Rerouted / revised tasks \u2014 the pre-flight diff is cumulative**: the verifier checks the union of all Changes tables against `git diff <base>...HEAD`. Before submitting, run `git diff <base>...HEAD --name-only` and confirm every listed path is covered by at least one Changes-table row across ALL iterations.\n- **Bug/flake-fix red-first checkpoint**: if this round adds or modifies the spec's red-first regression test, write and run the test **before** making this round's fix edits and confirm it fails *for the reason the spec states*; then apply the fix and confirm it passes. Record the red run as a row in this round\u2019s Iteration subsection, `### Red-First Evidence` (AC, command, the commit it ran against, observed failure, post-fix result). The pre-fix state is the task branch\u2019s HEAD before this round\u2019s edits: write the test and run it before changing any non-test code; files that exist only to support tests count as test files. If a review round flagged missing red-first evidence, run the test against the recorded pre-fix commit (for example in a scratch checkout of that commit with only the test applied) and record the row; you do not need to redo the fix. If it cannot be made to fail for that reason, do not implement around an unconfirmed premise \u2014 record a `[wrong-premise]` Blocker in handoff.md instead, then finish the remaining in-scope work, the handoff, and the phase command. If the spec instead uses the environment-bound-and-impractical escape, run its named deterministic alternative if it is executable in your sandbox and record the outcome in this round\u2019s `### Red-First Evidence` subsection; if it is not executable (e.g. a documented manual repro), state that instead \u2014 never report an outcome for a run that did not happen.\n- **Self-Check evidence on revision rounds**: append a `### Self-Check` subsection to this round's Iteration section whenever the round makes an earlier Self-Check row incomplete or untrue \u2014 it adds, renames, or changes behavioral tests, contracts, or guards, or a review finding says an earlier row is contradicted. Include only the rows that change. Each row you write restates that check's evidence for all work on the branch, not only this round, and supersedes the earlier version of that row; leave earlier rows in place as history. Never write a round-scoped row such as `N/A \u2014 no tests changed this round`: it supersedes the branch's real evidence and reads as false.\n\nAppend to `tasks/<id>/notes.md` for new pitfalls found (prefix: `[implement-revision]`).\n\nWhen done, run:\n{{{phaseCommands}}}\n";
 
 // src/orchestrator/prompts/templates/plan-reroute.md
-var plan_reroute_default = "You are updating the implementation plan for {{taskScope}} for {{projectName}} after a human reroute.\n\n{{{startup}}}\n\nA human amended the spec and rerouted the task after implementation began. {{specReviewer}} has reviewed the amendment. Your job is to **append** a reroute plan section to `plan.md`; do not rewrite or remove existing plan content.\n\n{{{roundBanner}}}Amendment review verdicts:\n{{{verdictLines}}}\n\nFor each task \u2014 EXCEPT tasks whose line above marks them EXEMPT (those have no amendment; skip every step below for them and append NO Reroute Plan section to their plan.md):\n1. Read `tasks/<id>/spec.md` from your current directory, including the amendment for the round listed above.\n2. Read `tasks/<id>/plan.md` to understand the prior plan.\n3. Establish the current implementation state from the worktree: `git status` and `git diff` against the task's base branch. The prior implementation round may be complete or partial. Read `tasks/<id>/handoff.md` as a record of {{implementer}}'s prior work only if it has been filled in \u2014 after an aborted first pass it may still be the unfilled template.\n4. Read `tasks/<id>/spec-review.md` for the latest reroute amendment review and any nits to incorporate.\n5. Append a new section to `tasks/<id>/plan.md`:\n   - Round 1: `## Reroute Plan`\n   - Round N >= 2: `## Reroute Plan Round N`\n6. Plan this round's scope: the amendment, plus any unfinished work from the original ACs and earlier amendment rounds, plus unresolved blocking findings in the archived review named in the task's entry, if any (those sections stay binding wherever not yet implemented; the newest amendment wins on conflict). Reference specific files, functions, and existing patterns. Acknowledge prior plan steps that are already implemented without re-planning them.\n7. {{{feasibilityCheck}}}\n\nDo **not** rewrite or remove existing sections from `plan.md`. The appended reroute plan is what implement-reroute reads as its guide for this round.\n\nWhen done, run:\n{{{phaseCommands}}}\n\n<!-- per-round append shape:\n## Reroute Plan [Round N]\n### Round Scope\n- Feasibility: ...\n- ...ordered steps for this round's scope (amendment plus unfinished earlier work)...\n-->\n";
+var plan_reroute_default = "You are updating the implementation plan for {{taskScope}} for {{projectName}} after a human reroute.\n\n{{{startup}}}\n\nA human amended the spec and rerouted the task after implementation began. {{specReviewer}} has reviewed the amendment. Write this round's plan section in `plan.md`. Add it at the end if it is new, or replace it if an earlier planning session already wrote it.\n\n{{{roundBanner}}}Amendment review verdicts:\n{{{verdictLines}}}\n\nFor each task \u2014 EXCEPT tasks whose line above marks them EXEMPT (those have no amendment; skip every step below for them and append NO Reroute Plan section to their plan.md):\n1. Read `tasks/<id>/spec.md` from your current directory, including the amendment for the round listed above.\n2. Read `tasks/<id>/plan.md` to understand the prior plan.\n3. Establish the current implementation state from the worktree: `git status` and `git diff` against the task's base branch. The prior implementation round may be complete or partial. Read `tasks/<id>/handoff.md` as a record of {{implementer}}'s prior work only if it has been filled in \u2014 after an aborted first pass it may still be the unfilled template.\n4. Read `tasks/<id>/spec-review.md` for the latest reroute amendment review and any nits to incorporate.\n5. Write this round's section in `tasks/<id>/plan.md`, replacing the existing section for this round if present.\n   - Round 1: `## Reroute Plan`\n   - Round N >= 2: `## Reroute Plan Round N`\n6. Plan this round's scope: the amendment, plus any unfinished work from the original ACs and earlier amendment rounds, plus unresolved blocking findings in the archived review named in the task's entry, if any (those sections stay binding wherever not yet implemented; the newest amendment wins on conflict). Reference specific files, functions, and existing patterns. Acknowledge prior plan steps that are already implemented without re-planning them.\n7. {{{feasibilityCheck}}}\n\n{{{findingRules}}}\n\nRecord a problem that involves an EXEMPT sibling under an amended task and name the sibling there. Never mark an EXEMPT task's plan `blocked`.\n\nWithin this round's section, add `### Judgment Calls` for choices the spec left open. Mark every row `Author`. Use these columns or write `None.` if there are no choices.\n\n| Call | Chosen | Strongest alternative | Why | Decided by |\n|---|---|---|---|---|\n\nRemove `Spec Problems` entries that the current amendment now resolves or that a `Human` row in the spec's Judgment Calls now accepts. Do **not** rewrite or remove any sections outside this round's section. The implementer uses this round's section as its guide.\n\nFor tasks with no current `Spec Problems` entries, including EXEMPT tasks, run the corresponding command below.\n\n{{{phaseCommands}}}\n\nFor each amended task with a current `Spec Problems` entry, use its blocked command instead.\n\n{{{blockedCommands}}}\n\n<!-- per-round plan shape:\n## Reroute Plan [Round N]\n### Round Scope\n- Feasibility and ordered steps for this round's scope\n### Judgment Calls\n- Table of choices or None.\n### Spec Problems\n- Include only if there is a problem to report.\n-->\n";
 
 // src/orchestrator/prompts/templates/plan.md
-var plan_default = "You are writing implementation plans for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\n{{{verdictLines}}}\n\nFor each task, read tasks/<id>/spec.md and tasks/<id>/spec-review.md. Address any `changes_requested` items before writing the plan. If the verdict is `approved_with_nits`, incorporate the nits into the plan \u2014 they don't require spec changes but should inform implementation decisions.\n\nWrite tasks/<id>/plan.md for each task with ordered implementation steps. Reference specific files, existing patterns, and code examples from the codebase. {{implementer}} implements directly from this plan.\n\n{{{feasibilityCheck}}}\n\nIf you encounter spec gaps, append to tasks/<id>/notes.md (prefix: [plan]).\n\nWhen done, run:\n{{{phaseCommands}}}\n";
+var plan_default = "You are writing implementation plans for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\n{{{verdictLines}}}\n\nFor each task, read tasks/<id>/spec.md and tasks/<id>/spec-review.md. Address any `changes_requested` items before writing the plan. If the verdict is `approved_with_nits`, incorporate the nits into the plan \u2014 they don't require spec changes but should inform implementation decisions.\n\nWrite tasks/<id>/plan.md for each task with ordered implementation steps. Reference specific files, existing patterns, and code examples from the codebase. {{implementer}} implements directly from this plan.\n\n{{{feasibilityCheck}}}\n\n{{{findingRules}}}\n\nIn `## Judgment Calls`, list only choices the spec left open. Use the columns `Call | Chosen | Strongest alternative | Why | Decided by`. Mark every row `Author`, or write `None.` if there are no choices.\n\nOn a rerun, revise the plan to match the current spec and remove the `Spec Problems` entries the spec now resolves or that a `Human` row in the spec's Judgment Calls now accepts.\n\nFor tasks with no `Spec Problems` entries, run the corresponding command below.\n\n{{{phaseCommands}}}\n\nFor each task with a `Spec Problems` entry, use its blocked command instead.\n\n{{{blockedCommands}}}\n";
 
 // src/orchestrator/prompts/templates/qa.md
-var qa_default = 'You are writing QA summaries for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks:\n{{{taskLines}}}\n\nFor each task:\n1. Use the Write tool to create tasks/<id>/done.md, not in your chat reply. Include: what changed, files changed, how to test (product-level steps, not code), test results, human verification required, judgment calls to confirm, decisions made, open questions, and follow-ups.\n   - Add the literal `## Judgment Calls to Confirm` section immediately before `## Decisions Made`. List every `Author` row from the spec\'s *Judgment Calls* section (the call, chosen option, and strongest alternative), or write `None.` if there are no such rows or no section.\n   - **Follow-ups**: add `## Follow-ups` immediately after `## Open Questions`, with the `| Category | Follow-up | Tracked |` table or the single line `None.`. Include all four sources:\n     1. Every handoff Blocker describing work outside this task\'s scope and every AC whose final status is Partial, except one that is Partial only because of a carried test gap (below) \u2192 `scope`; a Blocker labelled `[spec-gap]` \u2192 `spec-gap`.\n     2. Every code-review finding not resolved by the final review round, including deferred findings. Map the reviewer\'s label: Correctness Bugs / `correctness bug` \u2192 `correctness`; Risk / Guardrails / `risk/guardrail` \u2192 `risk`; Spec Gaps \u2192 `spec-gap`; Optional Cleanup / Nit \u2192 `nit`. For an unlabelled later-round finding, choose the closest of those four, defaulting to `risk` when unsure. Include every nit; do not filter by worth.\n     3. Every edit you leave for the operator outside this task\'s scope \u2192 `scope`, Tracked `post-ship`.\n     4. Every piece of later work you recommend \u2192 `observation`.\n     Tracked starts as `untracked`; use `post-ship` for the operator edits above, and use a reference only when the item is already tracked (a bare `http://` or `https://` URL with no spaces, `#<n>`, a `[label](url)` markdown link with no title and no spaces or parentheses in the URL, or another canon task written as `task:<id>`). A bare task id is not a reference. Escape a literal pipe in a cell as `\\|`. Write `None.` alone when there is nothing to list. Never phrase later work as an Open Question; Open Questions contains only decisions for the human. The qa gate rejects a done.md without a parseable Follow-ups section.\n     If the final review round (the last real `## Round N` section of `review.md`, or the whole file if there is none) has a `Test Gaps Carried to QA` heading, write one `risk` row per gap, Tracked `untracked`, with text starting `Test gap:`. Ignore headings inside HTML comments. Do not also list its Partial acceptance criterion as `scope`; the carried gap gets only its `Test gap:` row. Do not write or edit tests for these rows. If the heading is absent, skip this.\n2. Read the latest `## Validation Outcomes` table in `tasks/<id>/handoff.md`, including any later iteration `### Re-run validation` tables. If any check\'s latest result is `human_pending`, include a **Human Verification Required** section in done.md that lists each pending check and its Notes. If none remain, write `None.` in that section. Do not hide `human_pending` checks inside the generic Test Results table.\n   - If the human chooses to waive or defer a pending check later, the waiver line in done.md must begin with `Acknowledged:`. The `human_review` gate only treats that explicit prefix as a waiver.\n   - Preserve `deferred_by_spec` rows in Test Results with the spec citation from Notes; do not translate them to `Pass`.\n   - Confirm the final diff matches the spec\'s intent; list anything you could not confirm under **Human Verification Required**.\n3. Include a **Proposed Changelog** section in done.md \u2014 the changelog **entry text only**. Do **NOT** include a version number, a "Proposed version" line, or a bump tier (Patch/Minor/Major): the version is decided at the release step (`/canon-changelog` + human), never by QA.\n   - If a task introduces a breaking change the spec did not flag, raise it before shipping.\n   - Read `docs/decisions.md` \xA7"Versioning and release policy" for this project\'s changelog **scope** (which changes warrant an entry). The bump tier / SemVer interpretation is the release step\'s call, not QA\'s \u2014 do not propose one.\n   - If CHANGELOG.md exists, read the top of it (the most recent version section) to calibrate on scope and voice.\n   - Apply the "would a user notice" test to every candidate bullet (or the project\'s equivalent scope test): if a candidate falls outside the project\'s defined changelog scope, omit it. If a task is entirely out of scope, say so explicitly ("no user-facing change \u2014 omit from changelog") rather than inventing a bullet.\n   - Implementation mechanics belong in the "What Changed" section above \u2014 not in the proposed changelog.\n   The human finalizes the changelog entry.\n4. **For single tasks only \u2014 use the Write tool, not your chat reply,** to create `tasks/<id>/pr-body.md` \u2014 the outward-facing PR body draft for `--pr`. Write it as if a human wrote it after doing the work. Start with the first section heading and keep every section heading. Do not add a title heading for the PR title or task id above it, since GitHub already shows the PR title above the body.\n   {{#prTemplate}}\n   The repo has this PR template. Fill every section with specifics from what shipped. Keep the headings; replace every placeholder:\n\n   {{{prTemplate}}}\n   {{/prTemplate}}\n\n   {{^prTemplate}}\n   No PR template found. Use this structure:\n\n   ## Summary\n   1\u20133 bullets: what changed and why.\n\n   ## Changes\n   Key files or areas touched, described for a reviewer.\n\n   ## How to Test\n   Steps a reviewer can follow to verify the change.\n\n   ## Notes for Reviewer\n   Any context, caveats, or follow-up items.\n   {{/prTemplate}}\n   For each `Author` row in the spec\'s *Judgment Calls* section, add a short note phrased in the engineer\'s voice as a call not explicitly confirmed during spec review. With no PR template, put the rows under "Notes for Reviewer". With a PR template, use its closest notes-like section, or append a short `Judgment calls` heading at the end if it has none. If there are no `Author` rows, add nothing to the PR body.\n   \u26A0\uFE0F Write as the human engineer who did the work \u2014 not as the AI or tool that produced it ({{toolExamples}}). \u2705 e.g. "Fix the pagination off-by-one that dropped the last row." \u274C e.g. "\u{1F916} Generated with Claude Code."\n   Skip this step entirely for bundle tasks \u2014 per-task bodies are not combined for bundle PRs.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\n\nAfter writing all done.md files:\n- Read tasks/<id>/notes.md for each task. For each insight, ask: "would this have changed how a *different* task was approached?" If yes, **append** one new entry for *this* task to its own lessons fragment, using the entry format in docs/lessons-learned.md. The fragment holds only `###` entries: create it if it doesn\'t exist, and give it no title or other `#`/`##` heading. Do not edit docs/lessons-learned.md; `--ship` folds the fragments into it. If no, the detail stays in notes.md only. Append-only: never edit, prune, promote, reorganize, or delete existing entries \u2014 not this task\'s earlier entries, and never another task\'s. Promoting entries into permanent docs (patterns.md / decisions.md) and pruning the buffer is a **human-initiated, human-approved** action \u2014 never perform it during QA, and no entry count ever triggers it. (See docs/lessons-learned.md \u2192 "How to use this doc".)\n\n{{{lessonsFragments}}}\n\n- Add a `## Quality Log` section to done.md with the five judgment cells the pipeline cannot derive from status.json. Do **not** edit docs/task-quality-log.md directly \u2014 the qa \u2192 done transition writes or upserts that row automatically into each task\'s quality-log.md fragment from status.json plus this section. `--ship` folds it into the shared log.\n\n  ```markdown\n  ## Quality Log\n  - Spec verdict: <the FIRST spec_review verdict this task ever received \u2014 approved / approved_with_nits / changes_requested; leave blank only if truly unknown>\n  - Human reroute?: <Yes/No \u2014 did the human reroute this task at any phase, forcing rework? Do not infer this from any reroute counter; if this is a fresh QA pass with no human reroute yet, answer No>\n  - Dropped ACs: <count of ACs the implementation missed, caught in code review; an AC Partial only because of a carried test gap does not count as dropped>\n  - Validation gaps: <count of validation checks that should have run but did not>\n  - Notes: <one-line summary of anything notable \u2014 single line, no embedded line breaks>\n  ```\n\n  On a re-upsert after a reroute, only fill in cells that changed or that you are correcting \u2014 an omitted cell keeps its previously recorded value. In particular, do not overwrite an already-recorded `Spec verdict` with the current status.json verdict; that column means the first spec_review verdict, and status.json only retains the latest.\n\n- Add a `## Root Cause` section to done.md, after `## Quality Log`. It stays in done.md and is not copied to the quality log. For each blocking review finding, reroute, or dropped AC this task had, write one line `- <class>: <one-line cause>`, where class is one of `context-missing` (a doc or spec lacked a fact the agent needed), `context-conflicting` (docs, spec, or code said two different things, or a term was ambiguous), `spec-gap`, `plan-error`, `execution` (the context was adequate and the agent still got it wrong), or `unrequested-change` (the implementer changed or reinterpreted something the spec did not ask for). An AC that is Partial only because of a carried test gap does not count as dropped. If the task had none, write `None.`\n\n- **Docs freshness \u2014 Two-checkpoint**: {{#docsEditable}}scan these docs ({{{docsEditable}}}) for references that {{docsScope}} *contradicts* \u2014 a renamed symbol, a moved file, a behavior this task changed \u2014 and correct those stale references. Code is Canonical: reference a symbol or path instead of restating a value derivable from code. That is the only edit QA makes to permanent docs.{{/docsEditable}}{{^docsEditable}}no docs are configured for correction in this project, so QA makes no edits to permanent docs under this step.{{/docsEditable}} Do not add new lessons, pitfalls, or decisions here, and do not promote buffer entries \u2014 promotion is the human sweep, not Docs freshness.\n{{#docsFlagged}}\n- **Docs drift (flag only)**: also check {{{docsFlagged}}} for statements {{docsScope}} makes stale. Do **not** edit these docs. Report each stale statement in a `## Docs drift` section of done.md (doc, the stale statement, and what is now true). Add every item in `## Docs drift` as a `scope` / `post-ship` row in `## Follow-ups`. Omit the section if nothing is stale.\n{{/docsFlagged}}\n- **Buffer signal** (not an action): after appending, if docs/lessons-learned.md plus this task\'s lessons fragment now hold more than ~15 entries, add one line to this task\'s done.md \u2014 `Maintenance: lessons-learned.md plus this task\u2019s fragment have N entries; a human lessons sweep is due (see docs/lessons-learned.md \u2192 "How to use this doc").` Do not perform the sweep yourself.\n\nWhen done, run with the Bash tool:\n{{{phaseCommands}}}\n';
+var qa_default = 'You are writing QA summaries for {{taskScope}} for {{projectName}}.\n\n{{{startup}}}\n\nTasks:\n{{{taskLines}}}\n\nFor each task:\n1. Use the Write tool to create tasks/<id>/done.md, not in your chat reply. Include: what changed, files changed, how to test (product-level steps, not code), test results, human verification required, judgment calls to confirm, decisions made, open questions, and follow-ups.\n   - Read `tasks/<id>/spec.md` and `tasks/<id>/plan.md`. Add the literal `## Judgment Calls to Confirm` section immediately before `## Decisions Made`. List every `Author` row from the *Judgment Calls* sections in the spec and the plan, including reroute rounds. Give the call, chosen option, and strongest alternative. Mark each plan row `(from the plan)`. A missing section contributes no rows. Write `None.` if there are no `Author` rows.\n   - **Follow-ups**: add `## Follow-ups` immediately after `## Open Questions`, with the `| Category | Follow-up | Tracked |` table or the single line `None.`. Include all four sources:\n     1. Every handoff Blocker describing work outside this task\'s scope and every AC whose final status is Partial, except one that is Partial only because of a carried test gap (below) \u2192 `scope`; a Blocker labelled `[spec-gap]` \u2192 `spec-gap`.\n     2. Every code-review finding not resolved by the final review round, including deferred findings. Map the reviewer\'s label: Correctness Bugs / `correctness bug` \u2192 `correctness`; Risk / Guardrails / `risk/guardrail` \u2192 `risk`; Spec Gaps \u2192 `spec-gap`; Optional Cleanup / Nit \u2192 `nit`. For an unlabelled later-round finding, choose the closest of those four, defaulting to `risk` when unsure. Include every nit; do not filter by worth.\n     3. Every edit you leave for the operator outside this task\'s scope \u2192 `scope`, Tracked `post-ship`.\n     4. Every piece of later work you recommend \u2192 `observation`.\n     Tracked starts as `untracked`; use `post-ship` for the operator edits above, and use a reference only when the item is already tracked (a bare `http://` or `https://` URL with no spaces, `#<n>`, a `[label](url)` markdown link with no title and no spaces or parentheses in the URL, or another canon task written as `task:<id>`). A bare task id is not a reference. Escape a literal pipe in a cell as `\\|`. Write `None.` alone when there is nothing to list. Never phrase later work as an Open Question; Open Questions contains only decisions for the human. The qa gate rejects a done.md without a parseable Follow-ups section.\n     If the final review round (the last real `## Round N` section of `review.md`, or the whole file if there is none) has a `Test Gaps Carried to QA` heading, write one `risk` row per gap, Tracked `untracked`, with text starting `Test gap:`. Ignore headings inside HTML comments. Do not also list its Partial acceptance criterion as `scope`; the carried gap gets only its `Test gap:` row. Do not write or edit tests for these rows. If the heading is absent, skip this.\n2. Read the latest `## Validation Outcomes` table in `tasks/<id>/handoff.md`, including any later iteration `### Re-run validation` tables. If any check\'s latest result is `human_pending`, include a **Human Verification Required** section in done.md that lists each pending check and its Notes. If none remain, write `None.` in that section. Do not hide `human_pending` checks inside the generic Test Results table.\n   - If the human chooses to waive or defer a pending check later, the waiver line in done.md must begin with `Acknowledged:`. The `human_review` gate only treats that explicit prefix as a waiver.\n   - Preserve `deferred_by_spec` rows in Test Results with the spec citation from Notes; do not translate them to `Pass`.\n   - Confirm the final diff matches the spec\'s intent; list anything you could not confirm under **Human Verification Required**.\n3. Include a **Proposed Changelog** section in done.md \u2014 the changelog **entry text only**. Do **NOT** include a version number, a "Proposed version" line, or a bump tier (Patch/Minor/Major): the version is decided at the release step (`/canon-changelog` + human), never by QA.\n   - If a task introduces a breaking change the spec did not flag, raise it before shipping.\n   - Read `docs/decisions.md` \xA7"Versioning and release policy" for this project\'s changelog **scope** (which changes warrant an entry). The bump tier / SemVer interpretation is the release step\'s call, not QA\'s \u2014 do not propose one.\n   - If CHANGELOG.md exists, read the top of it (the most recent version section) to calibrate on scope and voice.\n   - Apply the "would a user notice" test to every candidate bullet (or the project\'s equivalent scope test): if a candidate falls outside the project\'s defined changelog scope, omit it. If a task is entirely out of scope, say so explicitly ("no user-facing change \u2014 omit from changelog") rather than inventing a bullet.\n   - Implementation mechanics belong in the "What Changed" section above \u2014 not in the proposed changelog.\n   The human finalizes the changelog entry.\n4. **For single tasks only \u2014 use the Write tool, not your chat reply,** to create `tasks/<id>/pr-body.md` \u2014 the outward-facing PR body draft for `--pr`. Write it as if a human wrote it after doing the work. Start with the first section heading and keep every section heading. Do not add a title heading for the PR title or task id above it, since GitHub already shows the PR title above the body.\n   {{#prTemplate}}\n   The repo has this PR template. Fill every section with specifics from what shipped. Keep the headings; replace every placeholder:\n\n   {{{prTemplate}}}\n   {{/prTemplate}}\n\n   {{^prTemplate}}\n   No PR template found. Use this structure:\n\n   ## Summary\n   1\u20133 bullets: what changed and why.\n\n   ## Changes\n   Key files or areas touched, described for a reviewer.\n\n   ## How to Test\n   Steps a reviewer can follow to verify the change.\n\n   ## Notes for Reviewer\n   Any context, caveats, or follow-up items.\n   {{/prTemplate}}\n   For each `Author` row in the *Judgment Calls* sections of the spec and the plan, including reroute rounds, add a short note in the engineer\'s voice explaining the call that needs confirmation. For a plan row, say the call was made during planning. Treat a plan with no section as having no rows. With no PR template, put the rows under "Notes for Reviewer". With a PR template, use its closest notes-like section, or append a short `Judgment calls` heading at the end if it has none. If there are no `Author` rows, add nothing to the PR body.\n   \u26A0\uFE0F Write as the human engineer who did the work \u2014 not as the AI or tool that produced it ({{toolExamples}}). \u2705 e.g. "Fix the pagination off-by-one that dropped the last row." \u274C e.g. "\u{1F916} Generated with Claude Code."\n   Skip this step entirely for bundle tasks \u2014 per-task bodies are not combined for bundle PRs.\n\n**Citing files in task artifacts:** cite every repository file by its full path from the repository root, including any workspace or package prefix \u2014 never a path relative to a package or to the current directory. For a file that does not exist \u2014 one this task deleted, or one only planned \u2014 use the markdown-link form `[path](path)` instead of backticks, because `docs-refs-check` reports a backticked path to a missing file as a broken reference.\n\nAfter writing all done.md files:\n- Read tasks/<id>/notes.md for each task. For each insight, ask: "would this have changed how a *different* task was approached?" If yes, **append** one new entry for *this* task to its own lessons fragment, using the entry format in docs/lessons-learned.md. The fragment holds only `###` entries: create it if it doesn\'t exist, and give it no title or other `#`/`##` heading. Do not edit docs/lessons-learned.md; `--ship` folds the fragments into it. If no, the detail stays in notes.md only. Append-only: never edit, prune, promote, reorganize, or delete existing entries \u2014 not this task\'s earlier entries, and never another task\'s. Promoting entries into permanent docs (patterns.md / decisions.md) and pruning the buffer is a **human-initiated, human-approved** action \u2014 never perform it during QA, and no entry count ever triggers it. (See docs/lessons-learned.md \u2192 "How to use this doc".)\n\n{{{lessonsFragments}}}\n\n- Add a `## Quality Log` section to done.md with the five judgment cells the pipeline cannot derive from status.json. Do **not** edit docs/task-quality-log.md directly \u2014 the qa \u2192 done transition writes or upserts that row automatically into each task\'s quality-log.md fragment from status.json plus this section. `--ship` folds it into the shared log.\n\n  ```markdown\n  ## Quality Log\n  - Spec verdict: <the FIRST spec_review verdict this task ever received \u2014 approved / approved_with_nits / changes_requested; leave blank only if truly unknown>\n  - Human reroute?: <Yes/No \u2014 did the human reroute this task at any phase, forcing rework? Do not infer this from any reroute counter; if this is a fresh QA pass with no human reroute yet, answer No>\n  - Dropped ACs: <count of ACs the implementation missed, caught in code review; an AC Partial only because of a carried test gap does not count as dropped>\n  - Validation gaps: <count of validation checks that should have run but did not>\n  - Notes: <one-line summary of anything notable \u2014 single line, no embedded line breaks>\n  ```\n\n  On a re-upsert after a reroute, only fill in cells that changed or that you are correcting \u2014 an omitted cell keeps its previously recorded value. In particular, do not overwrite an already-recorded `Spec verdict` with the current status.json verdict; that column means the first spec_review verdict, and status.json only retains the latest.\n\n- Add a `## Root Cause` section to done.md, after `## Quality Log`. It stays in done.md and is not copied to the quality log. For each blocking review finding, reroute, or dropped AC this task had, write one line `- <class>: <one-line cause>`, where class is one of `context-missing` (a doc or spec lacked a fact the agent needed), `context-conflicting` (docs, spec, or code said two different things, or a term was ambiguous), `spec-gap`, `plan-error`, `execution` (the context was adequate and the agent still got it wrong), or `unrequested-change` (the implementer changed or reinterpreted something the spec did not ask for). An AC that is Partial only because of a carried test gap does not count as dropped. If the task had none, write `None.`\n\n- **Docs freshness \u2014 Two-checkpoint**: {{#docsEditable}}scan these docs ({{{docsEditable}}}) for references that {{docsScope}} *contradicts* \u2014 a renamed symbol, a moved file, a behavior this task changed \u2014 and correct those stale references. Code is Canonical: reference a symbol or path instead of restating a value derivable from code. That is the only edit QA makes to permanent docs.{{/docsEditable}}{{^docsEditable}}no docs are configured for correction in this project, so QA makes no edits to permanent docs under this step.{{/docsEditable}} Do not add new lessons, pitfalls, or decisions here, and do not promote buffer entries \u2014 promotion is the human sweep, not Docs freshness.\n{{#docsFlagged}}\n- **Docs drift (flag only)**: also check {{{docsFlagged}}} for statements {{docsScope}} makes stale. Do **not** edit these docs. Report each stale statement in a `## Docs drift` section of done.md (doc, the stale statement, and what is now true). Add every item in `## Docs drift` as a `scope` / `post-ship` row in `## Follow-ups`. Omit the section if nothing is stale.\n{{/docsFlagged}}\n- **Buffer signal** (not an action): after appending, if docs/lessons-learned.md plus this task\'s lessons fragment now hold more than ~15 entries, add one line to this task\'s done.md \u2014 `Maintenance: lessons-learned.md plus this task\u2019s fragment have N entries; a human lessons sweep is due (see docs/lessons-learned.md \u2192 "How to use this doc").` Do not perform the sweep yourself.\n\nWhen done, run with the Bash tool:\n{{{phaseCommands}}}\n';
 
 // src/orchestrator/prompts/templates/spec.md
 var spec_default = '{{{header}}}\n\n{{{startup}}}\n\n{{{instructions}}}\n{{{bundleNote}}}\n{{#doneNote}}\nNote: {{{doneNote}}}{{/doneNote}}\n\n{{#docsMapBlock}}\n{{{docsMapBlock}}}\n\n{{/docsMapBlock}}\n**Spec-writing rules of thumb** \u2014 apply when writing each spec:\n\n- **Name effects to DELETE** \u2014 frame supersession as replacement, not add-plus-remove. State: "replace `oldFn` with `newFn`; `oldFn` must not exist after" \u2014 not separate "Add" and "Remove" bullets.\n- **Prefer positive or structural assertions** over prose negations for load-bearing constraints. Back a "must not" with a grep AC or positive reframe; bare prose negation is fragile.\n- **Symbols named in ACs must exist** \u2014 grep for every function or symbol an AC names; verify its return shape matches the spec\'s assumed data contract before marking spec done.\n- **Enumerate every caller and classify its execution context before asserting how a mechanism works** \u2014 "counter X only increments on event Y" or "this writer can only be invoked from surface Z" is a control-flow claim, and control-flow claims need every caller traced. A helper named for one trigger routinely serves several, and whether a call site runs inside an agent\'s own session or in the orchestrator\'s process is invisible from the function body. Grep every caller of the function or counter \u2014 including skills and docs, not just source \u2014 and classify each site as in-agent-session or orchestrator-context before the spec asserts anything about it.\n- **Find sibling implementations, not just callers** \u2014 before settling Affected Files, search for every other place that implements the behavior the spec changes: a second listener or entry path, a parallel component, or a test or doc that asserts the current behavior. A change that reaches one of two implementations ships half-done, and the gap usually surfaces only at code review.\n- **Behavioral contracts, not mechanics** \u2014 ACs describe observable behavior; defer implementation mechanics (signatures, constant names, precise algorithms) to plan/implement. If review rounds start re-litigating literal regexes, exact file layouts, or verbatim command strings, the spec has dropped to code altitude and each round\'s "underspecified" finding just adds more reviewable surface: move the mechanics into a clearly-labeled non-binding *Implementation Notes* subsection owned by plan/implement, rather than wording the same mechanism more precisely.\n- **List every judgment call in *Judgment Calls*** \u2014 A judgment call is a choice between two or more defensible options where the choice changes behavior or scope. A choice a project doc already settles is not a judgment call: follow the doc and cite it. For each call record the chosen option, the strongest alternative, why the choice fits, and Decided by: `Human` only when the human explicitly chose it, otherwise `Author`. Listing them is your own obligation as author: on fast-tier (XS, non-delicate) tasks the `spec_review` checkpoint is skipped, so the author\'s list is the only check.\n- **Bug and flake-fix specs need a confirmed mechanism and red-first test** \u2014 For a bug or flake fix, the spec author must state, in *Problem*, both the confirmed mechanism and how it was confirmed \u2014 not merely a plausible cause. Evidence must match the mechanism class: a deterministic mechanism (fixed inputs hit the same wrong branch every run) may cite a trace with the verified trigger values; a runtime-dependent mechanism (race, timing, environment/config interaction) needs executed confirmation \u2014 a throwaway prototype-fix spike that makes the symptom vanish, or a deterministic forced repro. The author must satisfy that checkpoint before the spec is marked done; on fast-tier (XS, non-delicate) tasks the `spec_review` checkpoint is skipped, so no reviewer will catch an unverified mechanism. The *Acceptance Criteria* must include a red-first regression-test AC: a test that fails on the pre-fix code for the stated reason and passes after the fix. If the mechanism is environment-bound and a faithful repro is impractical, *Problem* must say so and name a deterministic alternative (integration fixture or documented manual repro) instead of skipping verification silently.\n- **At \u22653 spec_review iterations, read the rounds\' content, not the count** \u2014 label each round *edge-fine-tune* (it narrows an already-identified case \u2014 converging, safe to finish once the remaining findings are addressed) or *scope-expansion* (it names a **new** structural case the spec hadn\'t covered \u2014 a real design gap). Round count alone is not the signal; a 6-round run of successive fine-tunes is convergence, not churn. On genuine scope-expansion, don\'t refine again: check whether the last two rejections share one structural root, and whether an existing layer already owns the concern. Dropping the whole mechanism class \u2014 or deleting the mechanism in favor of the layer that already owns it \u2014 is usually cheaper than another round of hardening.\n- **Refactor specs need structural caps** \u2014 provide hard size caps, explicit deletion expectations per symbol, and an allow-list grep AC for any symbol that must disappear.\n- **Refactor specs need a correctness audit** \u2014 For each behavior a refactor declares preserved, record in Problem whether it is correct today, and state one outcome: correct as-is, fixed deliberately (with its own AC), split into a separate task, or kept as a named quirk. A behavior confirmed correct needs only a one-line record. N/A for features and bug fixes.\n- **Codebase-wide term renames: gate per string family, not per enumerated hit** \u2014 a hand-enumerated list of grep hits grows every review round, because each round surfaces a new label *family* rather than a missed instance. Before writing ACs, sweep the codebase once to split the old term into its distinct string families, and gate each family with a zero-result grep AC whose word-bounded pattern catches every separator variant and cannot match the new term. Where the old string is a substring of the new one, a zero-result grep cannot work: verify those surfaces with positive targeted ACs and say so in the spec, so reviewers don\'t read it as a gap. Before finalizing a zero-result AC, read each affected prose file for paraphrases of the retired claim, and fold hits the spec already tolerates elsewhere (historical docs, test fixtures) into a permitted-to-remain list inside the same AC.\n- **UI spatial / gesture tasks** \u2014 flag "visual positioning \u2014 expect human iteration" or "runtime debugging required" in *Known Risks*.\n- **Sensitive-surface escalation** \u2014 flag these categories with `canon task set <id> delicate true` and call them out in *Known Risks*: auth, billing / payments, privacy / data handling, destructive operations, schema / data-model migrations, analytics-event changes. The human spec gate is where such tasks stop for review.\n\n{{{selfCheck}}}\n\nWhen done, run (one per task):\n{{{phaseCommands}}}\n';
@@ -7643,10 +7713,33 @@ function planFeasibilityCheck(placement, indent = "") {
     "- **Tests that can fail:** for each regression test the plan prescribes, the input or state that sends it through the changed path, so it fails without the change.",
     "- **Predicates:** for each condition or state check the plan writes out, its boundary values (for example zero, empty, or non-numeric) and every state it must handle.",
     "- **Scope:** every file the steps change is inside the spec's Affected Files.",
-    "- **Async/stateful:** for async or stateful changes \u2014 re-entry, cancellation or unmount, stale state, and ownership.",
-    "A finding that changes a step goes in that step. If the check contradicts the spec, record the contradiction in the plan and in `tasks/<id>/notes.md` with a `[plan]` prefix. Do not change the spec or widen scope to resolve it."
+    "- **Async/stateful:** for async or stateful changes \u2014 re-entry, cancellation or unmount, stale state, and ownership."
   ];
   return lines.map((line, index) => index === 0 ? line : indent + line).join("\n");
+}
+var FAST_TIER_FINDING_RULE = "A finding that changes a step goes in that step. If the check contradicts the spec, record the contradiction in the plan and in `tasks/<id>/notes.md` with a `[plan]` prefix. Do not change the spec or widen scope to resolve it.";
+function planFindingRules(heading, tasks) {
+  return `**Sort each finding.** Give everything the feasibility check turns up one outcome:
+- **You can satisfy the spec as written:** put the finding in the step it changes. Keep planning.
+- **A known failure that a \`Human\` row in the spec's *Judgment Calls* already accepts:** plan it as written. Keep planning.
+- **The spec leaves a choice open:** choose and record it under Judgment Calls in the plan. Keep planning.
+- **The spec text is inaccurate or incomplete, but no criterion, required check or behavior suffers:** record it in \`tasks/<id>/notes.md\` with a \`[plan]\` prefix. Keep planning.
+- **Any other known failure:** stop the run after finishing the plan.
+
+A *known failure* is any of these:
+- **Can't be followed:** the spec contradicts itself or the code, so a criterion can't be met as written. A newer amendment that overrides older text is not a contradiction.
+- **Needs an unlisted file:** a criterion or required check can't pass without editing a file outside Affected Files, including an existing test the change will break. Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings. These files do not count as unlisted.
+- **Knowingly wrong result:** following the spec would produce a wrong result for an input or state you can name.
+
+Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.
+
+Still write the full plan, following the spec as written, for ${tasks}. Do not change the spec or widen scope to resolve a problem. In each affected task's plan, add a \`${heading}\` section with one entry per problem. Include these fields:
+- **Problem** \u2014 what can't work.
+- **Affects** \u2014 the criterion, required check or behavior.
+- **Evidence** \u2014 the file and symbol, or the input and its wrong result.
+- **Suggested spec change** \u2014 what would fix it.
+
+Canon stops the run when this section has an entry. Leave the section out if there are no problems.`;
 }
 function buildDocsMapBlock(paths) {
   if (!paths || Object.keys(paths).length === 0) return "";
@@ -7699,11 +7792,13 @@ Directory: tasks/${task.taskId}/`,
       (t) => `**Task \`${t.taskId}\`**: Write tasks/${t.taskId}/spec.md using the template.` + (combined ? ` Also write tasks/${t.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns.` : "")
     ).join("\n\n") + (combined ? `
 
-${planFeasibilityCheck("in each plan.md's Approach section")}` : "") : `Write tasks/${task.taskId}/spec.md using the template in .canon/templates/spec.md. Be concrete \u2014 ${BACKEND_DISPLAY_NAMES[rolesOf(state).implementer]} implements directly from this.` + (combined ? `
+${planFeasibilityCheck("in each plan.md's Approach section")}
+${FAST_TIER_FINDING_RULE}` : "") : `Write tasks/${task.taskId}/spec.md using the template in .canon/templates/spec.md. Be concrete \u2014 ${BACKEND_DISPLAY_NAMES[rolesOf(state).implementer]} implements directly from this.` + (combined ? `
 
 Also write tasks/${task.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns to use.
 
-${planFeasibilityCheck("in plan.md's Approach section")}` : ""),
+${planFeasibilityCheck("in plan.md's Approach section")}
+${FAST_TIER_FINDING_RULE}` : ""),
     bundleNote: isBundle ? "\nThese tasks are related \u2014 consider cross-task interactions while speccing." : "",
     doneNote: combined ? "The orchestrator will handle spec_review and plan-phase advancement automatically for fast-tier tasks." : "",
     selfCheck: [
@@ -7713,7 +7808,7 @@ ${planFeasibilityCheck("in plan.md's Approach section")}` : ""),
       combined ? "- Plan steps reference actual function/file names from the codebase (not just concepts)" : null,
       combined ? "- plan.md's Approach records the feasibility check (exists, real path, callers, tests that can fail, predicates, Affected Files, async/stateful; N/A where it doesn't apply)" : null,
       `- If this spec replaces existing behavior: frame it as one replacement ("replace X with Y; X must not exist after") and add a structural/grep AC when practical; use paired add/remove bullets only when true replacement framing doesn't fit`,
-      '- Non-Goals rules out the most tempting scope expansions; back load-bearing exclusions with a positive scope-bound or grep AC, not prose "NOT" alone',
+      '- Non-Goals rules out the most tempting scope expansions. `### Affected Files` already bounds which files change, so do not write an AC that lists the files that may change. Back a load-bearing exclusion inside a file the spec touches with a grep or behavioral AC (e.g. "function X is not called on this path"), not prose "NOT" alone',
       "- Symbols named in ACs actually exist in the codebase (grep-verify before marking the spec done)",
       "- Known Risks covers failure modes for the trickiest ACs",
       "- Human Test Plan describes product behavior only (no code, no file names, no TypeScript)",
@@ -7832,7 +7927,7 @@ function promptPlan(state) {
   if (isReroute) {
     const roundBanner = tasks.length === 1 ? (() => {
       const rerouteCount = tasks[0].rerouteCount;
-      return rerouteCount <= 1 ? "**Reroute round 1.** Append `## Reroute Plan` to plan.md.\n\n" : `**Reroute round ${rerouteCount}.** Append \`## Reroute Plan Round ${rerouteCount}\` to plan.md.
+      return rerouteCount <= 1 ? "**Reroute round 1.** Write `## Reroute Plan` in plan.md. Replace the section if it exists.\n\n" : `**Reroute round ${rerouteCount}.** Write \`## Reroute Plan Round ${rerouteCount}\` in plan.md. Replace the section if it exists.
 
 `;
     })() : "**Bundle reroute.** Each task has its own round; use the per-task lines below for the exact section heading.\n\n";
@@ -7845,7 +7940,7 @@ function promptPlan(state) {
         return `- \`${t.taskId}\`: EXEMPT from amendment (verdict was \`${exemptInfo.priorVerdict}\`; spec unchanged). Do NOT append a Reroute Plan section for this task. Prior review findings remain binding and will be re-evaluated at code review.`;
       }
       const planHeading = t.rerouteCount <= 1 ? "`## Reroute Plan`" : `\`## Reroute Plan Round ${t.rerouteCount}\``;
-      return `- \`${t.taskId}\`: amendment review verdict = ${t.specReviewVerdict}; reroute round ${t.rerouteCount}; append ${planHeading}${archivedReviewGuidance(t.taskId)}`;
+      return `- \`${t.taskId}\`: amendment review verdict = ${t.specReviewVerdict}; reroute round ${t.rerouteCount}; write or replace ${planHeading}${archivedReviewGuidance(t.taskId)}`;
     }).join("\n");
     return render3("plan-reroute.md", {
       ...roleView(state),
@@ -7854,7 +7949,9 @@ function promptPlan(state) {
       taskScope: tasks.length > 1 ? "a bundle of tasks" : `task "${tasks[0].taskId}"`,
       roundBanner,
       verdictLines: verdictLines2,
-      feasibilityCheck: planFeasibilityCheck("at the top of the appended `### Round Scope` section", "   "),
+      feasibilityCheck: planFeasibilityCheck("at the top of this round's `### Round Scope` section", "   "),
+      findingRules: planFindingRules("### Spec Problems", "every task in the run that is not EXEMPT"),
+      blockedCommands: phaseCommands(tasks.filter((t) => !getRerouteExemptInfo(t).exempt).map((t) => t.taskId), "plan", "blocked"),
       phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "done")
     });
   }
@@ -7868,6 +7965,8 @@ function promptPlan(state) {
     taskScope: tasks.length > 1 ? "a bundle of tasks" : `task "${tasks[0].taskId}"`,
     verdictLines,
     feasibilityCheck: planFeasibilityCheck("in the plan's Approach section"),
+    findingRules: planFindingRules("## Spec Problems", "every task in the run"),
+    blockedCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "blocked"),
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "done")
   });
 }
@@ -9018,7 +9117,7 @@ Verdicts: ${[...VALID_VERDICTS].join(" | ")}
   set: { command: "task set", usage: `Usage: canon task set <TASK-ID> <field> <value>
 
 Settable fields: ${SETTABLE_FIELDS.join(", ")}. Guarded fields redirect to canon task phase/reset/accept; immutable fields are refused.`, ...noTaskFlags, freeTextSlots: [2], completion: { positionals: [{ kind: "taskId" }, { kind: "settableField" }, { kind: "fieldValue" }] } },
-  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
+  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, returns a blocked plan to pending, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "reset-code-review": { command: "task reset-code-review", usage: "Usage: canon task reset-code-review <TASK-ID>\n\nClear state for a fresh code-review pass after an auto-block. Zeroes loop counters, clears verdict, archives prior review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "post-merge-sync": { command: "task post-merge-sync", usage: "Usage: canon task post-merge-sync [<branch>]\n\nAfter a PR merge lands, reconcile the local branch with origin. Hard-reset when only pipeline telemetry diverged; refuse when real unmerged work is present.", ...noTaskFlags }
 };
@@ -10233,13 +10332,15 @@ async function runPlanPhase(state, interactive, force = false) {
   }
   if (result.exitCode === 0) {
     for (const t of tasks) {
+      const status = readStatus(t.taskId);
+      if (status.phases.plan?.status === "blocked") continue;
       const planPath = path21.join(taskDirFor(t.taskId), "plan.md");
       let planContent = null;
       try {
         planContent = fs23.readFileSync(planPath, "utf8");
       } catch {
       }
-      if (isTemplateUnfilled(planContent)) {
+      if (isPlanTemplateUnfilled(planContent, t.taskId, status.title)) {
         warn(`[${t.taskId}] plan.md is still the template after plan phase \u2014 sub-agent did not write it. Resetting to pending for retry.`);
         taskPhase(t.taskId, "plan", "pending");
       }
@@ -14153,6 +14254,20 @@ function rerouteFromHumanReview(taskIds) {
       );
     }
   }
+  const manifestFailures = lintSpecManifestForTasks(taskIds);
+  if (manifestFailures.length > 0) {
+    const detail = manifestFailures.map(({ taskId, issues }) => `[${taskId}] ${path27.join(taskDirFor2(taskId), "spec.md")}
+${formatManifestLintIssues(issues)}`).join("\n");
+    if (!cliArgs.force) {
+      die2(
+        `--reroute aborted: canon can't read the Affected Files scope in spec.md. Nothing was changed.
+${detail}
+Fix each spec.md listed above, then rerun canon run ${taskIds.join(" ")} --reroute.`
+      );
+    }
+    warn2(`--force bypass: rerouting with Affected Files problems in spec.md:
+${detail}`);
+  }
   const rerouteStatuses = taskIds.map(readStatus);
   const reroutableTier = detectTier2(rerouteStatuses);
   const isFullTierReroute = reroutableTier === "full";
@@ -14435,12 +14550,14 @@ function tryEvidenceAdvance(taskId, phase) {
     }
     case "plan": {
       const content = readArtifact(taskId, "plan.md");
-      if (isTemplateUnfilled(content)) return { advanced: false, note: "plan.md is missing or still the template" };
       let sPlan;
       try {
         sPlan = readStatus(taskId);
       } catch {
         return { advanced: false, note: "plan: status.json unreadable \u2014 cannot evaluate reroute evidence" };
+      }
+      if (isPlanTemplateUnfilled(content, taskId, sPlan.title)) {
+        return { advanced: false, note: "plan.md is missing or still the template" };
       }
       const ev = checkRerouteEvidence("plan", content, sPlan);
       if (ev.reroute && !ev.ok) return { advanced: false, note: `reroute plan: ${ev.reason}` };
@@ -14724,6 +14841,62 @@ function stopIfReviewerBlocked(taskIds, statuses) {
   autoBlockPhase(taskIds, "code_review", maxIter, reason);
   process.exit(2);
 }
+function taskFileLabel(taskId, name) {
+  const file = path27.join(taskDirFor(taskId), name);
+  const relative = path27.relative(REPO_ROOT2, file);
+  return relative.startsWith(".." + path27.sep) || path27.isAbsolute(relative) ? file : relative;
+}
+function planStopRecovery(taskIds, isReroute, incompleteIds) {
+  const replanCommand = `\`canon run ${taskIds.join(" ")}\``;
+  const options = [isReroute ? `Fix the spec and replan by editing the current round's amendment and running ${replanCommand}. This plans the same round again.` : `Fix the spec and replan by editing the spec and running ${replanCommand}. This plans again without another spec review.`];
+  if (!isReroute) {
+    const resets = taskIds.map((id) => `\`canon task reset-spec-review ${id}\``).join(", ");
+    options.push(`For a change to behavior or scope, review the fix first. Edit the spec, run ${resets}, then run ${replanCommand}.`);
+  }
+  if (incompleteIds.length === 0) {
+    const accepts = taskIds.map((id) => `\`canon task phase ${id} plan done\``).join(", ");
+    options.push(`To continue as planned, record the human's decision as a \`Human\` row in the spec's Judgment Calls, run ${accepts}, then run ${replanCommand}.`);
+  } else {
+    options.push(`The plan is missing or incomplete for ${incompleteIds.join(", ")}. The run must plan again first.`);
+  }
+  return options;
+}
+function stopIfPlanFoundSpecProblems(taskIds, statuses) {
+  const affected = taskIds.filter((id, index) => {
+    const status = statuses[index];
+    const planStatus = getPhaseStatus(status, "plan");
+    if (planStatus === "blocked") return true;
+    if (lastAgentExit && planStatus !== "done") return false;
+    const content = readArtifact(id, "plan.md");
+    return content !== null && planHasSpecProblems(content, status);
+  });
+  if (affected.length === 0) return;
+  const isReroute = statuses.some((status) => status.phases.implement?.rerouted === true);
+  const incomplete = taskIds.filter((id, index) => {
+    const status = statuses[index];
+    const planStatus = getPhaseStatus(status, "plan");
+    if (lastAgentExit && planStatus !== "done" && planStatus !== "blocked") return true;
+    if (!checkPhaseGate(id, "plan").ok) return true;
+    return isPlanCombined2(status) && isPlanTemplateUnfilled(readArtifact(id, "plan.md"), id, status.title);
+  });
+  const files = affected.map((id) => `${taskFileLabel(id, "plan.md")} and ${taskFileLabel(id, "spec.md")}`).join(", ");
+  const cause = `Planning found a problem in the spec for task(s): ${affected.join(", ")}. Read ${files}.`;
+  const lines = [cause, ...planStopRecovery(taskIds, isReroute, incomplete)];
+  const forceNote = delicateFullSendForceNote(taskIds).trim();
+  if (forceNote) lines.push(forceNote);
+  const reason = lines.join(" ");
+  autoBlockPhase(taskIds, "plan", phaseIterationCount(taskIds, "plan"), reason, cause);
+  console.log([
+    "",
+    "\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550",
+    "  \u270B  PLAN STOPPED",
+    ...lines.map((line) => `  ${line}`),
+    "\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550",
+    ""
+  ].join("\n"));
+  setExitReason(reason);
+  process.exit(2);
+}
 function stopIncompletePhase(phase, taskId, retryFailure) {
   const report = retryFailure ?? lastAgentExit;
   const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` + (report?.message ? ` ${BACKEND_DISPLAY_NAMES[report.backend]} reported: ${endSentence(report.message)}` : "");
@@ -14767,6 +14940,7 @@ async function checkAndRoute(phase, taskIds, context) {
       parkCrashedReview(phase, taskIds, taskIds[incomplete], lastAgentExit);
     }
   }
+  if (phase === "plan") stopIfPlanFoundSpecProblems(taskIds, statuses);
   if (phase === "qa") {
     const blockedIds = taskIds.filter((_, index) => getPhaseStatus(statuses[index], "qa") === "blocked");
     if (blockedIds.length > 0) {

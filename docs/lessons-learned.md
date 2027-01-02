@@ -190,3 +190,11 @@ The Antigravity hook docs show one argument for `run_command` (`args.CommandLine
 *(2026-12-31, source: dry-run-lens-display)*
 
 Tests in `tests/agent-backend.test.ts` and `tests/run-task-safety-worktrees-pr.test.ts` can read the main checkout's `.canon/config.json` when run from a linked worktree. Here an uncommitted `roles` override in the main checkout caused 5 unrelated failures during `npm test` in the task worktree (2863 pass, 5 fail, 1 skip), while the same changes passed 2868/0/1 in a standalone copy. Before treating worktree failures in those test files as task regressions, check whether the main checkout has an uncommitted `.canon/config.json` override and confirm in a standalone copy if needed.
+
+---
+
+### Pin an existing gate's inputs before rewriting the scanner behind it
+
+*(2027-01-01, source: plan-halt-on-spec-contradiction)*
+
+When a parser that an existing gate already calls gets rewritten for a new caller, capture what the gate accepts on the base branch before the change and keep those inputs as regression tests. Here the new plan stop needed a better Markdown heading scan, and the shared scan made the reroute gate refuse artifacts that the base accepted: two complete inline code spans on adjacent lines, a nested fence of the same length, and CRLF inside an LF file. The suite stayed green because the new cases only called the new detector, not the gate. Prevention: list every caller of the function you are rewriting, run the base and the change over the inputs each existing caller already accepts, and add those as tests through the existing gate. Canonical example: `sliceRerouteRoundSection` and `planHasSpecProblems` in `src/orchestrator/validation.ts`.

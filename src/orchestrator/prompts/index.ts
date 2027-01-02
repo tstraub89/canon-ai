@@ -127,9 +127,34 @@ function planFeasibilityCheck(placement: string, indent = ''): string {
         '- **Predicates:** for each condition or state check the plan writes out, its boundary values (for example zero, empty, or non-numeric) and every state it must handle.',
         "- **Scope:** every file the steps change is inside the spec's Affected Files.",
         '- **Async/stateful:** for async or stateful changes — re-entry, cancellation or unmount, stale state, and ownership.',
-        'A finding that changes a step goes in that step. If the check contradicts the spec, record the contradiction in the plan and in `tasks/<id>/notes.md` with a `[plan]` prefix. Do not change the spec or widen scope to resolve it.',
     ];
     return lines.map((line, index) => (index === 0 ? line : indent + line)).join('\n');
+}
+
+const FAST_TIER_FINDING_RULE = 'A finding that changes a step goes in that step. If the check contradicts the spec, record the contradiction in the plan and in `tasks/<id>/notes.md` with a `[plan]` prefix. Do not change the spec or widen scope to resolve it.';
+
+function planFindingRules(heading: string, tasks: string): string {
+    return `**Sort each finding.** Give everything the feasibility check turns up one outcome:
+- **You can satisfy the spec as written:** put the finding in the step it changes. Keep planning.
+- **A known failure that a \`Human\` row in the spec's *Judgment Calls* already accepts:** plan it as written. Keep planning.
+- **The spec leaves a choice open:** choose and record it under Judgment Calls in the plan. Keep planning.
+- **The spec text is inaccurate or incomplete, but no criterion, required check or behavior suffers:** record it in \`tasks/<id>/notes.md\` with a \`[plan]\` prefix. Keep planning.
+- **Any other known failure:** stop the run after finishing the plan.
+
+A *known failure* is any of these:
+- **Can't be followed:** the spec contradicts itself or the code, so a criterion can't be met as written. A newer amendment that overrides older text is not a contradiction.
+- **Needs an unlisted file:** a criterion or required check can't pass without editing a file outside Affected Files, including an existing test the change will break. Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings. These files do not count as unlisted.
+- **Knowingly wrong result:** following the spec would produce a wrong result for an input or state you can name.
+
+Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.
+
+Still write the full plan, following the spec as written, for ${tasks}. Do not change the spec or widen scope to resolve a problem. In each affected task's plan, add a \`${heading}\` section with one entry per problem. Include these fields:
+- **Problem** — what can't work.
+- **Affects** — the criterion, required check or behavior.
+- **Evidence** — the file and symbol, or the input and its wrong result.
+- **Suggested spec change** — what would fix it.
+
+Canon stops the run when this section has an entry. Leave the section out if there are no problems.`;
 }
 
 function buildDocsMapBlock(paths?: Readonly<Record<string, readonly string[]>>): string {
@@ -187,9 +212,9 @@ export function promptSpec(state: PipelineState, docsPaths?: Readonly<Record<str
             ? tasks.map((t) =>
                 `**Task \`${t.taskId}\`**: Write tasks/${t.taskId}/spec.md using the template.` +
                 (combined ? ` Also write tasks/${t.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns.` : '')
-            ).join('\n\n') + (combined ? `\n\n${planFeasibilityCheck("in each plan.md's Approach section")}` : '')
+            ).join('\n\n') + (combined ? `\n\n${planFeasibilityCheck("in each plan.md's Approach section")}\n${FAST_TIER_FINDING_RULE}` : '')
             : `Write tasks/${task.taskId}/spec.md using the template in .canon/templates/spec.md. Be concrete — ${BACKEND_DISPLAY_NAMES[rolesOf(state).implementer]} implements directly from this.` +
-              (combined ? `\n\nAlso write tasks/${task.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns to use.\n\n${planFeasibilityCheck("in plan.md's Approach section")}` : ''),
+              (combined ? `\n\nAlso write tasks/${task.taskId}/plan.md with ordered implementation steps, specific file references, and existing patterns to use.\n\n${planFeasibilityCheck("in plan.md's Approach section")}\n${FAST_TIER_FINDING_RULE}` : ''),
         bundleNote: isBundle ? '\nThese tasks are related — consider cross-task interactions while speccing.' : '',
         doneNote: combined
             ? 'The orchestrator will handle spec_review and plan-phase advancement automatically for fast-tier tasks.'
@@ -201,7 +226,7 @@ export function promptSpec(state: PipelineState, docsPaths?: Readonly<Record<str
             combined ? '- Plan steps reference actual function/file names from the codebase (not just concepts)' : null,
             combined ? "- plan.md's Approach records the feasibility check (exists, real path, callers, tests that can fail, predicates, Affected Files, async/stateful; N/A where it doesn't apply)" : null,
             '- If this spec replaces existing behavior: frame it as one replacement ("replace X with Y; X must not exist after") and add a structural/grep AC when practical; use paired add/remove bullets only when true replacement framing doesn\'t fit',
-            '- Non-Goals rules out the most tempting scope expansions; back load-bearing exclusions with a positive scope-bound or grep AC, not prose "NOT" alone',
+            '- Non-Goals rules out the most tempting scope expansions. `### Affected Files` already bounds which files change, so do not write an AC that lists the files that may change. Back a load-bearing exclusion inside a file the spec touches with a grep or behavioral AC (e.g. "function X is not called on this path"), not prose "NOT" alone',
             '- Symbols named in ACs actually exist in the codebase (grep-verify before marking the spec done)',
             '- Known Risks covers failure modes for the trickiest ACs',
             '- Human Test Plan describes product behavior only (no code, no file names, no TypeScript)',
@@ -360,8 +385,8 @@ export function promptPlan(state: PipelineState): string {
             ? (() => {
                 const rerouteCount = tasks[0].rerouteCount;
                 return rerouteCount <= 1
-                    ? '**Reroute round 1.** Append `## Reroute Plan` to plan.md.\n\n'
-                    : `**Reroute round ${rerouteCount}.** Append \`## Reroute Plan Round ${rerouteCount}\` to plan.md.\n\n`;
+                    ? '**Reroute round 1.** Write `## Reroute Plan` in plan.md. Replace the section if it exists.\n\n'
+                    : `**Reroute round ${rerouteCount}.** Write \`## Reroute Plan Round ${rerouteCount}\` in plan.md. Replace the section if it exists.\n\n`;
             })()
             : '**Bundle reroute.** Each task has its own round; use the per-task lines below for the exact section heading.\n\n';
         const verdictLines = tasks.map(t => {
@@ -375,7 +400,7 @@ export function promptPlan(state: PipelineState): string {
             const planHeading = t.rerouteCount <= 1
                 ? '`## Reroute Plan`'
                 : `\`## Reroute Plan Round ${t.rerouteCount}\``;
-            return `- \`${t.taskId}\`: amendment review verdict = ${t.specReviewVerdict}; reroute round ${t.rerouteCount}; append ${planHeading}${archivedReviewGuidance(t.taskId)}`;
+            return `- \`${t.taskId}\`: amendment review verdict = ${t.specReviewVerdict}; reroute round ${t.rerouteCount}; write or replace ${planHeading}${archivedReviewGuidance(t.taskId)}`;
         }).join('\n');
 
         return render('plan-reroute.md', {
@@ -385,7 +410,9 @@ export function promptPlan(state: PipelineState): string {
             taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
             roundBanner,
             verdictLines,
-            feasibilityCheck: planFeasibilityCheck('at the top of the appended `### Round Scope` section', '   '),
+            feasibilityCheck: planFeasibilityCheck("at the top of this round's `### Round Scope` section", '   '),
+            findingRules: planFindingRules('### Spec Problems', 'every task in the run that is not EXEMPT'),
+            blockedCommands: phaseCommands(tasks.filter(t => !getRerouteExemptInfo(t).exempt).map(t => t.taskId), 'plan', 'blocked'),
             phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'plan', 'done'),
         });
     }
@@ -401,6 +428,8 @@ export function promptPlan(state: PipelineState): string {
         taskScope: tasks.length > 1 ? 'a bundle of tasks' : `task "${tasks[0].taskId}"`,
         verdictLines,
         feasibilityCheck: planFeasibilityCheck("in the plan's Approach section"),
+        findingRules: planFindingRules('## Spec Problems', 'every task in the run'),
+        blockedCommands: phaseCommands(tasks.map(t => t.taskId), 'plan', 'blocked'),
         phaseCommands: phaseCommands(tasks.map(t => t.taskId), 'plan', 'done'),
     });
 }

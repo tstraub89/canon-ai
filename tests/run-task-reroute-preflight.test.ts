@@ -94,10 +94,13 @@ function makeRerouteStatus(
     };
 }
 
+// Smallest spec scope a reroute accepts. writeSpec adds it unless the test writes its own table.
+const SPEC_MANIFEST = '# Spec\n\n## Design\n\n### Affected Files\n\n| File | Change |\n|---|---|\n| `a.ts` | x |\n';
+
 function writeSpec(root: string, taskId: string, content: string): void {
     const specPath = path.join(root, 'tasks', taskId, 'spec.md');
     fs.mkdirSync(path.dirname(specPath), { recursive: true });
-    fs.writeFileSync(specPath, content, 'utf8');
+    fs.writeFileSync(specPath, content.includes('### Affected Files') ? content : `${SPEC_MANIFEST}\n${content}`, 'utf8');
 }
 
 function writeReview(root: string, taskId: string, content: string): void {
@@ -2547,6 +2550,37 @@ void test('reroute plan evidence gate rejects the stale original plan, accepts a
     });
 });
 
+for (const taskSize of ['XS', 'M'] as const) {
+    void test(`reroute refuses an unreadable amendment scope before any state change (${taskSize})`, () => withTempDir('reroute-manifest-', dir => {
+        initGitRepo(dir);
+        const tasksRoot = path.join(dir, 'tasks');
+        const id = 'manifest-preflight';
+        const sibling = 'manifest-clean';
+        for (const taskId of [id, sibling]) {
+            writeTaskStatus(tasksRoot, taskId, makeRerouteStatus(taskId, 'task/manifest', 0, { taskSize, worktree: false }));
+            writeReview(dir, taskId, '# Review\n\nReal findings.\n');
+        }
+        const spec = (heading: string) => `${SPEC_MANIFEST}\n## Amendment\n\n${heading}\n\n| File | Change |\n|---|---|\n| \`b.ts\` | y |\n`;
+        writeSpec(dir, id, spec('### Affected Files (amendment)'));
+        writeSpec(dir, sibling, spec('### Affected Files'));
+        const statusPath = path.join(tasksRoot, id, 'status.json');
+        const before = fs.readFileSync(statusPath, 'utf8');
+
+        const refused = runReroute(dir, [id, sibling], false);
+        assert.notEqual(refused.status, 0);
+        assert.match(refused.stderr, /Heading ### Affected Files \(amendment\) is not read as scope/);
+        assert.match(refused.stderr, /canon run manifest-preflight manifest-clean --reroute/);
+        assert.doesNotMatch(refused.stderr, /\[manifest-clean\]/);
+        assert.equal(fs.readFileSync(statusPath, 'utf8'), before);
+        assert.equal(fs.existsSync(path.join(tasksRoot, id, 'review-prior-1.md')), false);
+
+        writeSpec(dir, id, spec('### Affected Files'));
+        const accepted = runReroute(dir, [id, sibling], false);
+        assert.equal(accepted.status, 0, accepted.stderr);
+        assert.equal((readStatus(tasksRoot, id) as StatusJson).phases.implement?.reroute_count, 1);
+    }));
+}
+
 void test('manifest lint follows fast-tier reroute to the active amendment spec', () => {
     withTempDir('manifest-reroute-', dir => {
         initGitRepo(dir);
@@ -2557,10 +2591,11 @@ void test('manifest lint follows fast-tier reroute to the active amendment spec'
         writeTaskStatus(tasksRoot, id, status);
         writeTaskStatus(worktreeTasksRoot(worktreesRoot, id), id, status);
         writeSpec(dir, id, '# Spec: clean main checkout\n');
-        writeSpec(path.join(worktreesRoot, id), id, '# Spec: amendment\n## Amendment\n### Affected Files\n| File | Change |\n|---|---|\n| `a.ts` | x || `b.ts` | y |\n');
+        writeSpec(path.join(worktreesRoot, id), id, `${SPEC_MANIFEST}\n## Amendment\n### Affected Files\n| File | Change |\n|---|---|\n| \`a.ts\` | x || \`b.ts\` | y |\n`);
         const before = fs.readFileSync(path.join(tasksRoot, id, 'status.json'), 'utf8');
-        const reroute = runReroute(dir, [id], false);
+        const reroute = runReroute(dir, [id], true);
         assert.equal(reroute.status, 0, reroute.stderr);
+        assert.match(reroute.stdout + reroute.stderr, /--force bypass: rerouting with Affected Files problems/);
         const updated = readStatus(worktreeTasksRoot(worktreesRoot, id), id) as StatusJson;
         assert.equal(updated.phases.implement?.status, 'pending');
         assert.equal(updated.phases.implement?.rerouted, true);

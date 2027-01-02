@@ -1,0 +1,111 @@
+{
+  "id": "plan-halt-on-spec-contradiction",
+  "title": "Stop for the human when the plan finds the spec can't work",
+  "status": "complete",
+  "created": "2027-01-01",
+  "updated": "2027-01-02",
+  "branch": "task/plan-halt-on-spec-contradiction",
+  "base_branch": "main",
+  "canon": {
+    "upstream_repo": "tstraub89/canon-ai",
+    "upstream_commit": "123f2977590d56c12588874a6a2ac713abca3fc2",
+    "orchestrator_commit": "123f2977590d56c12588874a6a2ac713abca3fc2",
+    "canon_version": "3.28.0",
+    "codex_cli": "codex-cli 0.180.0",
+    "claude_code": "2.1.358 (Claude Code)"
+  },
+  "task_size": "M",
+  "delicate": true,
+  "human_spec_gate": false,
+  "full_send": false,
+  "worktree": true,
+  "_pr_pinning": "the PR number pinned by --pr lives in the gitignored sidecar tasks/<id>/.pr-number (not in this file); --ship reads it for forge-proof merge verification. Sidecar absence is valid (legacy/pre-PR state).",
+  "phases": {
+    "spec": {
+      "status": "done",
+      "agent": "claude"
+    },
+    "spec_review": {
+      "status": "done",
+      "agent": "agy",
+      "verdict": "approved_with_nits",
+      "iterations": 0,
+      "iterations_current_loop": 0,
+      "iterations_total": 1,
+      "changes_requested_total": 0,
+      "auto_block_count": 0,
+      "preflight_rejections_current_loop": 0
+    },
+    "plan": {
+      "status": "done",
+      "agent": "claude",
+      "auto_block_count": 1
+    },
+    "implement": {
+      "status": "done",
+      "agent": "codex",
+      "auto_block_count": 1
+    },
+    "code_review": {
+      "status": "done",
+      "agent": "claude",
+      "verdict": "approved_with_nits",
+      "iterations": 0,
+      "iterations_current_loop": 0,
+      "iterations_total": 4,
+      "changes_requested_total": 3,
+      "auto_block_count": 1,
+      "preflight_rejections_current_loop": 0
+    },
+    "qa": {
+      "status": "done",
+      "agent": "claude"
+    },
+    "human_review": {
+      "status": "done",
+      "agent": "human"
+    }
+  },
+  "escalations": [
+    {
+      "date": "2027-01-01",
+      "phase": "plan",
+      "iteration_count": 0,
+      "reason": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET). Fix the cause (auth, budget — raise `CLAUDE_BUDGET`, network), then re-run `canon run plan-halt-on-spec-contradiction`.",
+      "cause": "claude session exited 1 (possible budget exhaustion — see CLAUDE_BUDGET)"
+    },
+    {
+      "date": "2027-01-01",
+      "phase": "code_review",
+      "iteration_count": 3,
+      "reason": "Code review hit 3 attempts in a row for task plan-halt-on-spec-contradiction (3 reviewer rounds + 0 pre-flight rejections; limit: 3). Pipeline auto-blocked before the next re-implementation. Read tasks/<id>/review.md — if the same finding keeps recurring, the spec or approach may need revisiting rather than another implementation pass. If the spec itself needs to change, add the next Amendment section to each task's tasks/<id>/spec.md (the task worktree's copy when the task has one) and run canon run plan-halt-on-spec-contradiction --reroute instead (the reroute pre-flight names the exact heading it expects). If review is still converging, raise the cap and continue — MAX_REVIEW_LOOPS=<n> canon run plan-halt-on-spec-contradiction. If repeated failures were all pre-flight, the handoff format itself may be wrong (e.g., Validation Outcomes rows using prose labels instead of backticked check keys). To rescope instead, run canon task reset-code-review plan-halt-on-spec-contradiction to archive the prior review and clear the loop-local counters. Resetting accepts the current implementation as-is, so the next run enters `code_review` without another implementation pass. Raise the cap instead if you want the deferred implementation pass to run before review. Resuming after raising the cap runs `implement` first — the deferred revision — then `code_review` again."
+    },
+    {
+      "date": "2027-01-01",
+      "phase": "implement",
+      "iteration_count": 0,
+      "reason": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:49 PM. Once the limit clears (it resets, or you add credits or raise the cap or quota), re-run `canon run plan-halt-on-spec-contradiction`.",
+      "cause": "Codex hit a usage limit during implement: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:49 PM.",
+      "usage_limit": true,
+      "implement_resume": {
+        "commit_ranges": [],
+        "session_id": "01a2d285-a1ad-7b80-a143-1f6cfb7c8ceb",
+        "reroute_count": 0,
+        "code_review_iterations": 3,
+        "code_review_preflight_rejections": 0
+      }
+    }
+  ],
+  "sessions": {
+    "implementer": "01a2d285-a1ad-7b80-a143-1f6cfb7c8ceb",
+    "reviewer": "271fc808-bfa3-42cc-b3ba-26fd0a6136a1"
+  },
+  "_status_values": "pending | in_progress | done | changes_requested | blocked",
+  "_verdict_values": "approved | approved_with_nits | changes_requested | needs_re_review (legacy alias, routed/counted as changes_requested) | spec_gap | sanctioned (operator-only via canon task accept)",
+  "_full_send": "true → skip spec gate + auto-open draft PR after clean QA. See docs/pipeline-orchestrator.md (`--full-send`).",
+  "provider": "mixed",
+  "session_backends": {
+    "implementer": "codex",
+    "reviewer": "claude"
+  }
+}

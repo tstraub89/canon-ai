@@ -21,7 +21,7 @@ Tasks with new review feedback:
 For each task:
 1. Read the most recent `## Round {{priorRound}}` section of `tasks/<id>/review.md`. That is the entire scope of this iteration.
 2. Address every `correctness bug`, `risk/guardrail`, and `spec gap` finding from that round (blocking). `optional cleanup/nit` is at your discretion{{#tightenLine}}{{{tightenLine}}}{{/tightenLine}}
-3. Re-run only the validation checks affected by your changes (typically lint, type-check, plus whatever the diff touches).
+3. Re-run validation as the iteration rules below describe.
 4. **APPEND** to `tasks/<id>/handoff.md` a new section `{{{handoffAppend}}}` (the template's "On revision rounds" comment shows the shape). Do NOT rewrite the file from scratch — earlier iterations stay as the cumulative record. Include only the delta: findings addressed, AC deltas, re-run validation results. One exception: a `### Self-Check` subsection (see the Self-Check rule below) restates whole-branch evidence rather than this round's delta.
 {{/hasReviewFindings}}
 {{#hasPreflightFindings}}
@@ -42,6 +42,7 @@ Spec ACs remain binding. If the review identifies a dropped AC, restore it.
 
 **Iteration rules:**
 
+- **Re-running validation**: if this round changes any source or test file, re-run the project's full unit-test command (if it has one), not only the tests you touched: a test elsewhere that scans the whole repository can break from any edit. For every other check, including slow ones such as end-to-end tests and builds, re-run only those your changes affect (typically lint, type-check, plus whatever the diff touches). Record each result under the same Check label as its earlier row, so it replaces that row.
 - **Reverting a file**: For a byte-perfect revert to the task baseline, use `git show origin/<base-branch>:<path>` (read-only git, always allowed) and write the output to the file.
   - *Perfect revert* (file no longer in `git diff base...HEAD`): delete it from all prior iteration Changes tables in `handoff.md`.
   - *Imperfect revert* (trailing newline or other residual remains): add it to the current iteration's Changes table with "Reverted to original (describe residual diff)".

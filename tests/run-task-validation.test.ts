@@ -61,6 +61,7 @@ import {
     verifyBaseDriftFromData,
     verifyHandoffAgainstDiffFromData,
     sliceRerouteRoundSection,
+    planHasSpecProblems,
     verifyRerouteAmendment,
 } from '../src/orchestrator/validation.js';
 import { PIPELINE_TELEMETRY_FILES } from '../src/orchestrator/worktree.js';
@@ -2780,6 +2781,44 @@ void test('computeLatestValidationResults: latest iteration wins when multiple i
     assert.equal(latest.get('`npm test`')!.result, 'Fail', 'latest iteration result wins');
 });
 
+const rerunTable = (heading: string, result: string): string =>
+    `### ${heading}\n\n| Check | Result | Notes |\n|---|---|---|\n| \`npm test\` | ${result} | |\n`;
+const LONG_RERUN_HEADING = 'Re-run validation (only checks that re-ran)';
+
+for (const [first, second] of [
+    ['Re-run validation', 'Re-run validation'],
+    ['Re-run validation', LONG_RERUN_HEADING],
+    [LONG_RERUN_HEADING, 'Re-run validation'],
+]) for (const [older, newer] of [['Fail', 'Pass'], ['Pass', 'Fail']]) {
+    void test(`computeLatestValidationResults: the last table in an iteration wins (${first} ${older}, then ${second} ${newer})`, () => {
+        const handoff = `## Iteration 2\n\n${rerunTable(first, older)}\n### Follow-up\n\nSpec amended.\n\n${rerunTable(second, newer)}`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, newer);
+    });
+}
+
+for (const [name, open, close] of [['a comment', '<!--', '-->'], ['a code fence', '```markdown', '```']]) {
+    void test(`computeLatestValidationResults: a repeated table inside ${name} does not replace a real Fail`, () => {
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Fail')}\n${open}\n${rerunTable('Re-run validation', 'Pass')}${close}\n`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, 'Fail');
+    });
+}
+
+for (const [name, open, close] of [['a comment', '<!--', '-->'], ['a code fence', '```markdown', '```']]) {
+    void test(`computeLatestValidationResults: a hidden example table in ${name} under a repeated heading does not replace a real Fail`, () => {
+        const [heading, ...table] = rerunTable('Re-run validation', 'Pass').split('\n');
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Fail')}\n${heading}\n\n${open}\n${table.join('\n')}${close}\n`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, 'Fail');
+    });
+}
+
+for (const [name, gap] of [['a blank line', '\n'], ['a code fence', '```\nnote\n```\n']]) {
+    void test(`computeLatestValidationResults: tables split by ${name} under a repeated heading never turn a header into a check`, () => {
+        const table = '| Check | Result | Notes |\n|---|---|---|\n| `npm test` | Pass | |\n';
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Pass')}\n### Re-run validation\n\n${table}${gap}${table}`;
+        assert.deepEqual([...computeLatestValidationResults(handoff).keys()], ['`npm test`']);
+    });
+}
+
 void test('computeLatestValidationResults: check not re-run keeps baseline result', () => {
     const handoff = [
         '## Validation Outcomes',
@@ -4833,7 +4872,13 @@ const invalidSelfChecks: Array<[string, string, RegExp]> = [
     ['commented table', '## Self-Check\n<!--\n' + filledSelfCheck + '\n-->', /row "Test integrity" is missing/],
     ['fenced table', '## Self-Check\n```md\n' + filledSelfCheck + '\n```', /row "Test integrity" is missing/],
     ['duplicate empty row', filledSelfCheck + '| Sibling parity | |\n', /row "Sibling parity".*empty Evidence/],
-    ['unescaped pipe', filledSelfCheck.replace('Both handoff entry points checked.', 'pattern a|b'), /row "Sibling parity".*two cells.*escape literal pipes/],
+    ['label with no evidence cell', filledSelfCheck.replace('| Sibling parity | Both handoff entry points checked. |', '| Sibling parity |'), /row "Sibling parity".*empty Evidence/],
+    ['only blank extra cells', filledSelfCheck.replace('Both handoff entry points checked.', ' | | '), /row "Sibling parity".*empty Evidence/],
+    ['placeholder before a blank extra cell', filledSelfCheck.replace('Both handoff entry points checked.', '_(parallel paths examined)_ | '), /row "Sibling parity".*template placeholder/],
+    ['bare N/A before a blank extra cell', filledSelfCheck.replace('Both handoff entry points checked.', 'N/A | '), /row "Sibling parity".*bare N\/A/],
+    ['placeholder before a formatting-only cell', filledSelfCheck.replace('Both handoff entry points checked.', '_(parallel paths examined)_ | **'), /row "Sibling parity".*template placeholder/],
+    ['bare N/A before a dash-only cell', filledSelfCheck.replace('Both handoff entry points checked.', 'N/A | —'), /row "Sibling parity".*bare N\/A/],
+    ['reason placeholder after an unescaped pipe', filledSelfCheck.replace('Both handoff entry points checked.', 'a|b N/A — <reason>'), /row "Sibling parity".*give the reason/],
 ];
 for (const evidence of ['N/A', 'n/a', 'N/A —', 'N/A –', 'N/A -', 'N/A:', '**N/A**']) {
     invalidSelfChecks.push([`bare ${evidence}`, filledSelfCheck.replace('Both handoff entry points checked.', evidence), /row "Sibling parity".*bare N\/A/]);
@@ -4861,6 +4906,8 @@ const validSelfChecks = [
     filledSelfCheck.replace('| Sibling parity |', '| **Sibling parity** |'),
     filledSelfCheck.replace('| Sibling parity |', '| `SIBLING PARITY`: |'),
     filledSelfCheck.replace('Both handoff entry points checked.', 'Searched a\\|b.'),
+    filledSelfCheck.replace('Both handoff entry points checked.', 'Ran `rg "foo|bar|baz" src`; no other hits.'),
+    filledSelfCheck.replace('Both handoff entry points checked.', 'Checked `a || b` in both gates.'),
     filledSelfCheck + '\n## Iteration 2\n### Self-Check\n| Check | Evidence |\n|---|---|\n| Test integrity | _(placeholder)_ |',
     filledSelfCheck.replace('| Check | Evidence |', '### Evidence\n\n| Check | Evidence |'),
 ];
@@ -4897,3 +4944,108 @@ void test('status validation accepts agy session tags and phase agents', () => {
         session_backends: { implementer: 'agy' }, phases: { implement: { status: 'in_progress', agent: 'agy' } },
     }));
 });
+
+void test('plan problem detection respects Markdown and the current reroute round', () => {
+    const problem = '## Spec Problems\nThe caller receives the wrong value.';
+    const roundProblem = '### Spec Problems\nThe caller receives the wrong value.';
+    const round1 = '## Reroute Plan\n\n### Round Scope\nSteps.\n\n';
+    const round2 = '## Reroute Plan Round 2\n\n### Round Scope\nSteps.\n\n';
+    const current = { phases: { implement: { rerouted: true, reroute_count: 2 } } };
+    const exempt = { phases: { implement: { ...current.phases.implement, reroute_exempt: true } } };
+    const cases = [
+        { name: 'no section', plan: '# Plan\nSteps.', expected: false },
+        { name: 'entry', plan: problem, expected: true },
+        { name: 'empty', plan: '## Spec Problems\n', expected: false },
+        { name: 'comment only', plan: '## Spec Problems\n<!-- add notes here -->', expected: false },
+        { name: 'None', plan: '## Spec Problems\nNone', expected: false },
+        { name: 'None.', plan: '## Spec Problems\nNone.', expected: false },
+        { name: 'None with a reason', plan: '## Spec Problems\nNone — the spec works.', expected: false },
+        { name: 'None at the start of a finding', plan: '## Spec Problems\nNone of the callers can pass.', expected: true },
+        { name: 'None followed by an entry', plan: '## Spec Problems\nNone.\n- There is a problem.', expected: true },
+        { name: 'content under a subheading', plan: '## Spec Problems\n### Case\nConcrete failure.', expected: true },
+        { name: 'None followed by a sibling section', plan: '## Spec Problems\nNone\n## Steps\nImplement the scope.', expected: false },
+        { name: 'heading inside a fence', plan: '```md\n' + problem + '\n```', expected: false },
+        { name: 'heading inside a comment', plan: '<!--\n' + problem + '\n-->', expected: false },
+        { name: 'short fence inside a longer one', plan: '````md\n```\n' + problem + '\n````', expected: false },
+        { name: 'unclosed comment marker in a fence', plan: '~~~md\n<!--\n~~~\n' + problem, expected: true },
+        { name: 'first-pass problem on a reroute', plan: problem + '\n' + round2, status: current, expected: false },
+        { name: 'current-round problem', plan: round1 + round2 + roundProblem, status: current, expected: true },
+        { name: 'current-round problem one level too high', plan: round2 + problem, status: current, expected: true },
+        { name: 'problem in an earlier round only', plan: round1 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'problem in a later round only', plan: round2 + '## Reroute Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'later round with flexible horizontal spacing', plan: round2 + '## Reroute  Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'last copy of current round has no problem', plan: round2 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'last copy of current round has a problem', plan: round2 + round2 + roundProblem, status: current, expected: true },
+        { name: 'exempt sibling with an old problem', plan: problem, status: exempt, expected: false },
+        { name: 'exempt sibling with current-round text', plan: round2 + roundProblem, status: exempt, expected: false },
+    ];
+    for (const { name, plan, status, expected } of cases) {
+        assert.equal(planHasSpecProblems(plan, status ?? {}), expected, name);
+    }
+});
+
+const REROUTED_ONCE = { phases: { implement: { rerouted: true, reroute_count: 1 } } };
+const APPROVED_AMENDMENT_REVIEW = '## Amendment Review\n\n- [x] **Approved**';
+
+for (const scenario of [
+    {
+        name: 'complete code spans at line start',
+        phase: 'spec_review',
+        content: '```npm test```\n```npm run lint```\n\n' + APPROVED_AMENDMENT_REVIEW,
+    },
+    {
+        name: 'same-length nested fences with info strings',
+        phase: 'plan',
+        content: '```md\n```ts\nexample()\n```\n```\n\n## Reroute Plan\n\nWork for the round.',
+    },
+    {
+        name: 'CRLF fence pasted into an LF review',
+        phase: 'spec_review',
+        content: '## Amendment Review\n\n```md\r\n## Example\r\n```\r\n\n- [x] **Approved**',
+    },
+    {
+        name: 'shorter fence inside a longer fence',
+        phase: 'spec_review',
+        content: '## Amendment Review\n\n````md\n```\n## Example\n```\n````\n\n- [x] **Approved**',
+    },
+    {
+        name: 'comment opener inside a fence',
+        phase: 'plan',
+        content: '```md\n<!--\n```\n\n## Reroute Plan\n\nWork for the round.',
+    },
+] as const) {
+    void test(`reroute evidence preserves the current heading and verdict with ${scenario.name}`, () => {
+        assert.deepEqual(checkRerouteEvidence(scenario.phase, scenario.content, REROUTED_ONCE),
+            scenario.phase === 'spec_review'
+                ? { reroute: true, ok: true, verdict: 'approved' }
+                : { reroute: true, ok: true });
+    });
+}
+
+for (const [name, plan, expected] of [
+    ['heading after a leading inline code span', '```npm test```\n\n## Spec Problems\nScope is missing a file.', true],
+    ['heading after a nested fence example', '```md\n```ts\nexample()\n```\n```\n## Spec Problems\nScope is missing a file.', true],
+    ['comment opener inside inline code', 'Use `<!--` in the example.\n\n## Spec Problems\nScope is missing a file.', true],
+    ['comment closer inside a comment is literal HTML syntax', '<!-- `-->\n## Spec Problems\nScope is missing a file.', true],
+    ['real comment after inline code', '`example` <!--\n## Spec Problems\nThis is commented out.\n-->', false],
+    ['inline comment opener in a problem entry', '## Spec Problems\n`<!--` starts an invalid config block.', true],
+    ['problem after a None reason mentioning an inline comment opener',
+        '## Spec Problems\nNone — the notes show `<!--` as an example.\n\n- Scope is missing a file.', true],
+    ['indented problem heading', '   ## Spec Problems\nScope is missing a file.', true],
+    ['heading with a trailing comment', '## Spec Problems <!-- for the human -->\nScope is missing a file.', true],
+    ['None under a heading with a trailing comment', '## Spec Problems <!-- for the human -->\nNone.', false],
+    ['heading with two trailing comments', '## Spec Problems <!-- a --> <!-- b -->\nScope is missing a file.', true],
+    ['heading with visible text between comments', '## Spec Problems <!-- a --> (resolved) <!-- b -->\nScope is missing a file.', false],
+    ['heading that opens a multi-line comment', '## Spec Problems <!--\nScope is missing a file.\n-->', false],
+    ['indented sibling heading', '## Spec Problems\nNone.\n   ## Steps\nImplement the scope.', false],
+    ['trailing thematic break', '## Spec Problems\nNone.\n\n- - -\n\n## Steps\nImplement the scope.', false],
+    ['None found', '## Spec Problems\nNone found.', false],
+    ['None identified', '## Spec Problems\nNone identified.', false],
+    ['None at this time', '## Spec Problems\nNone at this time.', false],
+    ['separate paragraph after None', '## Spec Problems\nNone.\n\nScope is missing a file.', true],
+    ['entry after a thematic break', '## Spec Problems\nNone.\n\n***\n\n- Scope is missing a file.', true],
+] as const) {
+    void test(`plan problem detection handles ${name}`, () => {
+        assert.equal(planHasSpecProblems(plan, {}), expected);
+    });
+}

@@ -1161,6 +1161,27 @@ for (const provider of ['mixed', 'claude', 'gemini'] as const) for (const backen
     });
 }
 
+for (const status of ['blocked', 'done', 'pending'] as const) {
+    void test(`task reset-spec-review with plan ${status}`, () => {
+        withTasksRoot(tasksRoot => {
+            const id = 'reset-plan';
+            const fixture = makeStatus(id);
+            fixture.status = status === 'done' ? 'implement' : 'plan';
+            fixture.phases.spec!.status = 'done';
+            fixture.phases.spec_review!.status = 'done';
+            fixture.phases.spec_review!.verdict = 'approved';
+            fixture.phases.plan!.status = status;
+            const taskDir = writeTask(tasksRoot, id, fixture);
+            const output = captureStdout(() => taskCmd(['reset-spec-review', id]));
+            const after = readStatusFile(taskDir);
+            assert.equal(after.phases.plan?.status, status === 'blocked' ? 'pending' : status);
+            assert.equal(after.phases.spec_review?.status, 'pending');
+            assert.equal(after.human_spec_gate, true);
+            assert.equal(output.includes('plan blocked → pending'), status === 'blocked');
+        });
+    });
+}
+
 void test('task reset-spec-review re-arms a spec gate that already halted, except under full-send', () => {
     withTasksRoot(tasksRoot => {
         const approvedSpecReview = {
@@ -2901,7 +2922,7 @@ void test('reroute archives only the worktree-canonical review artifact', () => 
         fs.mkdirSync(worktreeTaskDir, { recursive: true });
         fs.writeFileSync(path.join(mainTaskDir, 'status.json'), `${JSON.stringify(status, null, 2)}\n`, 'utf8');
         fs.writeFileSync(path.join(worktreeTaskDir, 'status.json'), `${JSON.stringify(status, null, 2)}\n`, 'utf8');
-        fs.writeFileSync(path.join(worktreeTaskDir, 'spec.md'), '# Spec\n\n## Amendment\n\nReroute safely.\n', 'utf8');
+        fs.writeFileSync(path.join(worktreeTaskDir, 'spec.md'), '# Spec\n\n## Design\n\n### Affected Files\n\n| File | Change |\n|---|---|\n| `a.ts` | x |\n\n## Amendment\n\nReroute safely.\n', 'utf8');
         const mainReview = Buffer.from('# Filled review\n\nmain checkout must remain untouched\n');
         const worktreeReview = Buffer.from('# Filled review\n\nworktree review must be archived\n');
         fs.writeFileSync(path.join(mainTaskDir, 'review.md'), mainReview);
