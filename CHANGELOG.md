@@ -12,11 +12,15 @@
 ### Changed
 
 - **`canon task reset-spec-review` also returns a blocked plan to pending.** After you fix the spec, one command sends the task back through spec review and planning.
+- **`--reroute` checks the spec's Affected Files before spec review.** A heading or table canon can't read used to surface only at planning, after the amendment had already been reviewed. Canon now refuses the reroute, changes nothing, and lists each problem. `--force` skips the check.
+- **Code-review fix rounds re-run the full unit tests.** When a round changes source or test files, the implementer now runs the whole unit suite instead of only the affected tests, so a fix that breaks a test elsewhere is caught before the PR. Fix rounds take a little longer. Other checks are still re-run only when affected.
+- **The spec checklist no longer invites criteria that repeat Affected Files.** It now asks for a search or behavior check inside the files the spec touches. Run `canon upgrade` to get the updated template and skill.
 
 ### Fixed
 
 - **A literal `|` in a handoff's Self-Check evidence no longer sends the task back.** A search pattern such as `rg "foo|bar"` used to split the table row, so canon rejected the handoff before code review and re-ran the implementer to escape it. Canon now reads everything after the row name as evidence. Missing rows, empty evidence, leftover placeholders and a bare `N/A` are still rejected.
 - **An unedited or blank `plan.md` no longer counts as a finished plan.** For tasks planned in their own phase, canon now recognizes the file exactly as `canon task new` creates it, so the implementer isn't handed a plan with no steps.
+- **A newer result in the same handoff iteration now replaces the older one.** When an iteration had two `Re-run validation` tables, canon read only the first, so an old `Fail` blocked the task even after the check passed. Canon now reads them all in order, and the last result counts.
 
 ## [3.28.0] — 2026-12-31
 

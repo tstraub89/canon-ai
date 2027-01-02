@@ -70,6 +70,12 @@ const HINT_SITES: readonly HintSite[] = [
   },
   {
     file: 'src/orchestrator/cli.ts',
+    snippet: "'                      and spec manifest pre-flight at --reroute and',",
+    kind: 'exempt',
+    reason: 'Not an actionable recovery hint: flag description in the help text',
+  },
+  {
+    file: 'src/orchestrator/cli.ts',
     snippet: "    booleanFlags: ['--interactive', '-I', '--step', '-1', '--pr', '--push', '--full-send', '--force', '--allow-divergent-base', '--ship', '--dry-run', '--reroute'],",
     kind: 'exempt',
     reason: 'Not an actionable recovery hint: usage, help, or argv handling',
@@ -165,6 +171,18 @@ const HINT_SITES: readonly HintSite[] = [
     "snippet": "`--reroute aborted: spec.md amendment required before reroute.\\n` +",
     "kind": "exempt",
     "reason": "Not an actionable recovery hint: refusal or abort explains a rejected invocation"
+  },
+  {
+    "file": "src/orchestrator/main.ts",
+    "snippet": "`--reroute aborted: canon can't read the Affected Files scope in spec.md. Nothing was changed.\\n${detail}\\n` +",
+    "kind": "exempt",
+    "reason": "Not an actionable recovery hint: refusal or abort explains a rejected invocation"
+  },
+  {
+    "file": "src/orchestrator/main.ts",
+    "snippet": "`Fix each spec.md listed above, then rerun canon run ${taskIds.join(' ')} --reroute.`",
+    "kind": "actionable",
+    "covers": [{ "state": "reroute pre-flight with an unreadable amendment scope", "test": "reroute scope refusal: the printed command is accepted once the spec is fixed" }],
   },
   {
     "file": "src/orchestrator/main.ts",
@@ -897,6 +915,26 @@ void test('spec_gap fix hint at reroute_count 1: the printed heading and reroute
   assert.equal(phases.spec_review.status, 'done');
   assert.equal(phases.implement.reroute_count, 2);
   assert.ok(fs.existsSync(path.join(tasks, 'gap/review-prior-1.md')));
+}));
+
+void test('reroute scope refusal: the printed command is accepted once the spec is fixed', () => withTempDir(dir => {
+  const cwd = makeRepo(dir);
+  git(cwd, 'checkout', '-b', 'task/gap');
+  const tasks = fixtureTask(cwd, 'gap', 0);
+  const emitted = emitSpecGap(cwd, tasks, ['gap']);
+  const reroute = emitted.output.match(/canon run gap --reroute/)?.[0];
+  assert.ok(reroute, emitted.output);
+  const specPath = path.join(tasks, 'gap/spec.md');
+  const spec = fs.readFileSync(specPath, 'utf8');
+  const amendment = (heading: string) => `${spec}\n## Amendment\n\n${heading}\n\n| File | Change |\n| --- | --- |\n| \`b.ts\` | y |\n`;
+  fs.writeFileSync(specPath, amendment('### Affected Files (amendment)'));
+  const refused = runPrinted(reroute, cwd, tasks, 'gap');
+  assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+  const command = refused.stderr.match(/rerun (canon run gap --reroute)/)?.[1];
+  assert.ok(command, refused.stderr);
+  fs.writeFileSync(specPath, amendment('### Affected Files'));
+  const result = runPrinted(command, cwd, tasks, 'gap');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 }));
 
 void test('spec_gap scope hint uses a scope-only heading that does not satisfy a later reroute', () => withTempDir(dir => {

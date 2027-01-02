@@ -108,7 +108,7 @@ Multiple IDs = bundle mode (see below).
 | `--allow-divergent-base` | — | At `--push`, `--pr`, and `--ship`, bypass the commit-divergence block when local `<base>` has commits absent from `origin/<base>`. Merged-PR cleanup has its own base rules; see "PR already merged" under Shipping & Post-Merge Reconciliation. At `--pr`/`--push`, a rejected scaffold push warns and continues when the remote base exists. The base-drift gate has its own `--force` override. |
 | `--dry-run` | — | Print the planned phases, agents, model, and effort (including configured spec-review lenses, the anchored code-review lens, and any configured cold lenses) without spawning an LLM. |
 | `--full-send` | — | Pre-clear the human spec gate and auto-open the draft PR at `human_review` (requires `gh`). Canon still halts on plan problems, review `spec_gap` and other auto-blocks. Uses the same scaffold base push as `--pr`/`--push` (see the remote-boundary gates below). On a `delicate` task, requires `--force`. Mutually exclusive with `--reroute` in one invocation. |
-| `--force` | — | Bypass operator-confirmation gates after you've verified the situation: reroute amendment-heading pre-flight, spec manifest pre-flight before plan/implement, base-drift gate (merge conflicts and out-of-scope task files), the docs-refs check at `--pr`/`--push`, the dirty main-checkout guard before first worktree creation, and `--full-send` on delicate. It does **not** bypass the forge-proof merge gate, diff-computation failures, or merge-conflict probe failures. |
+| `--force` | — | Bypass operator-confirmation gates after you've verified the situation: reroute amendment-heading pre-flight, spec manifest pre-flight at `--reroute` and before plan/implement, base-drift gate (merge conflicts and out-of-scope task files), the docs-refs check at `--pr`/`--push`, the dirty main-checkout guard before first worktree creation, and `--full-send` on delicate. It does **not** bypass the forge-proof merge gate, diff-computation failures, or merge-conflict probe failures. |
 
 **Default is full auto** — without `--step`, the pipeline runs all phases to completion (or to the next human gate).
 
@@ -542,6 +542,8 @@ So when you inspect `status.json` mid-pipeline and see `human_spec_gate: false`,
 
 `canon task phase <id> spec done` prints every issue and refuses to advance; `CANON_SKIP_PHASE_GATE=1` bypasses this artifact gate. Spec evidence recovery returns “not advanced” with the issues instead of throwing, so the one-shot agent retry sees what to fix. Before any plan or implement agent starts, a second pre-flight checks every bundle member's active-checkout spec. It auto-blocks the current phase and exits 2 on issues: fix the Affected Files table in the active checkout's spec.md and rerun `canon run <id>`. No phase reset is required. `--force` bypasses this pre-flight with a warning listing the issues; it does not bypass the spec-done gate.
 
+`--reroute` runs the same lint on every named task before it changes any state, so a scope problem in the amendment stops the reroute before spec review is paid for. Fix the table and rerun the same `--reroute` command. `--force` bypasses this check too.
+
 The backstops cover edits after spec review or at the human spec gate, `canon task reset-spec-review`, reroute amendments (including spec-gap reroutes and exempt bundle siblings), revision loops, and resumes after a block. Fast tier writes spec and plan together, so its implement pre-flight is the backstop. Full-send on a delicate task requires `--force`, which also bypasses these pre-flights; the spec-done gate still applies unless `CANON_SKIP_PHASE_GATE` is set.
 
 After an agent session, canon checks the phase state and any review verdict.
@@ -696,6 +698,8 @@ canon run <id>
 ```
 
 Do **not** re-run with `--reroute` after this block. `--reroute` starts a new reroute round and increments `reroute_count`; an amendment rejection is still the same round.
+
+A QA rerun rewrites `done.md` from scratch, so any `Acknowledged:` waiver you added to it is lost. If a check is still `human_pending` afterwards, the `human_review` gate blocks again. Review the new `done.md`, then add the waiver back if it still applies.
 
 Fast-tier reroute is unchanged mechanically: XS, non-delicate tasks re-enter directly at `implement`. Operators may optionally append a conversational `## Reroute Plan` section to `plan.md` before rerouting; implement-reroute reads it when present and falls back to the base plan when absent.
 

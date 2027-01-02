@@ -241,7 +241,8 @@ var RUN_USAGE = [
   "                      --full-send on delicate tasks, reroute amendment gate,",
   "                      base-drift gate, docs-refs check at --pr/--push,",
   "                      dirty REPO_ROOT worktree-start gate,",
-  "                      and spec manifest pre-flight before plan/implement).",
+  "                      and spec manifest pre-flight at --reroute and",
+  "                      before plan/implement).",
   "  --allow-divergent-base",
   "                      At --push, --pr, and --ship: bypass only the commit-divergence",
   "                      block when local <base> has commits not yet on origin/<base>.",
@@ -1644,6 +1645,20 @@ function parseTableH3(markdown, sectionHeading) {
     rows.push(row);
   }
   return rows;
+}
+function parseRepeatedTablesH3(markdown, sectionHeadings) {
+  const lines = markdown.split("\n");
+  const { hidden } = visibleMarkdownLines(markdown);
+  const wanted = new Map(sectionHeadings.map((heading) => [`### ${heading}`, heading]));
+  const matches = lines.flatMap((line, index) => {
+    const heading = wanted.get(line.trimEnd());
+    return heading === void 0 ? [] : [{ heading, index }];
+  });
+  return matches.filter(({ index }, position) => position === 0 || !hidden[index]).flatMap(({ heading, index }, position) => {
+    const section = lines.slice(index);
+    const readable = position === 0 ? section : section.filter((_, offset) => !hidden[index + offset]);
+    return parseTableH3(readable.join("\n"), heading);
+  });
 }
 function listContentColumn(lines, index, indent) {
   if (indent === 0) return 0;
@@ -4662,7 +4677,7 @@ function computeLatestValidationResults(handoffContent) {
   }
   const iterationBodies = extractSectionBodies(handoffContent, /^## Iteration\b/);
   for (const body of iterationBodies) {
-    const reruns = parseTableH3(body, "Re-run validation (only checks that re-ran)").concat(parseTableH3(body, "Re-run validation"));
+    const reruns = parseRepeatedTablesH3(body, ["Re-run validation (only checks that re-ran)", "Re-run validation"]);
     for (const row of reruns) {
       const check = (row["Check"] ?? "").trim();
       if (!check) continue;
