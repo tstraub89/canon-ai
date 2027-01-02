@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [3.29.0] — 2027-01-01
+
 ### Added
 
 - **Canon stops for you when the plan finds that the spec can't work.** The planner now checks the spec against the code before any code is written. If a criterion can't be met as written, the work needs a file the spec doesn't list, or following the spec would give a wrong result, canon blocks the run at `plan` and exits with code 2. It names the affected tasks, the plan and spec to read, and the ways forward: fix the spec and plan again, send it back through spec review (first pass only), or accept the problem and continue as planned. `--full-send` runs stop too. Fast-tier tasks (XS, not delicate) are unchanged.
