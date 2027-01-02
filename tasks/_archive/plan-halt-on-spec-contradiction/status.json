@@ -1,9 +1,9 @@
 {
   "id": "plan-halt-on-spec-contradiction",
   "title": "Stop for the human when the plan finds the spec can't work",
-  "status": "human_review",
+  "status": "complete",
   "created": "2027-01-01",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "branch": "task/plan-halt-on-spec-contradiction",
   "base_branch": "main",
   "canon": {
@@ -62,7 +62,7 @@
       "agent": "claude"
     },
     "human_review": {
-      "status": "pending",
+      "status": "done",
       "agent": "human"
     }
   },
