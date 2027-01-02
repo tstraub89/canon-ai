@@ -4304,11 +4304,13 @@ export function tryEvidenceAdvance(taskId: string, phase: Phase): EvidenceResult
         }
         case 'plan': {
             const content = readArtifact(taskId, 'plan.md');
-            if (splitValidation.isTemplateUnfilled(content)) return { advanced: false, note: 'plan.md is missing or still the template' };
             // Guard the status read (recoverPhaseForTask does not catch throws).
             let sPlan: ReturnType<typeof splitState.readStatus>;
             try { sPlan = splitState.readStatus(taskId); }
             catch { return { advanced: false, note: 'plan: status.json unreadable — cannot evaluate reroute evidence' }; }
+            if (splitValidation.isPlanTemplateUnfilled(content, taskId, sPlan.title)) {
+                return { advanced: false, note: 'plan.md is missing or still the template' };
+            }
             // On a reroute, require the current round's `## Reroute Plan` delta so
             // implement-reroute doesn't fall back to the stale plan as if fast-tier
             // (checkRerouteEvidence is the shared invariant, also in checkPhaseGate).
@@ -4658,6 +4660,68 @@ function stopIfReviewerBlocked(taskIds: string[], statuses: readonly StatusJson[
     process.exit(2);
 }
 
+function taskFileLabel(taskId: string, name: string): string {
+    const file = path.join(splitState.taskDirFor(taskId), name);
+    const relative = path.relative(REPO_ROOT, file);
+    return relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ? file : relative;
+}
+
+function planStopRecovery(taskIds: string[], isReroute: boolean, incompleteIds: string[]): string[] {
+    const replanCommand = `\`canon run ${taskIds.join(' ')}\``;
+    const options = [isReroute
+        ? `Fix the spec and replan by editing the current round's amendment and running ${replanCommand}. This plans the same round again.`
+        : `Fix the spec and replan by editing the spec and running ${replanCommand}. This plans again without another spec review.`];
+    if (!isReroute) {
+        const resets = taskIds.map(id => `\`canon task reset-spec-review ${id}\``).join(', ');
+        options.push(`For a change to behavior or scope, review the fix first. Edit the spec, run ${resets}, then run ${replanCommand}.`);
+    }
+    if (incompleteIds.length === 0) {
+        const accepts = taskIds.map(id => `\`canon task phase ${id} plan done\``).join(', ');
+        options.push(`To continue as planned, record the human's decision as a \`Human\` row in the spec's Judgment Calls, run ${accepts}, then run ${replanCommand}.`);
+    } else {
+        options.push(`The plan is missing or incomplete for ${incompleteIds.join(', ')}. The run must plan again first.`);
+    }
+    return options;
+}
+
+function stopIfPlanFoundSpecProblems(taskIds: string[], statuses: readonly StatusJson[]): void {
+    const affected = taskIds.filter((id, index) => {
+        const status = statuses[index];
+        const planStatus = getPhaseStatus(status, 'plan');
+        if (planStatus === 'blocked') return true;
+        if (lastAgentExit && planStatus !== 'done') return false;
+        const content = readArtifact(id, 'plan.md');
+        return content !== null && splitValidation.planHasSpecProblems(content, status);
+    });
+    if (affected.length === 0) return;
+
+    const isReroute = statuses.some(status => status.phases.implement?.rerouted === true);
+    const incomplete = taskIds.filter((id, index) => {
+        const status = statuses[index];
+        const planStatus = getPhaseStatus(status, 'plan');
+        // After a failed session, a populated file can still be a partial draft.
+        if (lastAgentExit && planStatus !== 'done' && planStatus !== 'blocked') return true;
+        if (!splitValidation.checkPhaseGate(id, 'plan').ok) return true;
+        // The standalone gate preserves combined XS planning, but this XS task
+        // ran through a separate plan session as part of a full-tier bundle.
+        return splitPolicy.isPlanCombined(status) &&
+            splitValidation.isPlanTemplateUnfilled(readArtifact(id, 'plan.md'), id, status.title);
+    });
+    const files = affected.map(id => `${taskFileLabel(id, 'plan.md')} and ${taskFileLabel(id, 'spec.md')}`).join(', ');
+    const cause = `Planning found a problem in the spec for task(s): ${affected.join(', ')}. Read ${files}.`;
+    const lines = [cause, ...planStopRecovery(taskIds, isReroute, incomplete)];
+    const forceNote = delicateFullSendForceNote(taskIds).trim();
+    if (forceNote) lines.push(forceNote);
+
+    const reason = lines.join(' ');
+    splitState.autoBlockPhase(taskIds, 'plan', phaseIterationCount(taskIds, 'plan'), reason, cause);
+    console.log(['', '════════════════════════════════════════════════════════',
+        '  ✋  PLAN STOPPED', ...lines.map(line => `  ${line}`),
+        '════════════════════════════════════════════════════════', ''].join('\n'));
+    splitCli.setExitReason(reason);
+    process.exit(2);
+}
+
 function stopIncompletePhase(phase: Phase, taskId: string, retryFailure?: AgentFailure): never {
     const report = retryFailure ?? lastAgentExit;
     const reason = `Phase '${phase}' did not reach 'done' for '${taskId}'. Stopping for human review.` +
@@ -4707,6 +4771,8 @@ export async function checkAndRoute(phase: Phase, taskIds: string[], context?: P
             parkCrashedReview(phase, taskIds, taskIds[incomplete], lastAgentExit);
         }
     }
+
+    if (phase === 'plan') stopIfPlanFoundSpecProblems(taskIds, statuses);
 
     // A QA session that blocked itself stops here; evidence recovery would turn a salvaged done.md into qa done.
     if (phase === 'qa') {

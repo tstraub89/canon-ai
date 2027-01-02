@@ -4679,48 +4679,66 @@ function normalizeCheckLabel(value) {
   return value.trim();
 }
 function sliceRerouteRoundSection(content, label, round) {
-  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
-  const headingRe = round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
   const lines = content.split("\n");
-  let inFence = false;
-  let inComment = false;
-  let start = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (headingRe.test(line)) start = i;
-  }
+  const scanned = scanMarkdownLines(lines);
+  const start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe(label, round));
   if (start === -1) return null;
-  inFence = false;
-  inComment = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const opensComment = /<!--/.test(line);
-    const closesComment = /-->/.test(line);
-    const wasInComment = inComment;
-    if (opensComment && !closesComment) inComment = true;
-    else if (closesComment && !opensComment) inComment = false;
-    else if (opensComment && closesComment) inComment = false;
-    if (wasInComment || opensComment && !closesComment) continue;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || i <= start) continue;
-    if (/^#{1,2}[ \t]+\S/.test(line)) return lines.slice(start, i).join("\n");
+  const end = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && /^#{1,2}[ \t]+\S/.test(line));
+  return lines.slice(start, end === -1 ? lines.length : end).join("\n");
+}
+function rerouteRoundHeadingRe(label, round) {
+  const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ \t]+/g, "[ \\t]+");
+  return round >= 2 ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, "i") : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, "i");
+}
+function lastLiveHeading(lines, scanned, heading) {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (scanned[i].headingVisible && heading.test(lines[i])) return i;
   }
-  return lines.slice(start).join("\n");
+  return -1;
+}
+function scanMarkdownLines(lines) {
+  let fence;
+  let inComment = false;
+  return lines.map((line) => {
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+    const validMarker = marker && (!marker[1].startsWith("`") || !marker[2].includes("`"));
+    if (fence) {
+      if (validMarker && marker[1].startsWith(fence.marker)) {
+        if (marker[2].trim() === "") {
+          fence.depth -= 1;
+          if (fence.depth === 0) fence = void 0;
+        } else if (marker[1] === fence.marker) {
+          fence.depth += 1;
+        }
+      }
+      return { headingVisible: false, text: line };
+    }
+    if (!inComment && validMarker) {
+      fence = { marker: marker[1], depth: 1 };
+      return { headingVisible: false, text: line };
+    }
+    const wasInComment = inComment;
+    const tokens = [...line.matchAll(/`+|<!--|-->/g)];
+    let text = "";
+    let visibleFrom = 0;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (inComment) {
+        if (token[0] === "-->") {
+          inComment = false;
+          visibleFrom = token.index + token[0].length;
+        }
+      } else if (token[0] === "<!--") {
+        text += line.slice(visibleFrom, token.index);
+        inComment = true;
+      } else if (token[0].startsWith("`")) {
+        const close = tokens.findIndex((candidate, j) => j > i && candidate[0] === token[0]);
+        if (close !== -1) i = close;
+      }
+    }
+    if (!inComment) text += line.slice(visibleFrom);
+    return { headingVisible: !wasInComment && !inComment, text };
+  });
 }
 function checkRerouteEvidence(phase, artifactContent, status) {
   if (phase !== "spec_review" && phase !== "plan") return { reroute: false };
@@ -4775,6 +4793,9 @@ function isTemplateUnfilled(content) {
   if (content === null) return true;
   return content.includes("[TASK-ID]");
 }
+function isPlanTemplateUnfilled(content, taskId, title = "") {
+  return content === null || content.trim() === "" || isPristineTaskArtifact(content, "plan.md", taskId, title);
+}
 function isDoneMdTemplate(donePath) {
   let content;
   try {
@@ -4822,8 +4843,9 @@ function checkPhaseGate(taskId, phase, verdict, taskDirOverride) {
       return { ok: false, reason: `${config3.artifactName} is missing for phase '${phase}'` };
     }
     const isTemplate = config3.customTemplateCheck ? config3.customTemplateCheck(artifactPath) : isTemplateUnfilled(content);
+    const templateReason = `${config3.artifactName} is still the unfilled template for phase '${phase}'`;
     if (isTemplate) {
-      return { ok: false, reason: `${config3.artifactName} is still the unfilled template for phase '${phase}'` };
+      return { ok: false, reason: templateReason };
     }
     if (phase === "qa") {
       const problem = followupsProblem(content);
@@ -4852,6 +4874,9 @@ Fix the \`### Affected Files\` table in spec.md, then rerun \`canon task phase $
         st = JSON.parse(statusRaw);
       } catch {
         return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` };
+      }
+      if (phase === "plan" && !isPlanCombined(st) && isPlanTemplateUnfilled(content, taskId, typeof st?.title === "string" ? st.title : void 0)) {
+        return { ok: false, reason: templateReason };
       }
       rerouteEv = checkRerouteEvidence(phase, content, st);
       if (rerouteEv.reroute && !rerouteEv.ok) {
@@ -5364,7 +5389,7 @@ Verdicts: ${[...VALID_VERDICTS].join(" | ")}
   set: { command: "task set", usage: `Usage: canon task set <TASK-ID> <field> <value>
 
 Settable fields: ${SETTABLE_FIELDS.join(", ")}. Guarded fields redirect to canon task phase/reset/accept; immutable fields are refused.`, ...noTaskFlags, freeTextSlots: [2], completion: { positionals: [{ kind: "taskId" }, { kind: "settableField" }, { kind: "fieldValue" }] } },
-  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
+  "reset-spec-review": { command: "task reset-spec-review", usage: "Usage: canon task reset-spec-review <TASK-ID>\n\nClear state for a fresh spec-review pass after an auto-block. Zeroes iterations, clears verdict, returns a blocked plan to pending, archives prior spec-review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "reset-code-review": { command: "task reset-code-review", usage: "Usage: canon task reset-code-review <TASK-ID>\n\nClear state for a fresh code-review pass after an auto-block. Zeroes loop counters, clears verdict, archives prior review.md.", ...noTaskFlags, completion: { positionals: [{ kind: "taskId" }] } },
   "post-merge-sync": { command: "task post-merge-sync", usage: "Usage: canon task post-merge-sync [<branch>]\n\nAfter a PR merge lands, reconcile the local branch with origin. Hard-reset when only pipeline telemetry diverged; refuse when real unmerged work is present.", ...noTaskFlags }
 };
@@ -6135,6 +6160,8 @@ function taskResetSpecReview(id) {
   specReview.iterations = 0;
   specReview.iterations_current_loop = 0;
   specReview.verdict = "";
+  const blockedPlan = status.phases.plan?.status === "blocked" ? status.phases.plan : void 0;
+  if (blockedPlan) blockedPlan.status = "pending";
   clearSessionPair(status, "author");
   if (RESET_CLEARS_SPEC_REVIEWER[storedSessionBackend(status, "spec_reviewer")] === true) clearSessionPair(status, "spec_reviewer");
   const rearmGate = status.full_send !== true && status.human_spec_gate !== true;
@@ -6142,6 +6169,7 @@ function taskResetSpecReview(id) {
   status.updated = today();
   writeStatusAtomic(statusPath, status);
   console.log(`Reset ${id}: spec \u2192 done, spec_review \u2192 pending (iter=0, verdict cleared, author session dropped)`);
+  if (blockedPlan) console.log(`Reset ${id}: plan blocked \u2192 pending`);
   if (rearmGate) {
     console.log(
       `Re-armed the spec gate: the next \`canon run ${id}\` stops after spec_review approves. To continue past it instead, run \`canon task set ${id} human_spec_gate false\` first.`

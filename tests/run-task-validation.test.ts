@@ -61,6 +61,7 @@ import {
     verifyBaseDriftFromData,
     verifyHandoffAgainstDiffFromData,
     sliceRerouteRoundSection,
+    planHasSpecProblems,
     verifyRerouteAmendment,
 } from '../src/orchestrator/validation.js';
 import { PIPELINE_TELEMETRY_FILES } from '../src/orchestrator/worktree.js';
@@ -4905,3 +4906,108 @@ void test('status validation accepts agy session tags and phase agents', () => {
         session_backends: { implementer: 'agy' }, phases: { implement: { status: 'in_progress', agent: 'agy' } },
     }));
 });
+
+void test('plan problem detection respects Markdown and the current reroute round', () => {
+    const problem = '## Spec Problems\nThe caller receives the wrong value.';
+    const roundProblem = '### Spec Problems\nThe caller receives the wrong value.';
+    const round1 = '## Reroute Plan\n\n### Round Scope\nSteps.\n\n';
+    const round2 = '## Reroute Plan Round 2\n\n### Round Scope\nSteps.\n\n';
+    const current = { phases: { implement: { rerouted: true, reroute_count: 2 } } };
+    const exempt = { phases: { implement: { ...current.phases.implement, reroute_exempt: true } } };
+    const cases = [
+        { name: 'no section', plan: '# Plan\nSteps.', expected: false },
+        { name: 'entry', plan: problem, expected: true },
+        { name: 'empty', plan: '## Spec Problems\n', expected: false },
+        { name: 'comment only', plan: '## Spec Problems\n<!-- add notes here -->', expected: false },
+        { name: 'None', plan: '## Spec Problems\nNone', expected: false },
+        { name: 'None.', plan: '## Spec Problems\nNone.', expected: false },
+        { name: 'None with a reason', plan: '## Spec Problems\nNone — the spec works.', expected: false },
+        { name: 'None at the start of a finding', plan: '## Spec Problems\nNone of the callers can pass.', expected: true },
+        { name: 'None followed by an entry', plan: '## Spec Problems\nNone.\n- There is a problem.', expected: true },
+        { name: 'content under a subheading', plan: '## Spec Problems\n### Case\nConcrete failure.', expected: true },
+        { name: 'None followed by a sibling section', plan: '## Spec Problems\nNone\n## Steps\nImplement the scope.', expected: false },
+        { name: 'heading inside a fence', plan: '```md\n' + problem + '\n```', expected: false },
+        { name: 'heading inside a comment', plan: '<!--\n' + problem + '\n-->', expected: false },
+        { name: 'short fence inside a longer one', plan: '````md\n```\n' + problem + '\n````', expected: false },
+        { name: 'unclosed comment marker in a fence', plan: '~~~md\n<!--\n~~~\n' + problem, expected: true },
+        { name: 'first-pass problem on a reroute', plan: problem + '\n' + round2, status: current, expected: false },
+        { name: 'current-round problem', plan: round1 + round2 + roundProblem, status: current, expected: true },
+        { name: 'current-round problem one level too high', plan: round2 + problem, status: current, expected: true },
+        { name: 'problem in an earlier round only', plan: round1 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'problem in a later round only', plan: round2 + '## Reroute Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'later round with flexible horizontal spacing', plan: round2 + '## Reroute  Plan Round 3\n' + roundProblem, status: current, expected: false },
+        { name: 'last copy of current round has no problem', plan: round2 + roundProblem + '\n' + round2, status: current, expected: false },
+        { name: 'last copy of current round has a problem', plan: round2 + round2 + roundProblem, status: current, expected: true },
+        { name: 'exempt sibling with an old problem', plan: problem, status: exempt, expected: false },
+        { name: 'exempt sibling with current-round text', plan: round2 + roundProblem, status: exempt, expected: false },
+    ];
+    for (const { name, plan, status, expected } of cases) {
+        assert.equal(planHasSpecProblems(plan, status ?? {}), expected, name);
+    }
+});
+
+const REROUTED_ONCE = { phases: { implement: { rerouted: true, reroute_count: 1 } } };
+const APPROVED_AMENDMENT_REVIEW = '## Amendment Review\n\n- [x] **Approved**';
+
+for (const scenario of [
+    {
+        name: 'complete code spans at line start',
+        phase: 'spec_review',
+        content: '```npm test```\n```npm run lint```\n\n' + APPROVED_AMENDMENT_REVIEW,
+    },
+    {
+        name: 'same-length nested fences with info strings',
+        phase: 'plan',
+        content: '```md\n```ts\nexample()\n```\n```\n\n## Reroute Plan\n\nWork for the round.',
+    },
+    {
+        name: 'CRLF fence pasted into an LF review',
+        phase: 'spec_review',
+        content: '## Amendment Review\n\n```md\r\n## Example\r\n```\r\n\n- [x] **Approved**',
+    },
+    {
+        name: 'shorter fence inside a longer fence',
+        phase: 'spec_review',
+        content: '## Amendment Review\n\n````md\n```\n## Example\n```\n````\n\n- [x] **Approved**',
+    },
+    {
+        name: 'comment opener inside a fence',
+        phase: 'plan',
+        content: '```md\n<!--\n```\n\n## Reroute Plan\n\nWork for the round.',
+    },
+] as const) {
+    void test(`reroute evidence preserves the current heading and verdict with ${scenario.name}`, () => {
+        assert.deepEqual(checkRerouteEvidence(scenario.phase, scenario.content, REROUTED_ONCE),
+            scenario.phase === 'spec_review'
+                ? { reroute: true, ok: true, verdict: 'approved' }
+                : { reroute: true, ok: true });
+    });
+}
+
+for (const [name, plan, expected] of [
+    ['heading after a leading inline code span', '```npm test```\n\n## Spec Problems\nScope is missing a file.', true],
+    ['heading after a nested fence example', '```md\n```ts\nexample()\n```\n```\n## Spec Problems\nScope is missing a file.', true],
+    ['comment opener inside inline code', 'Use `<!--` in the example.\n\n## Spec Problems\nScope is missing a file.', true],
+    ['comment closer inside a comment is literal HTML syntax', '<!-- `-->\n## Spec Problems\nScope is missing a file.', true],
+    ['real comment after inline code', '`example` <!--\n## Spec Problems\nThis is commented out.\n-->', false],
+    ['inline comment opener in a problem entry', '## Spec Problems\n`<!--` starts an invalid config block.', true],
+    ['problem after a None reason mentioning an inline comment opener',
+        '## Spec Problems\nNone — the notes show `<!--` as an example.\n\n- Scope is missing a file.', true],
+    ['indented problem heading', '   ## Spec Problems\nScope is missing a file.', true],
+    ['heading with a trailing comment', '## Spec Problems <!-- for the human -->\nScope is missing a file.', true],
+    ['None under a heading with a trailing comment', '## Spec Problems <!-- for the human -->\nNone.', false],
+    ['heading with two trailing comments', '## Spec Problems <!-- a --> <!-- b -->\nScope is missing a file.', true],
+    ['heading with visible text between comments', '## Spec Problems <!-- a --> (resolved) <!-- b -->\nScope is missing a file.', false],
+    ['heading that opens a multi-line comment', '## Spec Problems <!--\nScope is missing a file.\n-->', false],
+    ['indented sibling heading', '## Spec Problems\nNone.\n   ## Steps\nImplement the scope.', false],
+    ['trailing thematic break', '## Spec Problems\nNone.\n\n- - -\n\n## Steps\nImplement the scope.', false],
+    ['None found', '## Spec Problems\nNone found.', false],
+    ['None identified', '## Spec Problems\nNone identified.', false],
+    ['None at this time', '## Spec Problems\nNone at this time.', false],
+    ['separate paragraph after None', '## Spec Problems\nNone.\n\nScope is missing a file.', true],
+    ['entry after a thematic break', '## Spec Problems\nNone.\n\n***\n\n- Scope is missing a file.', true],
+] as const) {
+    void test(`plan problem detection handles ${name}`, () => {
+        assert.equal(planHasSpecProblems(plan, {}), expected);
+    });
+}

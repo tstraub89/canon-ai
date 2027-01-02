@@ -1,4 +1,6 @@
 import { requireDocsFreshnessConfig, resolveDocsFreshness } from './docs-freshness.js';
+import { isPristineTaskArtifact } from '../task/templates.js';
+import { isPlanCombined, type PolicyInput } from '../lib/pipeline-policy.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -239,10 +241,10 @@ export function parseValidationRequiredChecks(specPath: string): string[] | null
 }
 
 // Reroute re-runs spec_review and plan against artifacts that already carry the
-// original pass's content (the approved `spec-review.md` / `plan.md`). The
-// recovery path that revises a rejected amendment and re-runs canon appends a
-// second same-round section, so the freshest same-round heading is the
-// authoritative one. Heading convention mirrors the amendment convention:
+// original pass's content (the approved `spec-review.md` / `plan.md`).
+// Some artifacts contain multiple sections for the same reroute round. The
+// latest matching heading is authoritative. Heading convention mirrors the
+// amendment convention:
 // round 1 is the bare label (`## Amendment Review`, `## Reroute Plan`); round
 // N >= 2 is `<label> Round N`. Horizontal-whitespace classes ([ \t]) keep each
 // match on a single line (same gotcha as verifyRerouteAmendment). The round-1
@@ -257,64 +259,128 @@ export function parseValidationRequiredChecks(specPath: string): string[] | null
 // (still present higher in the cumulative file) from satisfying a reroute that
 // was actually marked `Changes requested` or left blank.
 export function sliceRerouteRoundSection(content: string, label: string, round: number): string | null {
-    const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ \t]+/g, '[ \\t]+');
-    const headingRe = round >= 2
-        ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, 'i')
-        : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, 'i');
-    // Heading detection must ignore heading-like lines inside fenced code blocks
-    // and HTML comments — a verdict checkbox can legitimately follow a fenced
-    // example that contains a literal `## ...` line, and slicing on that would
-    // truncate the section before the verdict (mirrors extractSectionBodies'
-    // comment handling, plus fences).
     const lines = content.split('\n');
-    let inFence = false;
-    let inComment = false;
-    let start = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        // HTML comments take precedence — ignore everything (including fence
-        // markers) inside them, so a fenced snippet within a comment can't corrupt
-        // fence state or swallow the comment's closing `-->`.
-        const opensComment = /<!--/.test(line);
-        const closesComment = /-->/.test(line);
-        const wasInComment = inComment;
-        if (opensComment && !closesComment) inComment = true;
-        else if (closesComment && !opensComment) inComment = false;
-        else if (opensComment && closesComment) inComment = false;
-        if (wasInComment || (opensComment && !closesComment)) continue;
-        // Outside comments: track fenced code blocks and skip their contents.
-        if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
-        if (inFence) continue;
-        if (headingRe.test(line)) start = i;
-    }
+    const scanned = scanMarkdownLines(lines);
+    const start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe(label, round));
     if (start === -1) return null;
 
-    // Find the end boundary with a second file-wide scan so the same fence /
-    // comment state that suppressed earlier fake headings also governs the
-    // post-heading boundary detection.
-    inFence = false;
-    inComment = false;
-    for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        const opensComment = /<!--/.test(line);
-        const closesComment = /-->/.test(line);
-        const wasInComment = inComment;
-        if (opensComment && !closesComment) inComment = true;
-        else if (closesComment && !opensComment) inComment = false;
-        else if (opensComment && closesComment) inComment = false;
-        if (wasInComment || (opensComment && !closesComment)) continue;
-        if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
-        if (inFence || i <= start) continue;
-        // After the heading: the next real h1/h2 ends the section; `### `+ stay in.
-        if (/^#{1,2}[ \t]+\S/.test(line)) return lines.slice(start, i).join('\n');
+    const end = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && /^#{1,2}[ \t]+\S/.test(line));
+    return lines.slice(start, end === -1 ? lines.length : end).join('\n');
+}
+
+function rerouteRoundHeadingRe(label: string, round: number): RegExp {
+    const esc = label.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ \t]+/g, '[ \\t]+');
+    return round >= 2
+        ? new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]+Round[ \\t]+${round}[ \\t]*$`, 'i')
+        : new RegExp(`^#{2,6}[ \\t]+${esc}[ \\t]*$`, 'i');
+}
+
+function lastLiveHeading(lines: string[], scanned: MarkdownLine[], heading: RegExp): number {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (scanned[i].headingVisible && heading.test(lines[i])) return i;
     }
-    return lines.slice(start).join('\n');
+    return -1;
+}
+
+type MarkdownLine = { headingVisible: boolean; text: string };
+
+// Keep the original slice for the reroute gate. The plan scanner also needs the
+// section's text with only actual HTML comments removed.
+function scanMarkdownLines(lines: string[]): MarkdownLine[] {
+    let fence: { marker: string; depth: number } | undefined;
+    let inComment = false;
+    return lines.map(line => {
+        const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ''));
+        const validMarker = marker && (!marker[1].startsWith('`') || !marker[2].includes('`'));
+        if (fence) {
+            if (validMarker && marker[1].startsWith(fence.marker)) {
+                if (marker[2].trim() === '') {
+                    fence.depth -= 1;
+                    if (fence.depth === 0) fence = undefined;
+                } else if (marker[1] === fence.marker) {
+                    // Preserve support for agent-written nested examples that
+                    // use the same delimiter and supply an info string.
+                    fence.depth += 1;
+                }
+            }
+            return { headingVisible: false, text: line };
+        }
+        if (!inComment && validMarker) {
+            fence = { marker: marker[1], depth: 1 };
+            return { headingVisible: false, text: line };
+        }
+
+        const wasInComment = inComment;
+        const tokens = [...line.matchAll(/`+|<!--|-->/g)];
+        let text = '';
+        let visibleFrom = 0;
+        for (let i = 0; i < tokens.length; i += 1) {
+            const token = tokens[i];
+            if (inComment) {
+                if (token[0] === '-->') {
+                    inComment = false;
+                    visibleFrom = token.index + token[0].length;
+                }
+            } else if (token[0] === '<!--') {
+                text += line.slice(visibleFrom, token.index);
+                inComment = true;
+            } else if (token[0].startsWith('`')) {
+                // A matching backtick run protects the entire inline code span.
+                const close = tokens.findIndex((candidate, j) => j > i && candidate[0] === token[0]);
+                if (close !== -1) i = close;
+            }
+        }
+        if (!inComment) text += line.slice(visibleFrom);
+        return { headingVisible: !wasInComment && !inComment, text };
+    });
 }
 
 // Fields are `unknown` on purpose: the status comes from untyped JSON on disk,
 // so the helper must runtime-validate the reroute signal rather than trust a
 // type that a corrupt status.json could violate (e.g. `rerouted: "true"`).
 export type RerouteStatusView = { phases?: { implement?: unknown } };
+
+const REROUTE_PLAN_HEADING = /^#{2,6}[ \t]+Reroute[ \t]+Plan(?:[ \t]+Round[ \t]+\d+)?[ \t]*$/i;
+const SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)*$/i;
+const NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none(?:[ \t]+(?:found|identified|at this time))?[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
+const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const NEW_BLOCK = /\n[ \t]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#|\||```|~~~)/;
+
+export function planHasSpecProblems(content: string, status: RerouteStatusView): boolean {
+    const impl = status.phases?.implement as
+        { rerouted?: unknown; reroute_exempt?: unknown; reroute_count?: unknown } | undefined;
+    const rerouted = impl?.rerouted;
+    if (rerouted !== undefined && typeof rerouted !== 'boolean') return false;
+    const lines = content.split(/\r?\n/);
+    const scanned = scanMarkdownLines(lines);
+    let start = 0;
+    let end = lines.length;
+    if (rerouted) {
+        const round = impl?.reroute_count;
+        if (impl?.reroute_exempt === true || typeof round !== 'number' || !Number.isInteger(round) || round < 1) return false;
+        start = lastLiveHeading(lines, scanned, rerouteRoundHeadingRe('Reroute Plan', round));
+        if (start === -1) return false;
+        // A misplaced h2 Spec Problems still belongs to the current round.
+        const nextRound = lines.findIndex((line, i) => i > start && scanned[i].headingVisible && REROUTE_PLAN_HEADING.test(line));
+        if (nextRound !== -1) end = nextRound;
+    }
+
+    for (let i = start; i < end; i += 1) {
+        if (!scanned[i].headingVisible) continue;
+        const heading = SPEC_PROBLEMS_HEADING.exec(lines[i]);
+        if (!heading) continue;
+        const nextHeading = lines.findIndex((line, j) => {
+            if (j <= i || j >= end || !scanned[j].headingVisible) return false;
+            const next = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(line);
+            return next !== null && next[1].length <= heading[1].length;
+        });
+        const body = scanned.slice(i + 1, nextHeading === -1 ? end : nextHeading)
+            .map(line => line.headingVisible && THEMATIC_BREAK.test(line.text) ? '' : line.text)
+            .join('\n').trim();
+        if (body !== '' && !(NONE_ONLY.test(body) && !NEW_BLOCK.test(body))) return true;
+    }
+    return false;
+}
 
 export type RerouteEvidence =
     | { reroute: false }
@@ -874,10 +940,8 @@ const PR_BODY_TEMPLATE_SENTINELS = [
 
 // Generic template-detector for the most common task-artifact templates
 // (spec.md, plan.md, spec-review.md, review.md). The `[TASK-ID]` sentinel
-// is present in every template's header and survives into rendered tasks
-// until an agent rewrites the file substantively. A `null` content (file
-// missing on disk) is also treated as "unfilled" so callers can do a
-// single check rather than guarding for null first.
+// identifies raw templates. A `null` content (file missing on disk) is
+// also treated as "unfilled".
 //
 // Centralized here in validation.ts (rather than the duplicated copies
 // previously in main.ts, code-review.ts, spec-review.ts, plan.ts) so that
@@ -890,6 +954,12 @@ const PR_BODY_TEMPLATE_SENTINELS = [
 export function isTemplateUnfilled(content: string | null): boolean {
     if (content === null) return true;
     return content.includes('[TASK-ID]');
+}
+
+// Task creation substitutes the sentinels. Compare with the rendered plan
+// scaffold as well, using the same override and managed-template resolution.
+export function isPlanTemplateUnfilled(content: string | null, taskId: string, title = ''): boolean {
+    return content === null || content.trim() === '' || isPristineTaskArtifact(content, 'plan.md', taskId, title);
 }
 
 export function isDoneMdTemplate(donePath: string): boolean {
@@ -1012,8 +1082,9 @@ export function checkPhaseGate(
         const isTemplate = config.customTemplateCheck
             ? config.customTemplateCheck(artifactPath)
             : isTemplateUnfilled(content);
+        const templateReason = `${config.artifactName} is still the unfilled template for phase '${phase}'`;
         if (isTemplate) {
-            return { ok: false, reason: `${config.artifactName} is still the unfilled template for phase '${phase}'` };
+            return { ok: false, reason: templateReason };
         }
 
         if (phase === 'qa') {
@@ -1041,9 +1112,15 @@ export function checkPhaseGate(
             let statusRaw: string;
             try { statusRaw = fs.readFileSync(path.join(taskDir, 'status.json'), 'utf8'); }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is missing or unreadable` }; }
-            let st: RerouteStatusView;
-            try { st = JSON.parse(statusRaw) as RerouteStatusView; }
+            let st: RerouteStatusView & PolicyInput & { title?: unknown };
+            try { st = JSON.parse(statusRaw) as typeof st; }
             catch { return { ok: false, reason: `cannot determine reroute state for '${phase}': status.json in ${taskDir} is unparseable` }; }
+            // Preserve the gate for combined XS planning. An XS member of a
+            // separate plan session is checked alongside the bundle at the plan stop.
+            if (phase === 'plan' && !isPlanCombined(st) &&
+                isPlanTemplateUnfilled(content, taskId, typeof st?.title === 'string' ? st.title : undefined)) {
+                return { ok: false, reason: templateReason };
+            }
             rerouteEv = checkRerouteEvidence(phase, content, st);
             if (rerouteEv.reroute && !rerouteEv.ok) {
                 return { ok: false, reason: `${config.artifactName}: ${rerouteEv.reason}` };

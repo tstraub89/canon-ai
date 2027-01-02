@@ -396,6 +396,9 @@ void test('reroute prompts mark reroute_exempt siblings exempt instead of direct
     assert.match(planOutput, /### Round Scope/);
     assert.doesNotMatch(planOutput, /### Delta/);
     assert.doesNotMatch(outputLineFor(planOutput, exemptId), /Feasibility|Real path/);
+    assert.match(planOutput, /Record a problem that involves an EXEMPT sibling under an amended task/);
+    assert.ok(planOutput.includes(`canon task phase ${exemptId} plan done`));
+    assert.ok(!planOutput.includes(`canon task phase ${exemptId} plan blocked`));
 
     const implementOutput = normalize(promptImplementReroute(state, false, [], 'main'));
     assert.match(implementOutput, /test-pf-001.*entering reroute round 1.*`## Amendment`/);
@@ -1051,6 +1054,81 @@ void test('spec-review-lens charter and canon-spec-review skill carry the calibr
     assert.doesNotMatch(skill, /~15-min/);
     const trivialRow = skill.split('\n').find(line => line.startsWith('| Run on ')) ?? '';
     assert.match(trivialRow, /XS/);
+});
+
+for (const [key, isBundle] of [['promptSpec_fast_single', false], ['promptSpec_fast_bundle', true]] as const) {
+    void test(key, () => {
+        const peer = makeTask({ taskId: 'test-pf-bundle', title: 'Bundle peer' });
+        const state: PipelineState = {
+            ...baseState, tier: 'fast', isBundle,
+            tasks: isBundle ? [baseState.tasks[0], peer] : baseState.tasks,
+        };
+        const output = promptSpec(state);
+        assert.match(output, /If the check contradicts the spec, record the contradiction in the plan and in/);
+        assert.doesNotMatch(output, /plan blocked/);
+        recordOrAssert(key, normalize(output));
+    });
+}
+
+void test('separate plan prompts distinguish known failures and direct the planner to the matching status', () => {
+    const shared = [
+        'You can satisfy the spec as written', 'put the finding in the step it changes',
+        "a `Human` row in the spec's *Judgment Calls* already accepts",
+        'The spec leaves a choice open', 'record it under Judgment Calls',
+        'no criterion, required check or behavior suffers', 'with a `[plan]` prefix',
+        'Any other known failure', "Can't be followed", 'Needs an unlisted file', 'Knowingly wrong result',
+        "so a criterion can't be met as written", 'including an existing test the change will break',
+        'a wrong result for an input or state you can name',
+        'Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.',
+        "Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings.",
+        'write the full plan, following the spec as written, for every task in the run',
+        'A newer amendment that overrides older text is not a contradiction.',
+        'Do not change the spec or widen scope',
+        '**Problem**', '**Affects**', '**Evidence**', '**Suggested spec change**',
+        `canon task phase ${TASK_ID} plan done`, `canon task phase ${TASK_ID} plan blocked`,
+    ];
+    for (const [round, state] of [
+        [0, planState], [1, makeState(makeReroutedTask(TASK_ID, 1))], [2, makeState(makeReroutedTask(TASK_ID, 2))],
+    ] as const) {
+        const output = promptPlan(state);
+        for (const phrase of shared) assert.ok(output.includes(phrase), `round ${round}: ${phrase}`);
+        assert.ok(output.includes(round === 0 ? '`## Spec Problems`' : '`### Spec Problems`'));
+        const resolved = round === 0 ? 'the spec now resolves' : 'the current amendment now resolves';
+        assert.ok(output.includes(`${resolved} or that a \`Human\` row in the spec's Judgment Calls now accepts`));
+        assert.doesNotMatch(output, /If the check contradicts the spec, record the contradiction/);
+        assert.equal(output.includes('for every task in the run that is not EXEMPT.'), round !== 0);
+        if (round !== 0) {
+            assert.match(output, /replacing the existing section for this round if present/);
+            assert.match(output, /Do \*\*not\*\* rewrite or remove any sections outside this round's section/);
+            assert.ok(output.split('\n').every(line => line.includes('EXEMPT') || !/\bappend\b/i.test(line)));
+        }
+    }
+});
+
+void test('plan and reroute artifacts use the spec Judgment Calls columns', () => {
+    const spec = fs.readFileSync('.canon/templates/spec.md', 'utf8');
+    const header = spec.split('\n').find(line => line.startsWith('| Call |'));
+    assert.ok(header);
+    const plan = fs.readFileSync('.canon/templates/plan.md', 'utf8');
+    assert.match(plan, /^## Judgment Calls$/m);
+    assert.ok(plan.includes(header));
+    assert.doesNotMatch(plan, /^#+ Spec Problems/m);
+    const reroute = promptPlan(makeState(makeReroutedTask()));
+    assert.match(reroute, /Within this round's section, add `### Judgment Calls`/);
+    assert.ok(reroute.includes(header));
+    assert.match(reroute, /Mark every row `Author`/);
+});
+
+void test('QA reports plan Judgment Calls, including reroute rounds, in the summary and PR body', () => {
+    const qa = normalize(promptQa(baseState));
+    const template = fs.readFileSync('.canon/templates/done.md', 'utf8');
+    for (const output of [qa, template]) {
+        assert.match(output, /every `Author` row from the \*Judgment Calls\* sections in the spec and the plan, including reroute rounds/);
+        assert.match(output, /Mark each plan row `\(from the plan\)`/);
+        assert.match(output, /A missing section contributes no rows/);
+    }
+    assert.match(qa, /For each `Author` row in the \*Judgment Calls\* sections of the spec and the plan, including reroute rounds[\s\S]*?say the call was made during planning/);
+    assert.match(qa, /Treat a plan with no section as having no rows/);
 });
 
 void test('plan feasibility reaches ordinary, bundle, reroute, and fast-tier combined planning', () => {

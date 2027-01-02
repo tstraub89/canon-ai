@@ -124,7 +124,7 @@ This rule applies to mixed mode; see "Claude-provider review independence (2026-
 
 ## Full-send mode collapses the spec gate and human_review stop behind one explicit flag
 
-**Decision**: Canon's "spec to draft PR with no human interrupts" flow is an explicit `status.json.full_send` mode, enabled by `canon run --full-send` and cleared by `--reroute` or by arming the gate via `canon task set`.
+**Decision**: Canon can skip the human spec gate and open a draft PR when the pipeline reaches `human_review`. The explicit `status.json.full_send` mode is enabled by `canon run --full-send` and cleared by `--reroute` or by arming the gate via `canon task set`. Plan problems, review scope problems and other auto-blocks can still stop the run.
 
 **Why**: The alternative was to rely on manual `status.json` edits or to add a separate `canon task new --full-send` creation path. That would have split the mechanism across multiple surfaces and made the opt-in easy to miss. A single file-backed flag keeps the state observable, lets the dispatcher honor it consistently at both human interrupt points, and preserves the existing review chains and PR creation path instead of creating a special pipeline.
 
@@ -568,7 +568,19 @@ Provider selection and session safety are extended by "Per-task provider pins an
 - **Cost:** `spec_review` `iterations_total`. The baseline over the 15 most recently archived S+ tasks before this change is mean 2.3, median 1.
 - **Benefit:** the `spec-gap` and `unrequested-change` lines in each `done.md` `## Root Cause` section.
 
-If iterations rise and those lines don't fall, remove the spec_review check and keep the rule as author-side guidance only. Bulk approval of a spec does not confirm its `Author` rows. Plan-phase handling of spec contradictions and of calls the spec never made is tracked separately (issue #150).
+If iterations rise and those lines don't fall, remove the spec_review check and keep the rule as author-side guidance only. Bulk approval of a spec does not confirm its `Author` rows. For choices the spec leaves to the planner, see “Plan stops the run when the spec can’t work” below.
+
+---
+
+## Plan stops the run when the spec can’t work
+
+Separate planning sessions check the spec against the code. A concrete conflict, a required change outside Affected Files, or a known wrong result parks the bundle at `plan` unless a `Human` judgment call already accepts the result. The planner cites evidence, writes the full plan and records `Spec Problems`. Canon also uses that section after a clean session or with plan marked `done`, so skipped bookkeeping cannot advance a plan that reports a known failure.
+
+The stop depends on the predicted outcome. A planner may call a concrete failure a gap or a risk. Keep the evidence requirement and use the rate of avoidable stops to judge whether the prompt needs a narrower rule.
+
+This failure stop applies under full-send. After an edit, a plain run replans using the current spec or amendment. A behavior or scope change on the first pass can go back through spec review with `canon task reset-spec-review <id>`. On a reroute, planning retries the same round. A human may accept a complete plan using the printed phase commands.
+
+Choices the spec left open go in the plan’s Judgment Calls. QA includes those calls alongside the spec’s `Author` rows. Fast-tier combined authoring follows its existing workflow.
 
 ---
 
