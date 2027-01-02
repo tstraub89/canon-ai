@@ -159,7 +159,7 @@ Tasks land on the default branch; no version numbers, no CHANGELOG, no tags.
 
 **Deciding to reroute a task is a human decision, not something an agent driving canon infers on its own** — even under `--full-send` or another autonomous mode, get an explicit human decision before invoking `--reroute`.
 
-1. Write the new requirements into `spec.md` as an Amendment section — **required**, not optional (unless this is a spec_gap-entry reroute, where only the `spec_gap` tasks need one; approved siblings ride along): the reroute pre-flight gate aborts unless the heading `## Amendment` (round 1) or `## Amendment Round N` (round 2+) exists. A note elsewhere doesn't count. Edit the worktree copy if a worktree exists.
+1. Write the new requirements into `spec.md` as an Amendment section — **required**, not optional (unless this is a spec_gap-entry reroute, where only the `spec_gap` tasks need one; approved siblings ride along): the reroute pre-flight gate aborts unless the heading `## Amendment` (round 1) or `## Amendment Round N` (round 2+) exists. It also aborts, before changing anything, if canon can't read an `### Affected Files` table in a named task's `spec.md`; the message lists each problem. A note elsewhere doesn't count. Edit the worktree copy if a worktree exists.
 2. Reroute re-enters at the tier's review altitude:
    ```bash
    canon run <task-id> --reroute        # detaches and runs the whole rerouted pipeline; follow with canon watch <task-id>

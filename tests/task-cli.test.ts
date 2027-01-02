@@ -2922,7 +2922,7 @@ void test('reroute archives only the worktree-canonical review artifact', () => 
         fs.mkdirSync(worktreeTaskDir, { recursive: true });
         fs.writeFileSync(path.join(mainTaskDir, 'status.json'), `${JSON.stringify(status, null, 2)}\n`, 'utf8');
         fs.writeFileSync(path.join(worktreeTaskDir, 'status.json'), `${JSON.stringify(status, null, 2)}\n`, 'utf8');
-        fs.writeFileSync(path.join(worktreeTaskDir, 'spec.md'), '# Spec\n\n## Amendment\n\nReroute safely.\n', 'utf8');
+        fs.writeFileSync(path.join(worktreeTaskDir, 'spec.md'), '# Spec\n\n## Design\n\n### Affected Files\n\n| File | Change |\n|---|---|\n| `a.ts` | x |\n\n## Amendment\n\nReroute safely.\n', 'utf8');
         const mainReview = Buffer.from('# Filled review\n\nmain checkout must remain untouched\n');
         const worktreeReview = Buffer.from('# Filled review\n\nworktree review must be archived\n');
         fs.writeFileSync(path.join(mainTaskDir, 'review.md'), mainReview);

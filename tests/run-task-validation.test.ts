@@ -2781,6 +2781,44 @@ void test('computeLatestValidationResults: latest iteration wins when multiple i
     assert.equal(latest.get('`npm test`')!.result, 'Fail', 'latest iteration result wins');
 });
 
+const rerunTable = (heading: string, result: string): string =>
+    `### ${heading}\n\n| Check | Result | Notes |\n|---|---|---|\n| \`npm test\` | ${result} | |\n`;
+const LONG_RERUN_HEADING = 'Re-run validation (only checks that re-ran)';
+
+for (const [first, second] of [
+    ['Re-run validation', 'Re-run validation'],
+    ['Re-run validation', LONG_RERUN_HEADING],
+    [LONG_RERUN_HEADING, 'Re-run validation'],
+]) for (const [older, newer] of [['Fail', 'Pass'], ['Pass', 'Fail']]) {
+    void test(`computeLatestValidationResults: the last table in an iteration wins (${first} ${older}, then ${second} ${newer})`, () => {
+        const handoff = `## Iteration 2\n\n${rerunTable(first, older)}\n### Follow-up\n\nSpec amended.\n\n${rerunTable(second, newer)}`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, newer);
+    });
+}
+
+for (const [name, open, close] of [['a comment', '<!--', '-->'], ['a code fence', '```markdown', '```']]) {
+    void test(`computeLatestValidationResults: a repeated table inside ${name} does not replace a real Fail`, () => {
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Fail')}\n${open}\n${rerunTable('Re-run validation', 'Pass')}${close}\n`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, 'Fail');
+    });
+}
+
+for (const [name, open, close] of [['a comment', '<!--', '-->'], ['a code fence', '```markdown', '```']]) {
+    void test(`computeLatestValidationResults: a hidden example table in ${name} under a repeated heading does not replace a real Fail`, () => {
+        const [heading, ...table] = rerunTable('Re-run validation', 'Pass').split('\n');
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Fail')}\n${heading}\n\n${open}\n${table.join('\n')}${close}\n`;
+        assert.equal(computeLatestValidationResults(handoff).get('`npm test`')!.result, 'Fail');
+    });
+}
+
+for (const [name, gap] of [['a blank line', '\n'], ['a code fence', '```\nnote\n```\n']]) {
+    void test(`computeLatestValidationResults: tables split by ${name} under a repeated heading never turn a header into a check`, () => {
+        const table = '| Check | Result | Notes |\n|---|---|---|\n| `npm test` | Pass | |\n';
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Pass')}\n### Re-run validation\n\n${table}${gap}${table}`;
+        assert.deepEqual([...computeLatestValidationResults(handoff).keys()], ['`npm test`']);
+    });
+}
+
 void test('computeLatestValidationResults: check not re-run keeps baseline result', () => {
     const handoff = [
         '## Validation Outcomes',

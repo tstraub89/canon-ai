@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseTable, parseTableH3, scanSpecManifest, scanTableBlocks, extractSectionBodies, scanAllTables } from './markdown-table.js';
+import { parseRepeatedTablesH3, parseTable, parseTableH3, scanSpecManifest, scanTableBlocks, extractSectionBodies, scanAllTables } from './markdown-table.js';
 import { followupsProblem } from './followups.js';
 import { PIPELINE_TELEMETRY_FILES, getActiveCwd } from './worktree.js';
 import { warn } from './cli.js';
@@ -129,8 +129,8 @@ export function checkSelfCheckEvidence(handoffContent: string): string[] {
 // Compute the *current* result for each named validation check in a cumulative
 // handoff. Starts with the original `## Validation Outcomes` table, then walks
 // `## Iteration N` sections in order, overriding per check name with any rows
-// found in the iteration's `### Re-run validation` h3 subsection. The result
-// is the latest-recorded outcome per check.
+// found in the iteration's `### Re-run validation` h3 subsections, in document
+// order. The result is the latest-recorded outcome per check.
 export function computeLatestValidationResults(handoffContent: string): Map<string, ValidationOutcomeRow> {
     const latest = new Map<string, ValidationOutcomeRow>();
     const baseline = parseTable(handoffContent, 'Validation Outcomes');
@@ -146,8 +146,7 @@ export function computeLatestValidationResults(handoffContent: string): Map<stri
 
     const iterationBodies = extractSectionBodies(handoffContent, /^## Iteration\b/);
     for (const body of iterationBodies) {
-        const reruns = parseTableH3(body, 'Re-run validation (only checks that re-ran)')
-            .concat(parseTableH3(body, 'Re-run validation'));
+        const reruns = parseRepeatedTablesH3(body, ['Re-run validation (only checks that re-ran)', 'Re-run validation']);
         for (const row of reruns) {
             const check = (row['Check'] ?? '').trim();
             if (!check) continue;

@@ -161,6 +161,28 @@ export function parseTableH3(markdown: string, sectionHeading: string): Array<Re
     return rows;
 }
 
+// Like parseTableH3 but reads every H3 whose heading is one of `sectionHeadings`,
+// in document order, so a later table's rows come after an earlier one's. The
+// first match is read exactly as parseTableH3 reads it; in repeats, a heading or
+// row inside a code fence or HTML comment is an example, not a result, and is
+// skipped.
+export function parseRepeatedTablesH3(markdown: string, sectionHeadings: readonly string[]): Array<Record<string, string>> {
+    const lines = markdown.split('\n');
+    const { hidden } = visibleMarkdownLines(markdown);
+    const wanted = new Map(sectionHeadings.map(heading => [`### ${heading}`, heading]));
+    const matches = lines.flatMap((line, index) => {
+        const heading = wanted.get(line.trimEnd());
+        return heading === undefined ? [] : [{ heading, index }];
+    });
+    return matches
+        .filter(({ index }, position) => position === 0 || !hidden[index])
+        .flatMap(({ heading, index }, position) => {
+            const section = lines.slice(index);
+            const readable = position === 0 ? section : section.map((line, offset) => (hidden[index + offset] ? '' : line));
+            return parseTableH3(readable.join('\n'), heading);
+        });
+}
+
 // Like parseTableH3 but collects rows from ALL contiguous table blocks under the
 // heading, not just the first one. Blank lines and non-`|` lines (sub-headings,
 // prose) end the current block; the scanner then looks for the next `|` line to

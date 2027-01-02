@@ -3893,6 +3893,20 @@ export function rerouteFromHumanReview(taskIds: string[]): void {
             );
         }
     }
+    // Checked before any state changes, so a scope table canon can't read never costs a review.
+    const manifestFailures = splitValidation.lintSpecManifestForTasks(taskIds);
+    if (manifestFailures.length > 0) {
+        const detail = manifestFailures
+            .map(({ taskId, issues }) => `[${taskId}] ${path.join(taskDirFor(taskId), 'spec.md')}\n${splitValidation.formatManifestLintIssues(issues)}`)
+            .join('\n');
+        if (!cliArgs.force) {
+            die(
+                `--reroute aborted: canon can't read the Affected Files scope in spec.md. Nothing was changed.\n${detail}\n` +
+                `Fix each spec.md listed above, then rerun canon run ${taskIds.join(' ')} --reroute.`
+            );
+        }
+        warn(`--force bypass: rerouting with Affected Files problems in spec.md:\n${detail}`);
+    }
     const rerouteStatuses = taskIds.map(splitState.readStatus);
     const reroutableTier = splitPolicy.detectTier(rerouteStatuses);
     const isFullTierReroute = reroutableTier === 'full';
