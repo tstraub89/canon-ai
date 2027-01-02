@@ -1082,6 +1082,7 @@ void test('separate plan prompts distinguish known failures and direct the plann
         'Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.',
         "Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings.",
         'write the full plan, following the spec as written, for every task in the run',
+        'A newer amendment that overrides older text is not a contradiction.',
         'Do not change the spec or widen scope',
         '**Problem**', '**Affects**', '**Evidence**', '**Suggested spec change**',
         `canon task phase ${TASK_ID} plan done`, `canon task phase ${TASK_ID} plan blocked`,
@@ -1095,6 +1096,7 @@ void test('separate plan prompts distinguish known failures and direct the plann
         const resolved = round === 0 ? 'the spec now resolves' : 'the current amendment now resolves';
         assert.ok(output.includes(`${resolved} or that a \`Human\` row in the spec's Judgment Calls now accepts`));
         assert.doesNotMatch(output, /If the check contradicts the spec, record the contradiction/);
+        assert.equal(output.includes('for every task in the run that is not EXEMPT.'), round !== 0);
         if (round !== 0) {
             assert.match(output, /replacing the existing section for this round if present/);
             assert.match(output, /Do \*\*not\*\* rewrite or remove any sections outside this round's section/);

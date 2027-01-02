@@ -4794,7 +4794,7 @@ function isTemplateUnfilled(content) {
   return content.includes("[TASK-ID]");
 }
 function isPlanTemplateUnfilled(content, taskId, title = "") {
-  return content === null || isPristineTaskArtifact(content, "plan.md", taskId, title);
+  return content === null || content.trim() === "" || isPristineTaskArtifact(content, "plan.md", taskId, title);
 }
 function isDoneMdTemplate(donePath) {
   let content;

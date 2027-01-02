@@ -39,4 +39,5 @@ callouts, manual verification steps run. Optional.
 - Judgment call made during planning: two fast-tier goldens were recorded before any prompt edit, so they keep guarding that prompt after this change.
 - Judgment call made during planning: the canon-spec skill's two "no interrupts" sentences were corrected too, since they are wrong once the plan can stop a full-send run.
 - Docs: `docs/architecture.md` and `docs/patterns.md` now say that a plan session returning a non-zero exit takes the plan stop when it leaves an explicit block or a done plan with a problem section.
+- Fixed after QA, before merge: an amendment that overrides older text is no longer described as a contradiction, the reroute prompt skips exempt tasks, a blank `plan.md` counts as unfilled, and a `Spec Problems` heading with a trailing HTML comment is detected.
 - The live-agent run of the spec's Human Test Plan hasn't been done yet. The unit and routing tests cover the stop, the reset and the continue commands with a fake agent.

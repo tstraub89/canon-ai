@@ -4653,7 +4653,7 @@ function scanMarkdownLines(lines) {
   });
 }
 var REROUTE_PLAN_HEADING = /^#{2,6}[ \t]+Reroute[ \t]+Plan(?:[ \t]+Round[ \t]+\d+)?[ \t]*$/i;
-var SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*$/i;
+var SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)*$/i;
 var NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none(?:[ \t]+(?:found|identified|at this time))?[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
 var THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 var NEW_BLOCK = /\n[ \t]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#|\||```|~~~)/;
@@ -4985,7 +4985,7 @@ function isTemplateUnfilled(content) {
   return content.includes("[TASK-ID]");
 }
 function isPlanTemplateUnfilled(content, taskId, title = "") {
-  return content === null || isPristineTaskArtifact(content, "plan.md", taskId, title);
+  return content === null || content.trim() === "" || isPristineTaskArtifact(content, "plan.md", taskId, title);
 }
 function isDoneMdTemplate(donePath) {
   let content;
@@ -7704,7 +7704,7 @@ function planFeasibilityCheck(placement, indent = "") {
   return lines.map((line, index) => index === 0 ? line : indent + line).join("\n");
 }
 var FAST_TIER_FINDING_RULE = "A finding that changes a step goes in that step. If the check contradicts the spec, record the contradiction in the plan and in `tasks/<id>/notes.md` with a `[plan]` prefix. Do not change the spec or widen scope to resolve it.";
-function planFindingRules(heading) {
+function planFindingRules(heading, tasks) {
   return `**Sort each finding.** Give everything the feasibility check turns up one outcome:
 - **You can satisfy the spec as written:** put the finding in the step it changes. Keep planning.
 - **A known failure that a \`Human\` row in the spec's *Judgment Calls* already accepts:** plan it as written. Keep planning.
@@ -7713,13 +7713,13 @@ function planFindingRules(heading) {
 - **Any other known failure:** stop the run after finishing the plan.
 
 A *known failure* is any of these:
-- **Can't be followed:** the spec contradicts itself or the code, so a criterion can't be met as written. A newer amendment can override older text.
+- **Can't be followed:** the spec contradicts itself or the code, so a criterion can't be met as written. A newer amendment that overrides older text is not a contradiction.
 - **Needs an unlisted file:** a criterion or required check can't pass without editing a file outside Affected Files, including an existing test the change will break. Files canon admits without a row include this run's own task files, canon's telemetry files, and docs admitted by the project's docs-freshness settings. These files do not count as unlisted.
 - **Knowingly wrong result:** following the spec would produce a wrong result for an input or state you can name.
 
 Name the evidence from the code. Suspicion, a better design, or a risk with no concrete failing case does not qualify as a known failure.
 
-Still write the full plan, following the spec as written, for every task in the run. Do not change the spec or widen scope to resolve a problem. In each affected task's plan, add a \`${heading}\` section with one entry per problem. Include these fields:
+Still write the full plan, following the spec as written, for ${tasks}. Do not change the spec or widen scope to resolve a problem. In each affected task's plan, add a \`${heading}\` section with one entry per problem. Include these fields:
 - **Problem** \u2014 what can't work.
 - **Affects** \u2014 the criterion, required check or behavior.
 - **Evidence** \u2014 the file and symbol, or the input and its wrong result.
@@ -7936,7 +7936,7 @@ function promptPlan(state) {
       roundBanner,
       verdictLines: verdictLines2,
       feasibilityCheck: planFeasibilityCheck("at the top of this round's `### Round Scope` section", "   "),
-      findingRules: planFindingRules("### Spec Problems"),
+      findingRules: planFindingRules("### Spec Problems", "every task in the run that is not EXEMPT"),
       blockedCommands: phaseCommands(tasks.filter((t) => !getRerouteExemptInfo(t).exempt).map((t) => t.taskId), "plan", "blocked"),
       phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "done")
     });
@@ -7951,7 +7951,7 @@ function promptPlan(state) {
     taskScope: tasks.length > 1 ? "a bundle of tasks" : `task "${tasks[0].taskId}"`,
     verdictLines,
     feasibilityCheck: planFeasibilityCheck("in the plan's Approach section"),
-    findingRules: planFindingRules("## Spec Problems"),
+    findingRules: planFindingRules("## Spec Problems", "every task in the run"),
     blockedCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "blocked"),
     phaseCommands: phaseCommands(tasks.map((t) => t.taskId), "plan", "done")
   });

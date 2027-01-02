@@ -95,30 +95,26 @@ Plan rows (`Decided by: Author`, from the plan):
 - The stop reuses the existing `blocked` plan status, the escalation list and the phase gate. No new status, phase, flag or verdict was added, per the spec's Non-Goals.
 - Stop criteria are defined by outcome (a known failure with named evidence), not by the word "contradiction". Two of the three motivating cases were not labeled contradictions.
 - An untouched plan from `canon task new` counts as unfilled. Review round 2 found that the raw-template check missed it. The fix checks the rendered scaffold for separately planned tasks. Fast-tier combined planning keeps its old check, which review round 3 found was needed.
+- Four follow-ups were fixed at human review, before merge: the planner prompt says an amendment that overrides older text is not a contradiction, the reroute prompt limits planning to non-exempt tasks, a blank `plan.md` counts as unfilled, and a `Spec Problems` heading with a trailing HTML comment is detected. The human chose to leave the remaining rows.
 - The docs-freshness correction to `docs/architecture.md` and `docs/patterns.md` was made by QA, as the docs-freshness step allows. Both files sit outside Affected Files, and the handoff Blocker named them.
 - `pr-body.md` ends without the Claude Code attribution line from the session reminder, because this phase's PR-body rules ask for text written as the engineer. Add the line if you want it.
 
 ## Open Questions
 
-- Ship as approved with nits, or address the follow-up nits and the two risks before merge? Review round 4 says the nits are optional. The two risk rows are edge cases that need a planner to write an empty or untouched plan file.
 - Run the live Human Test Plan before merge, or after release? The stop is only exercised by unit and routing tests until then.
 
 ## Follow-ups
 
 | Category | Follow-up | Tracked |
 |---|---|---|
-| scope | Handoff Blocker (also review round 1 finding 10): `docs/architecture.md:175` and `docs/patterns.md:275` did not say that a plan stop takes precedence over a non-zero planning exit. QA's docs-freshness pass corrected both in this working tree. The row stays so the handoff Blocker is traceable; drop it if you consider it closed. | untracked |
-| nit | Fence scanner: a same-length fence opener quoted as literal text inside another fence hides later headings from the reroute gate and the plan stop (review round 2 finding 3; still open at round 4). | untracked |
-| nit | `src/orchestrator/prompts/index.ts:145`: "A newer amendment can override older text" should state that such an amendment is not a contradiction (review round 2 finding 4; still open at round 4). | untracked |
-| nit | `src/orchestrator/prompts/index.ts:151`: in the reroute prompt, "for every task in the run" conflicts with skipping exempt tasks (review round 2 finding 5; still open at round 4). | untracked |
-| nit | A `Spec Problems` heading followed by an HTML comment on the same line is missed (review round 2 finding 6). | untracked |
-| nit | An all-fast-tier run that reaches the printed `reset-spec-review` path fails on its next run, because the reset archives `spec-review.md` and the fast-tier approval then does nothing. It needs a plan reopened by hand (review round 2 finding 7). | untracked |
-| nit | A comment opener in plain prose, or in an inline code span that wraps onto two lines, hides later headings (review round 2 finding 9). | untracked |
-| nit | `None.` followed on the next line by a bold field, such as `**Problem**`, counts as an empty section (review round 2 finding 10). | untracked |
-| risk | A whitespace-only or blank `plan.md` counts as a filled-in plan, so continue can be offered for it. Needs a planner that empties the file (review round 3, not blocking). | untracked |
-| risk | A template changed after the task was created makes an untouched plan look filled in. Needs a planner that writes nothing (review round 3, not blocking). | untracked |
-| observation | Four review rounds found edge cases in the hand-written Markdown scanner that the plan stop and the reroute gate share. If another gate needs the same parsing, consider a real Markdown parser instead of extending this scanner. | untracked |
-| observation | The spec's stop-rate estimate (4 or 5 of 52 archived tasks) came from reading their notes, not from a measurement. Record how often the plan stop fires on real runs before tightening or loosening the prompt. | untracked |
+| scope | Handoff Blocker (also review round 1 finding 10): `docs/architecture.md:175` and `docs/patterns.md:275` did not say that a plan stop takes precedence over a non-zero planning exit. QA's docs-freshness pass corrected both in this working tree. The row stays so the handoff Blocker is traceable; drop it if you consider it closed. | dropped |
+| nit | Fence scanner: a same-length fence opener quoted as literal text inside another fence hides later headings from the reroute gate and the plan stop (review round 2 finding 3; still open at round 4). | dropped |
+| nit | An all-fast-tier run that reaches the printed `reset-spec-review` path fails on its next run, because the reset archives `spec-review.md` and the fast-tier approval then does nothing. It needs a plan reopened by hand (review round 2 finding 7). | dropped |
+| nit | A comment opener in plain prose, or in an inline code span that wraps onto two lines, hides later headings (review round 2 finding 9). | dropped |
+| nit | `None.` followed on the next line by a bold field, such as `**Problem**`, counts as an empty section (review round 2 finding 10). | dropped |
+| risk | A template changed after the task was created makes an untouched plan look filled in. Needs a planner that writes nothing (review round 3, not blocking). | dropped |
+| observation | Four review rounds found edge cases in the hand-written Markdown scanner that the plan stop and the reroute gate share. If another gate needs the same parsing, consider a real Markdown parser instead of extending this scanner. | dropped |
+| observation | The spec's stop-rate estimate (4 or 5 of 52 archived tasks) came from reading their notes, not from a measurement. Record how often the plan stop fires on real runs before tightening or loosening the prompt. | dropped |
 
 ## Quality Log
 - Spec verdict: approved_with_nits

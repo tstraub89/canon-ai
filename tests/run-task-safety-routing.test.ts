@@ -2077,6 +2077,8 @@ for (const scenario of [
     { name: 'done plan with a problem (AC-2)', planner: 'done', plan: PLAN_PROBLEM },
     { name: 'explicit block with a rendered scaffold (AC-3)', planner: 'blocked', plan: null, incomplete: true },
     { name: 'rendered scaffold with no explicit block (AC-3)', planner: 'in_progress', plan: null, pending: true },
+    { name: 'explicit block with a blank plan', planner: 'blocked', plan: ' \n\n', incomplete: true },
+    { name: 'blank plan with no explicit block', planner: 'in_progress', plan: ' \n\n', pending: true },
     { name: 'one block parks the whole bundle (AC-6)', planner: 'blocked', plan: PLAN_FIXTURE, bundle: true },
     { name: 'full-send still stops (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true },
     { name: 'delicate full-send includes the force note (AC-7)', planner: 'blocked', plan: PLAN_FIXTURE, fullSend: true, delicate: true },

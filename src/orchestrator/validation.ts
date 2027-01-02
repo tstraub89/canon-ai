@@ -341,7 +341,7 @@ function scanMarkdownLines(lines: string[]): MarkdownLine[] {
 export type RerouteStatusView = { phases?: { implement?: unknown } };
 
 const REROUTE_PLAN_HEADING = /^#{2,6}[ \t]+Reroute[ \t]+Plan(?:[ \t]+Round[ \t]+\d+)?[ \t]*$/i;
-const SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*$/i;
+const SPEC_PROBLEMS_HEADING = /^ {0,3}(#{1,6})[ \t]+Spec Problems[ \t]*:?[ \t]*#*[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)*$/i;
 const NONE_ONLY = /^(?:[-*+][ \t]+)?[*_`]*none(?:[ \t]+(?:found|identified|at this time))?[*_`]*(?:$|[.,;:](?=[\s*_`]|$)|[ \t]*[—–]|[ \t]+[-(])/i;
 const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const NEW_BLOCK = /\n[ \t]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#|\||```|~~~)/;
@@ -959,7 +959,7 @@ export function isTemplateUnfilled(content: string | null): boolean {
 // Task creation substitutes the sentinels. Compare with the rendered plan
 // scaffold as well, using the same override and managed-template resolution.
 export function isPlanTemplateUnfilled(content: string | null, taskId: string, title = ''): boolean {
-    return content === null || isPristineTaskArtifact(content, 'plan.md', taskId, title);
+    return content === null || content.trim() === '' || isPristineTaskArtifact(content, 'plan.md', taskId, title);
 }
 
 export function isDoneMdTemplate(donePath: string): boolean {
