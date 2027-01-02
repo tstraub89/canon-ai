@@ -4,9 +4,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Canon stops for you when the plan finds that the spec can't work.** The planner now checks the spec against the code before any code is written. If a criterion can't be met as written, the work needs a file the spec doesn't list, or following the spec would give a wrong result, canon blocks the run at `plan` and exits with code 2. It names the affected tasks, the plan and spec to read, and the ways forward: fix the spec and plan again, send it back through spec review (first pass only), or accept the problem and continue as planned. `--full-send` runs stop too. Fast-tier tasks (XS, not delicate) are unchanged.
+- **The planner's judgment calls are reported at QA.** When the spec leaves a choice open, the plan records what the planner chose, and QA lists it in `done.md` and in a single-task PR body. Run `canon upgrade` to get the updated plan and done templates and skills.
+
+### Changed
+
+- **`canon task reset-spec-review` also returns a blocked plan to pending.** After you fix the spec, one command sends the task back through spec review and planning.
+
 ### Fixed
 
 - **A literal `|` in a handoff's Self-Check evidence no longer sends the task back.** A search pattern such as `rg "foo|bar"` used to split the table row, so canon rejected the handoff before code review and re-ran the implementer to escape it. Canon now reads everything after the row name as evidence. Missing rows, empty evidence, leftover placeholders and a bare `N/A` are still rejected.
+- **An unedited or blank `plan.md` no longer counts as a finished plan.** For tasks planned in their own phase, canon now recognizes the file exactly as `canon task new` creates it, so the implementer isn't handed a plan with no steps.
 
 ## [3.28.0] — 2026-12-31
 
