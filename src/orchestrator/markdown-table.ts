@@ -178,7 +178,7 @@ export function parseRepeatedTablesH3(markdown: string, sectionHeadings: readonl
         .filter(({ index }, position) => position === 0 || !hidden[index])
         .flatMap(({ heading, index }, position) => {
             const section = lines.slice(index);
-            const readable = position === 0 ? section : section.filter((_, offset) => !hidden[index + offset]);
+            const readable = position === 0 ? section : section.map((line, offset) => (hidden[index + offset] ? '' : line));
             return parseTableH3(readable.join('\n'), heading);
         });
 }

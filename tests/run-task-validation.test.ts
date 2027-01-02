@@ -2811,6 +2811,14 @@ for (const [name, open, close] of [['a comment', '<!--', '-->'], ['a code fence'
     });
 }
 
+for (const [name, gap] of [['a blank line', '\n'], ['a code fence', '```\nnote\n```\n']]) {
+    void test(`computeLatestValidationResults: tables split by ${name} under a repeated heading never turn a header into a check`, () => {
+        const table = '| Check | Result | Notes |\n|---|---|---|\n| `npm test` | Pass | |\n';
+        const handoff = `## Iteration 2\n\n${rerunTable('Re-run validation', 'Pass')}\n### Re-run validation\n\n${table}${gap}${table}`;
+        assert.deepEqual([...computeLatestValidationResults(handoff).keys()], ['`npm test`']);
+    });
+}
+
 void test('computeLatestValidationResults: check not re-run keeps baseline result', () => {
     const handoff = [
         '## Validation Outcomes',
